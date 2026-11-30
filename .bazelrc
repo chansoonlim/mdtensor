@@ -1,7 +1,10 @@
 build --cxxopt=-std=c++20
 
+# Test the generated root mdtensor.hpp with the existing test suite.
+build:single-header --define=mdtensor_single_header=true
+
 # fastmath option (use as bazel run --config=fastmath)
-build:fastmath --config=release
+build:fastmath -c opt
 build:fastmath --cxxopt=-ffast-math
 build:fastmath --linkopt=-ffast-math
 

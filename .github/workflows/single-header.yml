@@ -2,20 +2,176 @@ name: Build Single Header
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: single-header-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  deploy:
-    runs-on: ubuntu-22.04
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - run: sudo apt-get install python3
-      - run: python3 ./make_single_header.py ./mdtensor/mdtensor.hpp > /tmp/mdtensor.hpp
-      - uses: actions/checkout@v6
+      - name: Checkout source
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Generate the single header
+        run: python make_single_header.py mdtensor/mdtensor.hpp > mdtensor.hpp
+
+      - name: Upload the generated header
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mdtensor-single-header
+          path: mdtensor.hpp
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: generate
+    name: ${{ matrix.compiler }} / eigen=${{ matrix.eigen }} / ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        eigen: ['off', 'on']
+        mode: [opt]
+        include:
+          - compiler: gcc
+            eigen: 'off'
+            mode: dbg
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the generated header
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: mdtensor-single-header
+          path: .
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build development image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: .devcontainer/dockerfile
+          tags: mdtensor-dev:ci
+          load: true
+          pull: true
+          push: false
+          cache-from: type=gha,scope=mdtensor-dev-${{ runner.os }}-${{ runner.arch }}
+          cache-to: type=gha,scope=mdtensor-dev-${{ runner.os }}-${{ runner.arch }},mode=max
+
+      - name: Prepare dependency cache
+        run: mkdir -p "$RUNNER_TEMP/mdtensor-dependencies"
+
+      - name: Cache Bazel downloads
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/mdtensor-dependencies
+          key: bazel-downloads-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ hashFiles('.devcontainer/dockerfile', '.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-downloads-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-
+
+      - name: Test the repository suite against the single header
+        env:
+          CI_COMPILER: ${{ matrix.compiler }}
+          CI_EIGEN: ${{ matrix.eigen }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          docker run --rm --init \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
+            --mount "type=bind,source=$RUNNER_TEMP/mdtensor-dependencies,target=/cache" \
+            --workdir /workspaces/mdtensor \
+            --env BAZELISK_HOME=/cache/bazelisk \
+            --env CI_COMPILER --env CI_EIGEN --env CI_MODE \
+            mdtensor-dev:ci bash -euo pipefail -c '
+              cat /etc/os-release
+              g++ --version
+              bazelisk version
+
+              args=(
+                test //tests/...
+                --config=single-header
+                -c "$CI_MODE"
+                --repository_cache=/cache/repository
+                --test_output=errors
+                --verbose_failures
+                --keep_going
+              )
+              if [[ "$CI_COMPILER" == clang ]]; then
+                args+=(--config=clang)
+              fi
+              if [[ "$CI_EIGEN" == on ]]; then
+                args+=(--config=eigen)
+              fi
+
+              bazelisk "${args[@]}"
+            '
+
+      - name: Restore cache ownership for the runner
+        if: always()
+        run: |
+          if [[ -d "$RUNNER_TEMP/mdtensor-dependencies" ]]; then
+            sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/mdtensor-dependencies"
+          fi
+
+  deploy:
+    needs: [generate, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: single-header-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the publication branch
+        uses: actions/checkout@v7.0.1
         with:
           ref: single-header
-      - run: mv /tmp/mdtensor.hpp mdtensor.hpp
-      - uses: stefanzweifel/git-auto-commit-action@v7
+
+      - name: Download the checked header
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: mdtensor-single-header
+
+      - name: Check the source is still main
+        id: current
+        run: |
+          git fetch origin main --depth=1
+          if [[ "$(git rev-parse FETCH_HEAD)" == "$GITHUB_SHA" ]]; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish the single header
+        if: steps.current.outputs.eligible == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v7
         with:
           branch: single-header
+          file_pattern: mdtensor.hpp
           commit_message: Update single header build.
