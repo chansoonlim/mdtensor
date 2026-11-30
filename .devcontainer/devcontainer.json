@@ -5,6 +5,10 @@
     },
     "customizations": {
         "vscode": {
+            "settings": {
+                "bazel.executable": "/usr/local/bin/bazelisk",
+                "bazel.buildifier.executable": "/usr/local/bin/buildifier"
+            },
             "extensions": [
                 "ms-azuretools.vscode-docker",
                 "bazelbuild.vscode-bazel",

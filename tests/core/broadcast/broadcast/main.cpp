@@ -23,6 +23,7 @@ TEST(broadcast, 1) {
 
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 1, 3>>{{1, 2, 3}};
+
     constexpr auto y =
         md::core::tensor<value_t, md::core::extents<index_t, 2, 1>>{{4, 5}};
 

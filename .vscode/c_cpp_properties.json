@@ -11,8 +11,8 @@
                 "${workspaceFolder}/bazel-mdtensor/external/google_benchmark+/include"
             ],
             "defines": [],
-            "cStandard": "c17",
-            "cppStandard": "c++20",
+            "cStandard": "c23",
+            "cppStandard": "gnu++23",
             "intelliSenseMode": "linux-gcc-x64"
         }
     ],

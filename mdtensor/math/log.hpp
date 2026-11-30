@@ -1,0 +1,150 @@
+/**
+ * @file
+ * @brief Element-wise logarithm utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+#pragma once
+
+#include "../creation/empty_like.hpp"
+
+namespace mdtensor {
+namespace ufunc {
+namespace detail {
+
+template <std::floating_point calc_t>
+using log_work_type_t = std::conditional_t<
+    (std::numeric_limits<calc_t>::digits < std::numeric_limits<double>::digits),
+    double,
+    std::conditional_t<(std::numeric_limits<calc_t>::digits <
+                        std::numeric_limits<long double>::digits),
+                       long double, calc_t>>;
+
+template <std::floating_point calc_t>
+[[nodiscard]]
+constexpr calc_t log_constexpr_impl(calc_t x) noexcept {
+    using limits = std::numeric_limits<calc_t>;
+
+    static_assert(limits::radix == 2);
+    static_assert(limits::has_infinity && limits::has_quiet_NaN);
+
+    if (x != x) {
+        return x;
+    }
+
+    if (x == calc_t{0}) {
+        return -limits::infinity();
+    }
+
+    if (x < calc_t{0}) {
+        return limits::quiet_NaN();
+    }
+
+    if (x == limits::infinity()) {
+        return x;
+    }
+
+    int exponent = 0;
+
+    while (x >= calc_t{0x1p32}) {
+        x *= calc_t{0x1p-32};
+        exponent += 32;
+    }
+
+    while (x < calc_t{0x1p-32}) {
+        x *= calc_t{0x1p32};
+        exponent -= 32;
+    }
+
+    constexpr calc_t sqrt2 = std::numbers::sqrt2_v<calc_t>;
+
+    while (x >= sqrt2) {
+        x *= calc_t{0.5};
+        ++exponent;
+    }
+
+    while (x < sqrt2 / calc_t{2}) {
+        x *= calc_t{2};
+        --exponent;
+    }
+
+    const calc_t z = (x - calc_t{1}) / (x + calc_t{1});
+    const calc_t z2 = z * z;
+
+    calc_t power = z;
+    calc_t sum = z;
+
+    for (std::size_t n = 1; n < limits::digits; n++) {
+        power *= z2;
+
+        const calc_t next = sum + power / static_cast<calc_t>(2 * n + 1);
+
+        if (next == sum) {
+            break;
+        }
+
+        sum = next;
+    }
+
+    return static_cast<calc_t>(exponent) * std::numbers::ln2_v<calc_t> +
+           calc_t{2} * sum;
+}
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T log_constexpr(T x) noexcept {
+    using work_t = log_work_type_t<T>;
+
+    return static_cast<T>(log_constexpr_impl(static_cast<work_t>(x)));
+}
+
+} // namespace detail
+
+template <typename dtype = void>
+constexpr void log_ufunc(auto &&in, auto &&out, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+
+    const calc_t x = static_cast<calc_t>(in);
+
+    if (std::is_constant_evaluated()) {
+        // NOTE: std::log is not required to be constexpr in C++20.
+        out = detail::log_constexpr(x);
+
+    } else {
+        out = std::log(x);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto log(auto &&in, out_t &&out = out_t{std::nullopt},
+                                 where_t &&where = where_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
+
+    auto out_md = core::resolve_output_like<calc_t>(
+        std::forward<decltype(out)>(out), in_mds);
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::log_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        std::forward<decltype(where)>(where));
+
+    return out_md;
+}
+
+} // namespace mdtensor

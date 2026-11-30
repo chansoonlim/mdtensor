@@ -6,6 +6,7 @@
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "ms-vscode.cpptools",
     },
+    "bazel.buildifier.executable": "/usr/local/bin/buildifier",
     "todo-tree.ripgrep.ripgrep": "/usr/bin/rg",
     "github.copilot.chat.commitMessageGeneration.instructions": [
     {

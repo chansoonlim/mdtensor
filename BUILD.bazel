@@ -1,8 +1,20 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
+config_setting(
+    name = "single_header",
+    define_values = {"mdtensor_single_header": "true"},
+)
+
 cc_library(
     name = "mdtensor",
-    hdrs = glob(["mdtensor/**/*.hpp"]),
+    hdrs = select({
+        ":single_header": ["mdtensor.hpp"],
+        "//conditions:default": glob(["mdtensor/**/*.hpp"]),
+    }),
+    defines = select({
+        ":single_header": ["MDTENSOR_USE_SINGLE_HEADER"],
+        "//conditions:default": [],
+    }),
     deps = [
         "@mdspan",
         "@eigen", # Use only when MDTENSOR_USE_EIGEN is defined

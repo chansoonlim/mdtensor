@@ -16,6 +16,7 @@
 #include "cos.hpp"
 #include "deg2rad.hpp"
 #include "divide.hpp"
+#include "log.hpp"
 #include "max.hpp"
 #include "maximum.hpp"
 #include "min.hpp"
