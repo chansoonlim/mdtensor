@@ -140,7 +140,58 @@ using mdspan =
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = stdex::layout_right,
           typename Container = std::vector<ElementType>>
-using mdarray = stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+class mdarray
+    : public stdex::mdarray<ElementType, Extents, LayoutPolicy, Container> {
+  public:
+    using base_type =
+        stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+
+    using container_type = typename base_type::container_type;
+    using extents_type = typename base_type::extents_type;
+
+    using base_type::operator=;
+
+  public:
+    constexpr mdarray() = default;
+    constexpr mdarray(const mdarray &) = default;
+    constexpr mdarray(mdarray &&) = default;
+
+    constexpr mdarray &operator=(const mdarray &) = default;
+    constexpr mdarray &operator=(mdarray &&) = default;
+
+  public:
+    template <typename... Args>
+        requires(sizeof...(Args) > 0 &&
+                 !(sizeof...(Args) == 1 &&
+                   (std::is_same_v<std::remove_cvref_t<Args>, mdarray> ||
+                    ...)) &&
+                 std::is_constructible_v<base_type, Args &&...>)
+    constexpr explicit mdarray(Args &&...args) noexcept(
+        std::is_nothrow_constructible_v<base_type, Args &&...>)
+        : base_type(std::forward<Args>(args)...) {}
+
+    template <typename... Args>
+        requires(std::is_constructible_v<base_type, const container_type &,
+                                         Args &&...>)
+    constexpr explicit mdarray(
+        const container_type &values,
+        Args &&...args) noexcept(std::
+                                     is_nothrow_constructible_v<
+                                         base_type, const container_type &,
+                                         Args &&...>)
+        : base_type(values, std::forward<Args>(args)...) {}
+
+    template <typename... Args>
+        requires(
+            std::is_constructible_v<base_type, container_type &&, Args &&...>)
+    constexpr explicit mdarray(
+        container_type &&values,
+        Args &&...args) noexcept(std::is_nothrow_constructible_v<base_type,
+                                                                 container_type
+                                                                     &&,
+                                                                 Args &&...>)
+        : base_type(std::move(values), std::forward<Args>(args)...) {}
+};
 
 } // namespace core
 } // namespace mdtensor
@@ -3654,11 +3705,95 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isneginf.hpp
+/**
+ * @file
+ * @brief Element-wise isneginf check for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void isinf_ufunc(auto &&in, auto &&out, auto &&where) {
+constexpr void isneginf_ufunc(auto &&in, auto &&out, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    using in_t = std::remove_cvref_t<decltype(in)>;
+
+    if (std::is_constant_evaluated()) {
+        // NOTE: std::isinf is not required to be constexpr in C++20.
+        if constexpr (std::numeric_limits<in_t>::has_infinity &&
+                      requires(const in_t &value) {
+                          {
+                              value == -std::numeric_limits<in_t>::infinity()
+                          } -> std::convertible_to<bool>;
+                      }) {
+            out =
+                static_cast<bool>(in == -std::numeric_limits<in_t>::infinity());
+
+        } else {
+            out = false;
+        }
+
+    } else if constexpr (requires {
+                             { std::isinf(in) } -> std::convertible_to<bool>;
+                         }) {
+        out = std::isinf(in) && in < 0;
+
+    } else {
+        out = false;
+    }
+}
+
+} // namespace ufunc
+
+template <core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto isneginf(auto &&in,
+                                      out_t &&out = out_t{std::nullopt},
+                                      where_t &&where = where_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    auto out_md = core::resolve_output_like<bool>(
+        std::forward<decltype(out)>(out), in_mds);
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::isneginf_ufunc(std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        std::forward<decltype(where)>(where));
+
+    return out_md;
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isneginf.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isposinf.hpp
+/**
+ * @file
+ * @brief Element-wise isposinf check for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+namespace ufunc {
+
+constexpr void isposinf_ufunc(auto &&in, auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;
@@ -3674,14 +3809,9 @@ constexpr void isinf_ufunc(auto &&in, auto &&out, auto &&where) {
                           {
                               value == std::numeric_limits<in_t>::infinity()
                           } -> std::convertible_to<bool>;
-
-                          {
-                              value == -std::numeric_limits<in_t>::infinity()
-                          } -> std::convertible_to<bool>;
                       }) {
-            const auto inf = std::numeric_limits<in_t>::infinity();
-
-            out = static_cast<bool>(in == inf) || static_cast<bool>(in == -inf);
+            out =
+                static_cast<bool>(in == std::numeric_limits<in_t>::infinity());
 
         } else {
             out = false;
@@ -3690,11 +3820,49 @@ constexpr void isinf_ufunc(auto &&in, auto &&out, auto &&where) {
     } else if constexpr (requires {
                              { std::isinf(in) } -> std::convertible_to<bool>;
                          }) {
-        out = std::isinf(in);
+        out = std::isinf(in) && in > 0;
 
     } else {
         out = false;
     }
+}
+
+} // namespace ufunc
+
+template <core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto isposinf(auto &&in,
+                                      out_t &&out = out_t{std::nullopt},
+                                      where_t &&where = where_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    auto out_md = core::resolve_output_like<bool>(
+        std::forward<decltype(out)>(out), in_mds);
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::isposinf_ufunc(std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        std::forward<decltype(where)>(where));
+
+    return out_md;
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isposinf.hpp
+
+namespace mdtensor {
+namespace ufunc {
+
+constexpr void isinf_ufunc(auto &&in, auto &&out, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    out = (isposinf(in) || isneginf(in));
 }
 
 } // namespace ufunc
@@ -3784,12 +3952,73 @@ namespace mdtensor {
 namespace ufunc {
 namespace detail {
 
-template <std::floating_point calc_t>
-[[nodiscard]] constexpr calc_t
-sqrt_newton_raphson(const calc_t &x, const calc_t &curr, const calc_t &prev) {
-    return (curr == prev)
-               ? curr
-               : sqrt_newton_raphson(x, (curr + x / curr) / (calc_t)2, curr);
+template <std::floating_point T>
+using sqrt_work_type_t = std::conditional_t<
+    (std::numeric_limits<T>::digits < std::numeric_limits<double>::digits),
+    double,
+    std::conditional_t<(std::numeric_limits<T>::digits <
+                        std::numeric_limits<long double>::digits),
+                       long double, T>>;
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T sqrt_constexpr_impl(T x) noexcept {
+    using limits = std::numeric_limits<T>;
+
+    static_assert(limits::radix == 2);
+    static_assert(limits::has_infinity && limits::has_quiet_NaN);
+
+    if (x != x || x == T{0} || x == limits::infinity()) {
+        return x;
+    }
+
+    if (x < T{0}) {
+        return limits::quiet_NaN();
+    }
+
+    T scale = T{1};
+
+    while (x >= T{0x1p64}) {
+        x *= T{0x1p-64};
+        scale *= T{0x1p32};
+    }
+
+    while (x < T{0x1p-64}) {
+        x *= T{0x1p64};
+        scale *= T{0x1p-32};
+    }
+
+    while (x >= T{4}) {
+        x *= T{0.25};
+        scale *= T{2};
+    }
+
+    while (x < T{1}) {
+        x *= T{4};
+        scale *= T{0.5};
+    }
+
+    T current = T{2};
+
+    for (std::size_t n = 0; n < limits::digits; n++) {
+        const T next = (current + x / current) * T{0.5};
+
+        if (next >= current) {
+            break;
+        }
+
+        current = next;
+    }
+
+    return current * scale;
+}
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T sqrt_constexpr(T x) noexcept {
+    using work_t = sqrt_work_type_t<T>;
+
+    return static_cast<T>(sqrt_constexpr_impl(static_cast<work_t>(x)));
 }
 
 } // namespace detail
@@ -3802,27 +4031,20 @@ constexpr void sqrt_ufunc(auto &&in, auto &&out, auto &&where) {
         }
     }
 
-    if (isnan(in) || isinf(in)) {
-        out = in;
-        return;
-    }
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+
+    const calc_t x = static_cast<calc_t>(in);
 
     if constexpr (core::bool_c<decltype(in)>) {
-        out = in;
+        // sqrt(false) == 0, sqrt(true) == 1.
+        out = x;
 
     } else if (std::is_constant_evaluated()) {
         // NOTE: std::sqrt is not required to be constexpr in C++20.
-        using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
-
-        // NOTE: std::sqrt is not used here becase it is not constexpr in C++20.
-        out = (in >= 0 && in < std::numeric_limits<calc_t>::infinity())
-                  ? detail::sqrt_newton_raphson(static_cast<calc_t>(in),
-                                                static_cast<calc_t>(in),
-                                                static_cast<calc_t>(0))
-                  : std::numeric_limits<calc_t>::quiet_NaN();
+        out = detail::sqrt_constexpr(x);
 
     } else {
-        out = std::sqrt(in);
+        out = std::sqrt(x);
     }
 }
 
@@ -6559,6 +6781,55 @@ greater_equal(auto &&in1, auto &&in2, out_t &&out = out_t{std::nullopt},
 
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/greater_equal.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isfinite.hpp
+/**
+ * @file
+ * @brief Element-wise isfinite check for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+namespace ufunc {
+
+constexpr void isfinite_ufunc(auto &&in, auto &&out, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    out = !(isinf(in) || isnan(in));
+}
+
+} // namespace ufunc
+
+template <core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto isfinite(auto &&in,
+                                      out_t &&out = out_t{std::nullopt},
+                                      where_t &&where = where_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    auto out_md = core::resolve_output_like<bool>(
+        std::forward<decltype(out)>(out), in_mds);
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::isfinite_ufunc(std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        std::forward<decltype(where)>(where));
+
+    return out_md;
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/isfinite.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/logic/less.hpp
 /**
  * @file
@@ -7486,6 +7757,156 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/divide.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/log.hpp
+/**
+ * @file
+ * @brief Element-wise logarithm utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+namespace ufunc {
+namespace detail {
+
+template <std::floating_point calc_t>
+using log_work_type_t = std::conditional_t<
+    (std::numeric_limits<calc_t>::digits < std::numeric_limits<double>::digits),
+    double,
+    std::conditional_t<(std::numeric_limits<calc_t>::digits <
+                        std::numeric_limits<long double>::digits),
+                       long double, calc_t>>;
+
+template <std::floating_point calc_t>
+[[nodiscard]]
+constexpr calc_t log_constexpr_impl(calc_t x) noexcept {
+    using limits = std::numeric_limits<calc_t>;
+
+    static_assert(limits::radix == 2);
+    static_assert(limits::has_infinity && limits::has_quiet_NaN);
+
+    if (x != x) {
+        return x;
+    }
+
+    if (x == calc_t{0}) {
+        return -limits::infinity();
+    }
+
+    if (x < calc_t{0}) {
+        return limits::quiet_NaN();
+    }
+
+    if (x == limits::infinity()) {
+        return x;
+    }
+
+    int exponent = 0;
+
+    while (x >= calc_t{0x1p32}) {
+        x *= calc_t{0x1p-32};
+        exponent += 32;
+    }
+
+    while (x < calc_t{0x1p-32}) {
+        x *= calc_t{0x1p32};
+        exponent -= 32;
+    }
+
+    constexpr calc_t sqrt2 = std::numbers::sqrt2_v<calc_t>;
+
+    while (x >= sqrt2) {
+        x *= calc_t{0.5};
+        ++exponent;
+    }
+
+    while (x < sqrt2 / calc_t{2}) {
+        x *= calc_t{2};
+        --exponent;
+    }
+
+    const calc_t z = (x - calc_t{1}) / (x + calc_t{1});
+    const calc_t z2 = z * z;
+
+    calc_t power = z;
+    calc_t sum = z;
+
+    for (std::size_t n = 1; n < limits::digits; n++) {
+        power *= z2;
+
+        const calc_t next = sum + power / static_cast<calc_t>(2 * n + 1);
+
+        if (next == sum) {
+            break;
+        }
+
+        sum = next;
+    }
+
+    return static_cast<calc_t>(exponent) * std::numbers::ln2_v<calc_t> +
+           calc_t{2} * sum;
+}
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T log_constexpr(T x) noexcept {
+    using work_t = log_work_type_t<T>;
+
+    return static_cast<T>(log_constexpr_impl(static_cast<work_t>(x)));
+}
+
+} // namespace detail
+
+template <typename dtype = void>
+constexpr void log_ufunc(auto &&in, auto &&out, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+
+    const calc_t x = static_cast<calc_t>(in);
+
+    if (std::is_constant_evaluated()) {
+        // NOTE: std::log is not required to be constexpr in C++20.
+        out = detail::log_constexpr(x);
+
+    } else {
+        out = std::log(x);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto log(auto &&in, out_t &&out = out_t{std::nullopt},
+                                 where_t &&where = where_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
+
+    auto out_md = core::resolve_output_like<calc_t>(
+        std::forward<decltype(out)>(out), in_mds);
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::log_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        std::forward<decltype(where)>(where));
+
+    return out_md;
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/log.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/max.hpp
 /**
  * @file
