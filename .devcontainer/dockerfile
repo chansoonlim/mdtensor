@@ -10,6 +10,7 @@ RUN apt-get update && \
         ca-certificates \
         git \
         gdb \
+        libxml2 \
         curl \
         ripgrep && \
     rm -rf /var/lib/apt/lists/*
