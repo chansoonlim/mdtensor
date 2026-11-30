@@ -31,7 +31,7 @@ mdtensor는 다음을 제공합니다.
 
 ---
 
-## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/cYea11TK4))
+## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/hr77doW34))
 
 ### 1. Compile-time addition with broadcast
 ```cpp
