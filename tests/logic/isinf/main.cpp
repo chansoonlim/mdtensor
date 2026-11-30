@@ -42,7 +42,7 @@ TEST(run_time, 4) {
     const auto a = md::tensor<value_t, md::dims<1>>{
         {std::numeric_limits<value_t>::infinity(),
          -std::numeric_limits<value_t>::infinity(), 1.0,
-         md::isinf(std::numeric_limits<value_t>::quiet_NaN())},
+         std::numeric_limits<value_t>::quiet_NaN()},
         md::dims<1>{4}};
 
     EXPECT_TRUE(md::array_equal(
@@ -75,7 +75,7 @@ TEST(compile_time, 4) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 4>>{
         {std::numeric_limits<value_t>::infinity(),
          -std::numeric_limits<value_t>::infinity(), 1.0,
-         md::isinf(std::numeric_limits<value_t>::quiet_NaN())}};
+         std::numeric_limits<value_t>::quiet_NaN()}};
 
     static_assert(md::array_equal(
         md::isinf(a),
