@@ -22,8 +22,8 @@ TEST(run_time, 1) {
     using index_t = std::size_t;
 
     const auto x = md::tensor<value_t, md::dims<1>>{
-        {1, std::numbers::e_v<value_t>, std::pow(std::numbers::e_v<value_t>, 2),
-         0},
+        {1, std::numbers::e_v<value_t>,
+         std::numbers::e_v<value_t> * std::numbers::e_v<value_t>, 0},
         md::dims<1>{4}};
     const auto x_log = md::log(x);
 
@@ -41,8 +41,8 @@ TEST(compile_time, 1) {
     using index_t = std::size_t;
 
     constexpr auto x = md::tensor<value_t, md::extents<index_t, 4>>{
-        {1, std::numbers::e_v<value_t>, std::pow(std::numbers::e_v<value_t>, 2),
-         0}};
+        {1, std::numbers::e_v<value_t>,
+         std::numbers::e_v<value_t> * std::numbers::e_v<value_t>, 0}};
     constexpr auto x_log = md::log(x);
 
     std::cout << "x_log: " << md::to_string(x_log) << std::endl;
