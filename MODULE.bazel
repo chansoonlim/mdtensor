@@ -2,6 +2,34 @@ module(name = "mdtensor")
 
 bazel_dep(name = "rules_cc", version = "0.2.17")
 
+# Native Linux OpenMP runtime, provided by the libomp-20-dev OS package.
+new_local_repository = use_repo_rule(
+    "@bazel_tools//tools/build_defs/repo:local.bzl",
+    "new_local_repository",
+)
+
+new_local_repository(
+    name = "system_libomp",
+    dev_dependency = True,
+    path = "/usr/lib/llvm-20",
+    build_file_content = """
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
+cc_import(
+    name = "runtime",
+    shared_library = "lib/libomp.so.5",
+)
+
+cc_library(
+    name = "omp",
+    hdrs = ["lib/clang/20/include/omp.h"],
+    strip_include_prefix = "lib/clang/20/include",
+    deps = [":runtime"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
 # conditional test for llvm toolchain
 bazel_dep(
     name = "toolchains_llvm",

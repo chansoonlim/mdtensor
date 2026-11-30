@@ -30,10 +30,14 @@ def mdtensor_benchmark(name = "main", srcs = ["main.cpp"], deps = [], copts = []
             "-Werror",
             "-Wpedantic",
         ] + copts,
-        linkopts = [
-            "-fopenmp",
-        ],
+        linkopts = select({
+            "@rules_cc//cc/compiler:clang": [],
+            "//conditions:default": ["-fopenmp"],
+        }),
         deps = [
             "//benchmarks/common:benchmarking",
-        ] + deps,
+        ] + deps + select({
+            "@rules_cc//cc/compiler:clang": ["@system_libomp//:omp"],
+            "//conditions:default": [],
+        }),
     )

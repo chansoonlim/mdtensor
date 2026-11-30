@@ -11,10 +11,14 @@ cc_binary(
         "-march=native",
         "-fopenmp",
     ],
-    linkopts = [
-        "-fopenmp",
-    ],
+    linkopts = select({
+        "@rules_cc//cc/compiler:clang": [],
+        "//conditions:default": ["-fopenmp"],
+    }),
     deps = [
         "//benchmarks/common:benchmarking",
-    ],
+    ] + select({
+        "@rules_cc//cc/compiler:clang": ["@system_libomp//:omp"],
+        "//conditions:default": [],
+    }),
 )
