@@ -1,20 +1,32 @@
-FROM ubuntu:22.04
+FROM ubuntu:24.04
+
+ARG BAZELISK_VERSION=v1.31.0
+ARG BUILDIFIER_VERSION=v10.2.0
 
 # Install necessary packages
 RUN apt-get update && \
-    apt-get install -y \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential \
-        gdb \
+        ca-certificates \
         git \
+        gdb \
         curl \
-        ripgrep && \ 
+        ripgrep && \
     rm -rf /var/lib/apt/lists/*
 
 # Install Bazelisk
-RUN curl -L \
-    https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 \
-    -o /usr/local/bin/bazel && \
-    chmod +x /usr/local/bin/bazel
+RUN curl -fsSL --retry 3 \
+    "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64" \
+    -o /usr/local/bin/bazelisk && \
+    chmod 0755 /usr/local/bin/bazelisk
+
+# Install Buildifier
+RUN curl -fsSL --retry 3 \
+    "https://github.com/bazel-contrib/buildtools/releases/download/${BUILDIFIER_VERSION}/buildifier-linux-amd64" \
+    -o /usr/local/bin/buildifier && \
+    chmod 0755 /usr/local/bin/buildifier
 
 # Go back to the workspace
 WORKDIR /workspaces
+
+CMD ["/bin/bash"]
