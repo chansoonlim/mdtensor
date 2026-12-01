@@ -55,7 +55,58 @@ using mdspan =
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = stdex::layout_right,
           typename Container = std::vector<ElementType>>
-using mdarray = stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+class mdarray
+    : public stdex::mdarray<ElementType, Extents, LayoutPolicy, Container> {
+  public:
+    using base_type =
+        stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+
+    using container_type = typename base_type::container_type;
+    using extents_type = typename base_type::extents_type;
+
+    using base_type::operator=;
+
+  public:
+    constexpr mdarray() = default;
+    constexpr mdarray(const mdarray &) = default;
+    constexpr mdarray(mdarray &&) = default;
+
+    constexpr mdarray &operator=(const mdarray &) = default;
+    constexpr mdarray &operator=(mdarray &&) = default;
+
+  public:
+    template <typename... Args>
+        requires(sizeof...(Args) > 0 &&
+                 !(sizeof...(Args) == 1 &&
+                   (std::is_same_v<std::remove_cvref_t<Args>, mdarray> ||
+                    ...)) &&
+                 std::is_constructible_v<base_type, Args &&...>)
+    constexpr explicit mdarray(Args &&...args) noexcept(
+        std::is_nothrow_constructible_v<base_type, Args &&...>)
+        : base_type(std::forward<Args>(args)...) {}
+
+    template <typename... Args>
+        requires(std::is_constructible_v<base_type, const container_type &,
+                                         Args &&...>)
+    constexpr explicit mdarray(
+        const container_type &values,
+        Args &&...args) noexcept(std::
+                                     is_nothrow_constructible_v<
+                                         base_type, const container_type &,
+                                         Args &&...>)
+        : base_type(values, std::forward<Args>(args)...) {}
+
+    template <typename... Args>
+        requires(
+            std::is_constructible_v<base_type, container_type &&, Args &&...>)
+    constexpr explicit mdarray(
+        container_type &&values,
+        Args &&...args) noexcept(std::is_nothrow_constructible_v<base_type,
+                                                                 container_type
+                                                                     &&,
+                                                                 Args &&...>)
+        : base_type(std::move(values), std::forward<Args>(args)...) {}
+};
 
 } // namespace core
 } // namespace mdtensor
