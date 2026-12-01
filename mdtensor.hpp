@@ -95,7 +95,7 @@ namespace std::experimental {
 
 
 // TODO: Remove when C++23 std::mdspan supports
-#ifndef MDSPAN_SINGLE_HEADER_INCLUDE_GUARD_ // for godbolt test
+#ifndef _MDSPAN_SINGLE_HEADER_INCLUDE_GUARD_ // for godbolt test
 #include <experimental/mdarray>
 #include <experimental/mdspan>
 #endif
