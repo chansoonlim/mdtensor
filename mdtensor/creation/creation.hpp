@@ -17,6 +17,8 @@
 #include "full.hpp"
 #include "full_like.hpp"
 #include "linspace.hpp"
+#include "nans.hpp"
+#include "nans_like.hpp"
 #include "ones.hpp"
 #include "ones_like.hpp"
 #include "zeros.hpp"
