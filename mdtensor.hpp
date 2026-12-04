@@ -3077,24 +3077,21 @@ constexpr void copy_ufunc(auto &&in, auto &&out) {
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto copy(auto &&in,
-                                  out_t &&out = out_t{std::nullopt}) {
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO>
+[[nodiscard]] constexpr auto copy(auto &&in) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
-    auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out = empty_like<calc_t>(in_mds);
 
     core::batch<backend>(
         [](auto &&...elems) {
             ufunc::copy_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
         },
-        std::integer_sequence<bool, true, false>{}, in_mds, out_md);
+        std::integer_sequence<bool, false, false>{}, in_mds, out);
 
-    return out_md;
+    return out;
 }
 
 } // namespace mdtensor
@@ -3263,6 +3260,61 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
+/**
+ * @file
+ * @brief Copy utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+namespace ufunc {
+
+template <typename dtype = void>
+constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    if constexpr (std::is_void_v<dtype>) {
+        dst = src;
+
+    } else {
+        dst = static_cast<dtype>(src);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename where_t = std::nullopt_t>
+constexpr void copyto(auto &&dst, auto &&src,
+                      where_t &&where = where_t{std::nullopt}) {
+    const auto dst_mds = core::to_mdspan(std::forward<decltype(dst)>(dst));
+    const auto src_mds =
+        core::to_const_mdspan(std::forward<decltype(src)>(src));
+
+    using calc_t =
+        core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
+
+    core::batch<backend>(
+        [](auto &&...elems) {
+            ufunc::copyto_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,
+        std::forward<decltype(where)>(where));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/add.hpp
 /**
  * @file
@@ -3456,12 +3508,12 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
 
     } else if (num == 1) {
         if (!endpoint) {
-            static_cast<void>(copy<void, backend>(
-                start_mds, core::submdspan_from_left(out_mds, 0)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
+                                  start_mds);
 
         } else {
-            static_cast<void>(copy<void, backend>(
-                stop_mds, core::submdspan_from_left(out_mds, 0)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
+                                  stop_mds);
         }
 
     } else {
@@ -3474,8 +3526,7 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
         const auto actual_step = multiply<calc_t, backend>(
             subtract<calc_t, backend>(stop_mds, start_mds), scale);
 
-        static_cast<void>(copy<void, backend>(
-            start_mds, core::submdspan_from_left(out_mds, 0)));
+        copyto<void, backend>(core::submdspan_from_left(out_mds, 0), start_mds);
 
         for (index_t i = 1; i < num; i++) {
             static_cast<void>(add<calc_t, backend>(
@@ -3485,8 +3536,8 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
 
         if (endpoint) {
             // Ensure that the last element is exactly equal to the stop value
-            static_cast<void>(copy<void, backend>(
-                stop_mds, core::submdspan_from_left(out_mds, num - 1)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, num - 1),
+                                  stop_mds);
         }
     }
 }
@@ -3552,6 +3603,62 @@ template <std::size_t num, std::int64_t axis = 0, typename dtype = void,
 
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/linspace.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
+/**
+ * @file
+ * @brief NaNs tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <core::floating_point_c value_t = double,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto nans(auto &&shape,
+                                  out_t &&out = out_t{std::nullopt}) {
+    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
+                                  std::numeric_limits<value_t>::quiet_NaN(),
+                                  std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
+/**
+ * @file
+ * @brief NaNs-like tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto nans_like(auto &&in,
+                                       out_t &&out = out_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using value_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
+
+    return full_like<value_t, backend>(
+        std::forward<decltype(in)>(in),
+        std::numeric_limits<value_t>::quiet_NaN(),
+        std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones.hpp
 /**
  * @file
@@ -5227,7 +5334,6 @@ lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
  */
 
 
-
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/expand_dims.hpp
 /**
  * @file
@@ -5256,6 +5362,7 @@ template <std::int64_t... axes>
 
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/expand_dims.hpp
+
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/matvec.hpp
 /**
  * @file
@@ -5322,7 +5429,7 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     } else {
         auto out_tmp = empty_like(out_mds);
         matvec_ufunc_native_noalias(in1_mds, in2_mds, out_tmp);
-        static_cast<void>(copy(out_tmp, out_mds));
+        copyto(out_mds, out_tmp);
     }
 }
 
@@ -5463,7 +5570,7 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     } else {
         auto out_tmp = empty_like(out_mds);
         vecmat_ufunc_native_noalias(in1_mds, in2_mds, out_tmp);
-        static_cast<void>(copy(out_tmp, out_mds));
+        copyto(out_mds, out_tmp);
     }
 }
 
@@ -5595,7 +5702,7 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     } else {
         auto out_tmp = empty_like(out_mds);
         matmul_ufunc_native_noalias(in1_mds, in2_mds, out_tmp);
-        static_cast<void>(copy(out_tmp, out_mds));
+        copyto(out_mds, out_tmp);
     }
 }
 
@@ -7292,9 +7399,9 @@ template <std::int64_t axis = 0, typename dtype = void>
 
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
-                 static_cast<void>(copy(in, core::submdspan_from_left<baxis>(
-                                                out, core::stdex::strided_slice{
-                                                         offset, extent, 1})));
+                 copyto(core::submdspan_from_left<baxis>(
+                            out, core::stdex::strided_slice{offset, extent, 1}),
+                        in);
 
                  offset += extent;
              })(),
