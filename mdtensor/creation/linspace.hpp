@@ -9,10 +9,10 @@
 
 #pragma once
 
+#include "../manipulation/copyto.hpp"
 #include "../math/add.hpp"
 #include "../math/multiply.hpp"
 #include "../math/subtract.hpp"
-#include "copy.hpp"
 
 namespace mdtensor {
 namespace detail {
@@ -36,12 +36,12 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
 
     } else if (num == 1) {
         if (!endpoint) {
-            static_cast<void>(copy<void, backend>(
-                start_mds, core::submdspan_from_left(out_mds, 0)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
+                                  start_mds);
 
         } else {
-            static_cast<void>(copy<void, backend>(
-                stop_mds, core::submdspan_from_left(out_mds, 0)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
+                                  stop_mds);
         }
 
     } else {
@@ -54,8 +54,7 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
         const auto actual_step = multiply<calc_t, backend>(
             subtract<calc_t, backend>(stop_mds, start_mds), scale);
 
-        static_cast<void>(copy<void, backend>(
-            start_mds, core::submdspan_from_left(out_mds, 0)));
+        copyto<void, backend>(core::submdspan_from_left(out_mds, 0), start_mds);
 
         for (index_t i = 1; i < num; i++) {
             static_cast<void>(add<calc_t, backend>(
@@ -65,8 +64,8 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
 
         if (endpoint) {
             // Ensure that the last element is exactly equal to the stop value
-            static_cast<void>(copy<void, backend>(
-                stop_mds, core::submdspan_from_left(out_mds, num - 1)));
+            copyto<void, backend>(core::submdspan_from_left(out_mds, num - 1),
+                                  stop_mds);
         }
     }
 }

@@ -9,8 +9,8 @@
 
 #pragma once
 
-#include "../creation/copy.hpp"
 #include "../creation/empty.hpp"
+#include "copyto.hpp"
 
 namespace mdtensor {
 namespace detail {
@@ -140,9 +140,9 @@ template <std::int64_t axis = 0, typename dtype = void>
 
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
-                 static_cast<void>(copy(in, core::submdspan_from_left<baxis>(
-                                                out, core::stdex::strided_slice{
-                                                         offset, extent, 1})));
+                 copyto(core::submdspan_from_left<baxis>(
+                            out, core::stdex::strided_slice{offset, extent, 1}),
+                        in);
 
                  offset += extent;
              })(),
