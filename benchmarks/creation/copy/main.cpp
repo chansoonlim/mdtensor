@@ -27,12 +27,12 @@ struct Target {
             }
         }();
 
-        auto out = md::empty<dtype>(len);
-
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::copy<void, backend>(in, out));
+            auto out = md::copy<void, backend>(in);
+
+            benchmark::DoNotOptimize(out);
             benchmark::ClobberMemory();
         }
 

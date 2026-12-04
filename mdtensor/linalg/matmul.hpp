@@ -9,10 +9,10 @@
 
 #pragma once
 
-#include "../creation/copy.hpp"
 #include "../creation/empty_like.hpp"
-
+#include "../manipulation/copyto.hpp"
 #include "../manipulation/expand_dims.hpp"
+
 #include "matvec.hpp"
 #include "vecmat.hpp"
 
@@ -73,7 +73,7 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     } else {
         auto out_tmp = empty_like(out_mds);
         matmul_ufunc_native_noalias(in1_mds, in2_mds, out_tmp);
-        static_cast<void>(copy(out_tmp, out_mds));
+        copyto(out_mds, out_tmp);
     }
 }
 

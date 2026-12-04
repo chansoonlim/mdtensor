@@ -12,6 +12,7 @@
 #include "broadcast.hpp"
 #include "broadcast_to.hpp"
 #include "concatenate.hpp"
+#include "copyto.hpp"
 #include "expand_dims.hpp"
 #include "flatten.hpp"
 #include "reshape.hpp"
