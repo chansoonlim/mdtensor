@@ -19,79 +19,85 @@ namespace md = mdtensor;
 using namespace md::operators;
 
 TEST(run_time, 1) {
-    const auto out = md::add(1.0, 4.0);
+    using value_t = int;
+    using index_t = std::size_t;
+
+    const auto x1 = md::tensor<value_t, md::dims<1>>{{4, 7}, md::dims<1>{2}};
+    const auto x2 = md::tensor<value_t, md::dims<1>>{{2, 3}, md::dims<1>{2}};
+    const auto out = md::remainder(x1, x2);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_EQ(out, 5.0);
+    ASSERT_TRUE(md::array_equal(
+        out, md::tensor<value_t, md::extents<index_t, 2>>{{0, 1}}));
 }
 
 TEST(run_time, 2) {
-    using value_t = double;
+    using value_t = int;
     using index_t = std::size_t;
 
-    const auto x1 = md::reshape(md::arange(9.0), md::dims<2>{3, 3});
-    const auto x2 = md::arange(3.0);
-    const auto out = md::add(x1, x2);
+    const auto x1 = md::arange(7);
+    const auto out = md::remainder(x1, 5);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 2, 4, 3, 5, 7, 6, 8, 10}}));
+    ASSERT_TRUE(md::array_equal(
+        out,
+        md::tensor<value_t, md::extents<index_t, 7>>{{0, 1, 2, 3, 4, 0, 1}}));
 }
 
 TEST(run_time, 3) {
-    using value_t = double;
+    using value_t = int;
     using index_t = std::size_t;
 
-    const auto x1 = md::reshape(md::arange(9.0), md::dims<2>{3, 3});
-    const auto x2 = md::arange(3.0);
-    const auto out = x1 + x2;
+    const auto x1 = md::arange(7);
+    const auto out = x1 % 5;
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 2, 4, 3, 5, 7, 6, 8, 10}}));
+    ASSERT_TRUE(md::array_equal(
+        out,
+        md::tensor<value_t, md::extents<index_t, 7>>{{0, 1, 2, 3, 4, 0, 1}}));
 }
 
 TEST(compile_time, 1) {
-    constexpr auto out = md::add(1.0, 4.0);
+    using value_t = int;
+    using index_t = std::size_t;
+
+    constexpr auto x1 = md::tensor<value_t, md::extents<index_t, 2>>{{4, 7}};
+    constexpr auto x2 = md::tensor<value_t, md::extents<index_t, 2>>{{2, 3}};
+    constexpr auto out = md::remainder(x1, x2);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(out == 5.0);
+    static_assert(md::array_equal(
+        out, md::tensor<value_t, md::extents<index_t, 2>>{{0, 1}}));
 }
 
 TEST(compile_time, 2) {
-    using value_t = double;
+    using value_t = int;
     using index_t = std::size_t;
 
-    constexpr auto x1 =
-        md::reshape(md::arange<9, value_t>(), md::extents<index_t, 3, 3>{});
-    constexpr auto x2 = md::arange<3, value_t>();
-    constexpr auto out = md::add(x1, x2);
+    constexpr auto x1 = md::arange<7, value_t>();
+    constexpr auto out = md::remainder(x1, 5);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 2, 4, 3, 5, 7, 6, 8, 10}}));
+    static_assert(md::array_equal(
+        out,
+        md::tensor<value_t, md::extents<index_t, 7>>{{0, 1, 2, 3, 4, 0, 1}}));
 }
 
 TEST(compile_time, 3) {
-    using value_t = double;
+    using value_t = int;
     using index_t = std::size_t;
 
-    constexpr auto x1 =
-        md::reshape(md::arange<9, value_t>(), md::extents<index_t, 3, 3>{});
-    constexpr auto x2 = md::arange<3, value_t>();
-    constexpr auto out = x1 + x2;
+    constexpr auto x1 = md::arange<7, value_t>();
+    constexpr auto out = x1 % 5;
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 2, 4, 3, 5, 7, 6, 8, 10}}));
+    static_assert(md::array_equal(
+        out,
+        md::tensor<value_t, md::extents<index_t, 7>>{{0, 1, 2, 3, 4, 0, 1}}));
 }
