@@ -23,7 +23,7 @@ constexpr void less_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&where) {
         }
     }
 
-    out = (in1 < in2);
+    out = core::cmp_less(in1, in2);
 }
 
 } // namespace ufunc

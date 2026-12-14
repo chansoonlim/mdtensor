@@ -23,42 +23,7 @@ constexpr void equal_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&where) {
         }
     }
 
-    using in1_t = std::remove_cvref_t<decltype(in1)>;
-    using in2_t = std::remove_cvref_t<decltype(in2)>;
-
-    if constexpr (std::is_integral_v<in1_t> && std::is_integral_v<in2_t> &&
-                  !std::is_same_v<in1_t, bool> &&
-                  !std::is_same_v<in2_t, bool> &&
-                  (std::is_signed_v<in1_t> != std::is_signed_v<in2_t>) &&
-                  requires {
-                      typename std::enable_if_t<
-                          std::is_same_v<in1_t, signed char> ||
-                          std::is_same_v<in1_t, unsigned char> ||
-                          std::is_same_v<in1_t, short> ||
-                          std::is_same_v<in1_t, unsigned short> ||
-                          std::is_same_v<in1_t, int> ||
-                          std::is_same_v<in1_t, unsigned int> ||
-                          std::is_same_v<in1_t, long> ||
-                          std::is_same_v<in1_t, unsigned long> ||
-                          std::is_same_v<in1_t, long long> ||
-                          std::is_same_v<in1_t, unsigned long long>>;
-                      typename std::enable_if_t<
-                          std::is_same_v<in2_t, signed char> ||
-                          std::is_same_v<in2_t, unsigned char> ||
-                          std::is_same_v<in2_t, short> ||
-                          std::is_same_v<in2_t, unsigned short> ||
-                          std::is_same_v<in2_t, int> ||
-                          std::is_same_v<in2_t, unsigned int> ||
-                          std::is_same_v<in2_t, long> ||
-                          std::is_same_v<in2_t, unsigned long> ||
-                          std::is_same_v<in2_t, long long> ||
-                          std::is_same_v<in2_t, unsigned long long>>;
-                  }) {
-        out = std::cmp_equal(in1, in2);
-
-    } else {
-        out = (in1 == in2);
-    }
+    out = core::cmp_equal(in1, in2);
 }
 
 } // namespace ufunc

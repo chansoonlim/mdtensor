@@ -24,11 +24,7 @@ constexpr void not_equal_ufunc(auto &&in1, auto &&in2, auto &&out,
         }
     }
 
-    equal_ufunc(
-        std::forward<decltype(in1)>(in1), std::forward<decltype(in2)>(in2),
-        std::forward<decltype(out)>(out), std::forward<decltype(where)>(where));
-
-    out = !out;
+    out = core::cmp_not_equal(in1, in2);
 }
 
 } // namespace ufunc
