@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "../core/core.hpp"
 
 namespace mdtensor {
@@ -50,4 +52,13 @@ template <core::Backend backend = core::Backend::AUTO,
     return out_md;
 }
 
+namespace operators {
+
+template <typename in1_t, typename in2_t>
+    requires(core::tensor_c<in1_t> || core::tensor_c<in2_t>)
+[[nodiscard]] constexpr auto operator<(in1_t &&in1, in2_t &&in2) {
+    return less(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
+}
+
+} // namespace operators
 } // namespace mdtensor

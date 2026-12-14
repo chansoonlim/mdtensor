@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "../creation/empty_like.hpp"
 
 namespace mdtensor {
@@ -46,4 +48,13 @@ logical_not(auto &&in, out_t &&out = out_t{std::nullopt},
     return out_md;
 }
 
+namespace operators {
+
+template <typename in_t>
+    requires(core::tensor_c<in_t>)
+[[nodiscard]] constexpr auto operator!(in_t &&in) {
+    return logical_not(std::forward<in_t>(in));
+}
+
+} // namespace operators
 } // namespace mdtensor

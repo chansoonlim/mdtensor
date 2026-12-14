@@ -9,7 +9,9 @@
 
 #pragma once
 
-#include "../core/core.hpp"
+#include <utility>
+
+#include "equal.hpp"
 
 namespace mdtensor {
 namespace ufunc {
@@ -22,7 +24,11 @@ constexpr void not_equal_ufunc(auto &&in1, auto &&in2, auto &&out,
         }
     }
 
-    out = (in1 != in2);
+    equal_ufunc(
+        std::forward<decltype(in1)>(in1), std::forward<decltype(in2)>(in2),
+        std::forward<decltype(out)>(out), std::forward<decltype(where)>(where));
+
+    out = !out;
 }
 
 } // namespace ufunc
@@ -51,4 +57,13 @@ not_equal(auto &&in1, auto &&in2, out_t &&out = out_t{std::nullopt},
     return out_md;
 }
 
+namespace operators {
+
+template <typename in1_t, typename in2_t>
+    requires(core::tensor_c<in1_t> || core::tensor_c<in2_t>)
+[[nodiscard]] constexpr auto operator!=(in1_t &&in1, in2_t &&in2) {
+    return not_equal(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
+}
+
+} // namespace operators
 } // namespace mdtensor

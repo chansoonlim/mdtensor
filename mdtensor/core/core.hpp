@@ -28,6 +28,9 @@ concept mdspan_c = core::mdspan_c<T>;
 template <typename T>
 concept mdarray_c = core::mdarray_c<T>;
 
+template <typename T>
+concept tensor_c = core::tensor_c<T>;
+
 template <std::size_t start, std::size_t end>
 using slice = core::slice<start, end>;
 

@@ -147,4 +147,7 @@ template <typename T> constexpr bool is_mdarray_v = is_mdarray<T>::value;
 template <typename T>
 concept mdarray_c = detail::is_mdarray_v<std::remove_cvref_t<T>>;
 
+template <typename T>
+concept tensor_c = mdarray_c<T> || mdspan_c<T>;
+
 } // namespace mdtensor::core

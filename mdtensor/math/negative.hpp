@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "../creation/empty_like.hpp"
 
 namespace mdtensor {
@@ -48,4 +50,13 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     return out_md;
 }
 
+namespace operators {
+
+template <typename in_t>
+    requires(core::tensor_c<in_t>)
+[[nodiscard]] constexpr auto operator-(in_t &&in) {
+    return negative(std::forward<in_t>(in));
+}
+
+} // namespace operators
 } // namespace mdtensor
