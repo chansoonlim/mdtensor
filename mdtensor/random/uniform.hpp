@@ -15,8 +15,9 @@ namespace mdtensor::random {
 namespace ufunc {
 
 template <typename dtype = void>
-constexpr void uniform_ufunc(auto &&out, auto &&low, auto &&high,
-                             auto &&engine) {
+constexpr void uniform_ufunc(core::arithmetic_c auto &&out,
+                             core::arithmetic_c auto &&low,
+                             core::arithmetic_c auto &&high, auto &&engine) {
     using calc_t = core::floating_calc_type_t<dtype, decltype(out),
                                               decltype(low), decltype(high)>;
 

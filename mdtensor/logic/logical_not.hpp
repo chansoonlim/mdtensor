@@ -16,7 +16,8 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void logical_not_ufunc(auto &&in, auto &&out, auto &&where) {
+constexpr void logical_not_ufunc(core::arithmetic_c auto &&in,
+                                 core::arithmetic_c auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;

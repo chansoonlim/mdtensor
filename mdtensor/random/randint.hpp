@@ -22,8 +22,8 @@ using default_random_engine_t = std::mt19937_64;
 namespace ufunc {
 
 template <typename dtype = void>
-constexpr void randint_ufunc(auto &&out, auto &&low, auto &&high,
-                             auto &&engine) {
+constexpr void randint_ufunc(core::integral_c auto &&out, auto &&low,
+                             auto &&high, auto &&engine) {
     using calc_t =
         core::calc_type_t<dtype, decltype(out), decltype(low), decltype(high)>;
 

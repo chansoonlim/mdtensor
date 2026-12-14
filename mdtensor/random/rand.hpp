@@ -30,7 +30,7 @@ template <std::floating_point calc_t>
 } // namespace detail
 
 template <typename dtype = void>
-constexpr void rand_ufunc(auto &&out, auto &&engine) {
+constexpr void rand_ufunc(core::arithmetic_c auto &&out, auto &&engine) {
     using base_t = typename std::remove_cvref_t<decltype(engine)>::base_t;
 
     static_assert(std::unsigned_integral<base_t>,

@@ -16,8 +16,9 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void multiply_ufunc(auto &&in1, auto &&in2, auto &&out,
-                              auto &&where) {
+constexpr void multiply_ufunc(core::arithmetic_c auto &&in1,
+                              core::arithmetic_c auto &&in2,
+                              core::arithmetic_c auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;

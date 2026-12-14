@@ -15,7 +15,8 @@ namespace mdtensor {
 namespace ufunc {
 
 template <typename dtype = void>
-constexpr void cos_ufunc(auto &&in, auto &&out, auto &&where) {
+constexpr void cos_ufunc(core::arithmetic_c auto &&in,
+                         core::arithmetic_c auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;

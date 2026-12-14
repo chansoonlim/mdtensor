@@ -104,7 +104,8 @@ constexpr T log_constexpr(T x) noexcept {
 } // namespace detail
 
 template <typename dtype = void>
-constexpr void log_ufunc(auto &&in, auto &&out, auto &&where) {
+constexpr void log_ufunc(core::arithmetic_c auto &&in,
+                         core::arithmetic_c auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;

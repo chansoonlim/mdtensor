@@ -16,7 +16,8 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void positive_ufunc(auto &&in, auto &&out, auto &&where) {
+constexpr void positive_ufunc(core::arithmetic_c auto &&in,
+                              core::arithmetic_c auto &&out, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
         if (!static_cast<bool>(where)) {
             return;

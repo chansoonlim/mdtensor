@@ -14,7 +14,9 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void clip_ufunc(auto &&in, auto &&min, auto &&max, auto &&out) {
+constexpr void clip_ufunc(core::arithmetic_c auto &&in,
+                          core::arithmetic_c auto &&min,
+                          core::arithmetic_c auto &&max, auto &&out) {
     // NOTE: std::clamp is not used to match the behavior with original np.clip
     // when min > max, np.clip returns max, and std::clamp returns min.
     // mdtensor.clip is designed to match the behavior of np.clip.

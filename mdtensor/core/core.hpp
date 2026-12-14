@@ -20,6 +20,18 @@ namespace mdtensor {
 constexpr auto dyn = core::dyn;
 
 template <typename T>
+concept bool_c = core::bool_c<T>;
+
+template <typename T>
+concept integral_c = core::integral_c<T>;
+
+template <typename T>
+concept floating_point_c = core::floating_point_c<T>;
+
+template <typename T>
+concept arithmetic_c = core::arithmetic_c<T>;
+
+template <typename T>
 concept extents_c = core::extents_c<T>;
 
 template <typename T>
