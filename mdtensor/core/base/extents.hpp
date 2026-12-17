@@ -9,325 +9,269 @@
 
 #pragma once
 
+#include "comparison.hpp"
 #include "type/type.hpp"
 
 namespace mdtensor::core {
 
-[[nodiscard]] constexpr auto to_extents(auto &&shape) {
-    using base_t = std::remove_cvref_t<decltype(shape)>;
+[[nodiscard]] constexpr auto to_extents(const extents_c auto &shape) noexcept {
+    return shape;
+}
 
-    if constexpr (extents_c<base_t>) {
-        // If the input is already an extents, just return it as-is
-        return std::forward<decltype(shape)>(shape);
-
-    } else if constexpr (core::integral_c<base_t>) {
-        if (shape < base_t{0}) {
+template <std::integral value_t>
+    requires(!bool_c<value_t>)
+[[nodiscard]] constexpr auto to_extents(const value_t &shape) {
+    if constexpr (std::is_signed_v<value_t>) {
+        if (shape < 0) {
             throw std::invalid_argument("shape must be non-negative");
         }
-
-        using index_t = std::make_unsigned_t<base_t>;
-
-        return dextents<index_t, 1>{static_cast<index_t>(shape)};
     }
+
+    using index_t = std::make_unsigned_t<value_t>;
+
+    return dextents<index_t, 1>{static_cast<index_t>(shape)};
 }
 
 template <extents_c in_t>
-[[nodiscard]] constexpr std::size_t extents_size(in_t &&in) noexcept {
-    using base_t = std::remove_cvref_t<in_t>;
+[[nodiscard]] constexpr std::size_t extents_size(const in_t &in) noexcept {
+    std::size_t size = 1;
 
-    if constexpr (base_t::rank() == 0) {
-        // NOTE: mdspan with rank 0 can capture a single element.
-        return 1;
+    for (std::size_t i = 0; i < in_t::rank(); i++) {
+        size *= static_cast<std::size_t>(in.extent(i));
+    }
 
-    } else if constexpr (base_t::rank_dynamic() == 0) {
-        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            return (base_t::static_extent(Is) * ...);
-        }(std::make_index_sequence<base_t::rank()>{});
+    return size;
+}
+
+template <extents_c first_t, extents_c... rest_t>
+[[nodiscard]] consteval bool is_always_different_extents() noexcept {
+    using base_t = std::remove_cvref_t<first_t>;
+
+    if constexpr (((base_t::rank() != std::remove_cvref_t<rest_t>::rank()) ||
+                   ...)) {
+        return true;
 
     } else {
-        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            return (static_cast<std::size_t>(in.extent(Is)) * ...);
-        }(std::make_index_sequence<base_t::rank()>{});
-    }
-}
+        for (std::size_t i = 0; i < base_t::rank(); i++) {
+            std::size_t known = dyn;
 
-template <extents_c in_t>
-[[nodiscard]] consteval bool is_always_same_extents() noexcept {
-    return true;
-}
+            for (auto n : {base_t::static_extent(i),
+                           std::remove_cvref_t<rest_t>::static_extent(i)...}) {
+                if (n == dyn) {
+                    continue;
 
-template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
-[[nodiscard]] consteval bool is_always_same_extents() noexcept {
-    using base1_t = std::remove_cvref_t<in1_t>;
-    using base2_t = std::remove_cvref_t<in2_t>;
+                } else if (known != dyn && known != n) {
+                    return true;
+                }
 
-    if constexpr (base1_t::rank() != base2_t::rank()) {
-        return false;
-
-    } else if constexpr (base1_t::rank_dynamic() != 0 ||
-                         base2_t::rank_dynamic() != 0) {
-        return false;
-
-    } else if constexpr ([&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                             return ((base1_t::static_extent(Is) !=
-                                      base2_t::static_extent(Is)) ||
-                                     ...);
-                         }(std::make_index_sequence<base1_t::rank()>{})) {
-        return false;
-    }
-
-    if constexpr (sizeof...(ins_t) != 0) {
-        return is_always_same_extents<in2_t, ins_t...>();
-
-    } else {
-        return true;
-    }
-}
-
-template <extents_c in_t>
-[[nodiscard]] consteval bool is_always_different_extents() noexcept {
-    return false;
-}
-
-template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
-[[nodiscard]] consteval bool is_always_different_extents() noexcept {
-    using base1_t = std::remove_cvref_t<in1_t>;
-    using base2_t = std::remove_cvref_t<in2_t>;
-
-    if constexpr (base1_t::rank() != base2_t::rank()) {
-        return true;
-
-    } else if constexpr ([]<std::size_t... Is>(std::index_sequence<Is...>) {
-                             return ((base1_t::static_extent(Is) !=
-                                          base2_t::static_extent(Is) &&
-                                      base1_t::static_extent(Is) != dyn &&
-                                      base2_t::static_extent(Is) != dyn) ||
-                                     ...);
-                         }(std::make_index_sequence<base1_t::rank()>{})) {
-        return true;
-    }
-
-    return (is_always_different_extents<in1_t, ins_t>() || ...) ||
-           is_always_different_extents<in2_t, ins_t...>();
-}
-
-template <extents_c in_t>
-[[nodiscard]] constexpr bool is_same_extents(in_t &&) noexcept {
-    return true;
-}
-
-template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
-[[nodiscard]] constexpr bool is_same_extents(in1_t &&in1, in2_t &&in2,
-                                             ins_t &&...ins) noexcept {
-    // NOTE: direct comparison of extents cannot catch rank difference.
-
-    using base1_t = std::remove_cvref_t<in1_t>;
-    using base2_t = std::remove_cvref_t<in2_t>;
-
-    if constexpr (is_always_different_extents<base1_t, base2_t>()) {
-        return false;
-    }
-
-    using index_t = std::common_type_t<typename base1_t::index_type,
-                                       typename base2_t::index_type>;
-
-    for (std::size_t i = 0; i < base1_t::rank(); i++) {
-        if (static_cast<index_t>(in1.extent(i)) !=
-            static_cast<index_t>(in2.extent(i))) {
-            return false;
+                known = n;
+            }
         }
-    }
 
-    if constexpr (sizeof...(ins_t) != 0) {
-        return is_same_extents(in2, ins...);
+        return false;
+    }
+}
+
+template <extents_c... ins_t>
+    requires(sizeof...(ins_t) > 0)
+[[nodiscard]] consteval bool is_always_same_extents() noexcept {
+    constexpr bool all_static =
+        ((std::remove_cvref_t<ins_t>::rank_dynamic() == 0) && ...);
+
+    return sizeof...(ins_t) == 1 ||
+           (all_static && !is_always_different_extents<ins_t...>());
+}
+
+template <extents_c first_t, extents_c... rest_t>
+[[nodiscard]] constexpr bool is_same_extents(const first_t &first,
+                                             const rest_t &...rest) noexcept {
+    if constexpr (((first_t::rank() != rest_t::rank()) || ...)) {
+        return false;
 
     } else {
+        for (std::size_t i = 0; i < first_t::rank(); i++) {
+            if (!(cmp_equal(first.extent(i), rest.extent(i)) && ...)) {
+                return false;
+            }
+        }
+
         return true;
     }
 }
 
 template <extents_c... ins_t>
     requires(sizeof...(ins_t) > 0)
-constexpr void assert_same_extents(ins_t &&...ins) noexcept(
+constexpr void assert_same_extents(const ins_t &...ins) noexcept(
     is_always_same_extents<ins_t...>()) {
 
     static_assert(!is_always_different_extents<ins_t...>());
 
     if constexpr (!is_always_same_extents<ins_t...>()) {
-        if (!is_same_extents(std::forward<ins_t>(ins)...)) {
+        if (!is_same_extents(ins...)) {
             throw std::invalid_argument("Extents must match.");
         }
     }
 }
 
-namespace detail {
-
 template <std::size_t offset, std::size_t rank, extents_c in_t>
-struct slice_extents_type {
-    using base_t = std::remove_cvref_t<in_t>;
-    using index_t = typename base_t::index_type;
-
-    static_assert(base_t::rank() >= offset + rank,
-                  "Incompatible offset and rank for slicing.");
-
-    template <std::size_t... Is>
-    static auto make(std::index_sequence<Is...>)
-        -> extents<index_t, base_t::static_extent(offset + Is)...>;
-
-    using type = decltype(make(std::make_index_sequence<rank>{}));
-};
-
-} // namespace detail
-
-template <std::size_t offset, std::size_t rank, extents_c in_t>
-using slice_extents_type_t =
-    typename detail::slice_extents_type<offset, rank, in_t>::type;
-
-template <std::size_t rank, extents_c in_t>
-using slice_extents_from_left_t = slice_extents_type_t<0, rank, in_t>;
-
-template <std::size_t rank, extents_c in_t>
-using slice_extents_from_right_t =
-    slice_extents_type_t<std::remove_cvref_t<in_t>::rank() - rank, rank, in_t>;
-
-template <std::size_t offset, std::size_t rank, extents_c in_t>
-[[nodiscard]] constexpr auto slice_extents(in_t &&in) noexcept {
-    using base_t = std::remove_cvref_t<in_t>;
-    using index_t = typename base_t::index_type;
-
-    static_assert(base_t::rank() >= offset + rank,
-                  "Incompatible offset and rank for slicing.");
-
+    requires(offset <= in_t::rank() && rank <= in_t::rank() - offset)
+[[nodiscard]] constexpr auto slice_extents(const in_t &in) noexcept {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return extents<index_t, base_t::static_extent(offset + Is)...>{
+        return extents<typename in_t::index_type,
+                       in_t::static_extent(offset + Is)...>{
             in.extent(offset + Is)...};
     }(std::make_index_sequence<rank>{});
 }
 
 template <std::size_t rank, extents_c in_t>
-[[nodiscard]] constexpr auto slice_extents_from_left(in_t &&in) noexcept {
-    return slice_extents<0, rank>(std::forward<in_t>(in));
+    requires(rank <= in_t::rank())
+[[nodiscard]] constexpr auto slice_extents_from_left(const in_t &in) noexcept {
+    return slice_extents<0, rank>(in);
 }
 
 template <std::size_t rank, extents_c in_t>
-[[nodiscard]] constexpr auto slice_extents_from_right(in_t &&in) noexcept {
-    return slice_extents<std::remove_cvref_t<in_t>::rank() - rank, rank>(
-        std::forward<in_t>(in));
+    requires(rank <= in_t::rank())
+[[nodiscard]] constexpr auto slice_extents_from_right(const in_t &in) noexcept {
+    return slice_extents<in_t::rank() - rank, rank>(in);
 }
 
-template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
-[[nodiscard]] constexpr auto compose_extents(in1_t &&in1, in2_t &&in2,
-                                             ins_t &&...ins) noexcept {
-    using base1_t = std::remove_cvref_t<in1_t>;
-    using base2_t = std::remove_cvref_t<in2_t>;
-    using index_t = std::common_type_t<typename base1_t::index_type,
-                                       typename base2_t::index_type>;
+template <std::size_t offset, std::size_t rank, extents_c in_t>
+using slice_extents_type_t =
+    decltype(slice_extents<offset, rank>(std::declval<in_t>()));
+
+template <std::size_t rank, extents_c in_t>
+using slice_extents_from_left_t =
+    decltype(slice_extents_from_left<rank>(std::declval<in_t>()));
+
+template <std::size_t rank, extents_c in_t>
+using slice_extents_from_right_t =
+    decltype(slice_extents_from_right<rank>(std::declval<in_t>()));
+
+template <extents_c in1_t, extents_c in2_t, extents_c... rest_t>
+[[nodiscard]] constexpr auto compose_extents(const in1_t &in1, const in2_t &in2,
+                                             const rest_t &...rest) noexcept {
+    using index_t = std::common_type_t<typename in1_t::index_type,
+                                       typename in2_t::index_type>;
 
     const auto cexts =
         [&]<std::size_t... Is, std::size_t... Js>(std::index_sequence<Is...>,
                                                   std::index_sequence<Js...>) {
-            return extents<index_t, base1_t::static_extent(Is)...,
-                           base2_t::static_extent(Js)...>{
+            return extents<index_t, in1_t::static_extent(Is)...,
+                           in2_t::static_extent(Js)...>{
                 static_cast<index_t>(in1.extent(Is))...,
                 static_cast<index_t>(in2.extent(Js))...};
-        }(std::make_index_sequence<base1_t::rank()>{},
-          std::make_index_sequence<base2_t::rank()>{});
+        }(std::make_index_sequence<in1_t::rank()>{},
+          std::make_index_sequence<in2_t::rank()>{});
 
-    if constexpr (sizeof...(ins_t) == 0) {
+    if constexpr (sizeof...(rest_t) == 0) {
         return cexts;
 
     } else {
-        return compose_extents(cexts, std::forward<ins_t>(ins)...);
+        return compose_extents(cexts, rest...);
     }
 }
 
-namespace {
+namespace detail {
 
 template <extents_c in_t>
-[[nodiscard]] constexpr auto expand_extents_dims_impl_(in_t &&in,
-                                                       std::index_sequence<>) {
-    return std::forward<in_t>(in);
+[[nodiscard]] constexpr auto
+expand_extents_dims_impl(const in_t &in, std::index_sequence<>) noexcept {
+    return in;
 }
 
 template <extents_c in_t, std::size_t axis, std::size_t... axes>
 [[nodiscard]] constexpr auto
-expand_extents_dims_impl_(in_t &&in, std::index_sequence<axis, axes...>) {
-    // NOTE: this function requires ordered axes and does not check duplicates.
+expand_extents_dims_impl(const in_t &in,
+                         std::index_sequence<axis, axes...>) noexcept {
+    using unit_t = extents<typename in_t::index_type, 1>;
 
-    using base_t = std::remove_cvref_t<in_t>;
+    const auto expanded =
+        compose_extents(slice_extents_from_left<axis>(in), unit_t{},
+                        slice_extents_from_right<in_t::rank() - axis>(in));
 
-    return expand_extents_dims_impl_(
-        compose_extents(slice_extents_from_left<axis>(std::forward<in_t>(in)),
-                        extents<uint8_t, 1>{},
-                        slice_extents_from_right<base_t::rank() - axis>(
-                            std::forward<in_t>(in))),
-        std::index_sequence<axes...>{});
+    return expand_extents_dims_impl(expanded, std::index_sequence<axes...>{});
 }
 
-} // namespace
-
 template <std::integral index_t>
-[[nodiscard]] constexpr index_t bounding_index(index_t index,
-                                               const std::size_t &bound) {
+[[nodiscard]] constexpr std::size_t normalize_index(const index_t &index,
+                                                    const std::size_t &bound) {
+    if (index >= 0 && cmp_less_equal(index, bound)) {
+        return static_cast<std::size_t>(index);
+    }
+
     if constexpr (std::is_signed_v<index_t>) {
-        if (index < index_t{0}) {
-            index = static_cast<index_t>(bound + 1 -
-                                         static_cast<std::size_t>(-index));
+        if (index < 0) {
+            const auto distance = -(index + 1);
+
+            if (cmp_less_equal(distance, bound)) {
+                return bound - static_cast<std::size_t>(distance);
+            }
         }
     }
 
-    if (index < index_t{0} || bound < static_cast<std::size_t>(index)) {
-        throw std::out_of_range(
-            "Index is out of bounds: " + std::to_string(index) +
-            " is not in [0, " + std::to_string(bound) + ").");
-    }
-
-    return index;
+    throw std::out_of_range("Index " + std::to_string(index) +
+                            " is out of range for inclusive bound " +
+                            std::to_string(bound) + ".");
 }
 
-template <std::integral in_t, in_t... ins, typename compare_t>
+} // namespace detail
+
+template <std::integral index_t>
+[[nodiscard]] constexpr index_t bounding_index(const index_t &index,
+                                               const std::size_t &bound) {
+    const auto normalized = detail::normalize_index(index, bound);
+
+    if (cmp_greater(normalized, std::numeric_limits<index_t>::max())) {
+        throw std::out_of_range("Normalized index does not fit in index_t.");
+    }
+
+    return static_cast<index_t>(normalized);
+}
+
+template <std::integral value_t, value_t... values, typename compare_t>
 [[nodiscard]] consteval auto
-get_sorted_array(std::integer_sequence<in_t, ins...>,
+get_sorted_array(std::integer_sequence<value_t, values...>,
                  compare_t compare) noexcept {
-    auto arr = std::array{ins...};
+    auto arr = std::array<value_t, sizeof...(values)>{values...};
     std::sort(arr.begin(), arr.end(), compare);
     return arr;
 }
 
-template <std::size_t rank, std::integral axes_t, axes_t... axes,
+template <std::size_t rank, std::integral value_t, value_t... axes,
           typename compare_t>
 [[nodiscard]] consteval auto
-get_sorted_axes(std::integer_sequence<axes_t, axes...>,
+get_sorted_axes(std::integer_sequence<value_t, axes...>,
                 compare_t compare) noexcept {
-    constexpr auto arr =
-        get_sorted_array(std::index_sequence<static_cast<std::size_t>(
-                             bounding_index<axes_t>(axes, rank - 1))...>{},
-                         compare);
+    static_assert(rank > 0 || sizeof...(axes) == 0);
 
-    if constexpr (1 < arr.size()) {
-        static_assert(
-            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return ((arr[Is] != arr[Is + 1]) && ...);
-            }(std::make_index_sequence<arr.size() - 1>{}),
-            "Duplicate axes are not allowed.");
+    constexpr auto normalized =
+        std::index_sequence<detail::normalize_index(axes, rank - 1)...>{};
+
+    constexpr auto ordered = get_sorted_array(normalized, std::less<>{});
+
+    static_assert(std::adjacent_find(ordered.begin(), ordered.end()) ==
+                      ordered.end(),
+                  "Duplicate axes are not allowed.");
+
+    if constexpr (std::same_as<compare_t, std::less<>>) {
+        return ordered;
+
+    } else {
+        return get_sorted_array(normalized, compare);
     }
-
-    return arr;
 }
 
-template <extents_c in_t, std::integral axes_t, axes_t... axes>
+template <extents_c in_t, std::integral value_t, value_t... axes>
 [[nodiscard]] constexpr auto
-expand_extents_dims(in_t &&in, std::integer_sequence<axes_t, axes...>) {
-    using base_t = std::remove_cvref_t<in_t>;
-
-    constexpr auto axes_sorted =
-        get_sorted_axes<base_t::rank() + sizeof...(axes)>(
-            std::integer_sequence<axes_t, axes...>{}, std::less<std::size_t>{});
+expand_extents_dims(const in_t &in,
+                    std::integer_sequence<value_t, axes...>) noexcept {
+    constexpr auto sorted = get_sorted_axes<in_t::rank() + sizeof...(axes)>(
+        std::integer_sequence<value_t, axes...>{}, std::less<>{});
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return expand_extents_dims_impl_(
-            std::forward<in_t>(in), std::index_sequence<axes_sorted[Is]...>{});
-    }(std::make_index_sequence<axes_sorted.size()>{});
+        return detail::expand_extents_dims_impl(
+            in, std::index_sequence<sorted[Is]...>{});
+    }(std::make_index_sequence<sizeof...(axes)>{});
 }
 
 } // namespace mdtensor::core
