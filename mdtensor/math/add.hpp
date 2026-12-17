@@ -16,6 +16,7 @@
 namespace mdtensor {
 namespace ufunc {
 
+template <core::arithmetic_c calc_t>
 constexpr void add_ufunc(core::arithmetic_c auto &&in1,
                          core::arithmetic_c auto &&in2,
                          core::arithmetic_c auto &&out, auto &&where) {
@@ -25,7 +26,7 @@ constexpr void add_ufunc(core::arithmetic_c auto &&in1,
         }
     }
 
-    out = in1 + in2;
+    out = static_cast<calc_t>(in1) + static_cast<calc_t>(in2);
 }
 
 } // namespace ufunc
@@ -49,7 +50,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend>(
         [](auto &&...elems) {
-            ufunc::add_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::add_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, std::forward<decltype(where)>(where));
