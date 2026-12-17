@@ -36,7 +36,8 @@ struct Target {
             }
         }();
 
-        auto out = md::empty<dtype>(len);
+        using result_t = decltype(md::divide<void, backend>(in1, in2));
+        auto out = md::empty<typename result_t::value_type>(len);
 
         benchmark::ClobberMemory();
 
