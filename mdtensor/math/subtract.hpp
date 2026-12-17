@@ -16,16 +16,18 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void subtract_ufunc(core::arithmetic_c auto &&in1,
-                              core::arithmetic_c auto &&in2,
-                              core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+constexpr void
+subtract_ufunc(core::arithmetic_c auto &&in1, core::arithmetic_c auto &&in2,
+               core::arithmetic_c auto &&out,
+               core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = in1 - in2;
+    out = static_cast<calc_t>(in1) - static_cast<calc_t>(in2);
 }
 
 } // namespace ufunc
@@ -49,7 +51,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend>(
         [](auto &&...elems) {
-            ufunc::subtract_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::subtract_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, std::forward<decltype(where)>(where));

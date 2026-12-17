@@ -53,7 +53,7 @@ template <typename dtype = void, bool keepdims = false,
                                           std::forward<decltype(out_u)>(out_u));
 
                     } else {
-                        ufunc::add_ufunc(
+                        ufunc::add_ufunc<calc_t>(
                             std::forward<decltype(in_u)>(in_u),
                             std::forward<decltype(out_u)>(out_u),
                             std::forward<decltype(out_u)>(out_u),

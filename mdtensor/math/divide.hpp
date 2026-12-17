@@ -16,16 +16,18 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void divide_ufunc(core::arithmetic_c auto &&in1,
-                            core::arithmetic_c auto &&in2,
-                            core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+constexpr void
+divide_ufunc(core::arithmetic_c auto &&in1, core::arithmetic_c auto &&in2,
+             core::arithmetic_c auto &&out,
+             core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = in1 / in2;
+    out = static_cast<calc_t>(in1) / static_cast<calc_t>(in2);
 }
 
 } // namespace ufunc
@@ -40,8 +42,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto in2_mds =
         core::to_const_mdspan(std::forward<decltype(in2)>(in2));
 
-    using calc_t =
+    using common_t =
         core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
+    using calc_t =
+        std::conditional_t<std::is_void_v<dtype> && std::integral<common_t>,
+                           double, common_t>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         std::forward<decltype(out)>(out), core::extents<std::uint8_t>{},
@@ -49,7 +54,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend>(
         [](auto &&...elems) {
-            ufunc::divide_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::divide_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, std::forward<decltype(where)>(where));

@@ -16,15 +16,17 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void negative_ufunc(core::arithmetic_c auto &&in,
-                              core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+constexpr void
+negative_ufunc(core::arithmetic_c auto &&in, core::arithmetic_c auto &&out,
+               core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = -in;
+    out = -static_cast<calc_t>(in);
 }
 
 } // namespace ufunc
@@ -43,7 +45,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend>(
         [](auto &&...elems) {
-            ufunc::negative_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::negative_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         std::forward<decltype(where)>(where));

@@ -14,23 +14,26 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void absolute_ufunc(core::arithmetic_c auto &&in,
-                              core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+constexpr void
+absolute_ufunc(core::arithmetic_c auto &&in, core::arithmetic_c auto &&out,
+               core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    if constexpr (!std::is_signed_v<std::remove_cvref_t<decltype(in)>>) {
-        out = in;
+    if constexpr (!std::is_signed_v<calc_t>) {
+        out = static_cast<calc_t>(in);
 
     } else if (std::is_constant_evaluated()) {
         // NOTE: std::abs is not required to be constexpr in C++20.
-        out = in < 0 ? -in : in;
+        out = static_cast<calc_t>(in) < 0 ? -static_cast<calc_t>(in)
+                                          : static_cast<calc_t>(in);
 
     } else {
-        out = std::abs(in);
+        out = std::abs(static_cast<calc_t>(in));
     }
 }
 
@@ -50,7 +53,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend>(
         [](auto &&...elems) {
-            ufunc::absolute_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::absolute_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         std::forward<decltype(where)>(where));

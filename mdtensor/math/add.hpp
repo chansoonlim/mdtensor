@@ -17,10 +17,11 @@ namespace mdtensor {
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
-constexpr void add_ufunc(core::arithmetic_c auto &&in1,
-                         core::arithmetic_c auto &&in2,
-                         core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+constexpr void
+add_ufunc(core::arithmetic_c auto &&in1, core::arithmetic_c auto &&in2,
+          core::arithmetic_c auto &&out,
+          core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }

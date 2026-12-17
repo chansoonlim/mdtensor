@@ -150,4 +150,11 @@ concept mdarray_c = detail::is_mdarray_v<std::remove_cvref_t<T>>;
 template <typename T>
 concept tensor_c = mdarray_c<T> || mdspan_c<T>;
 
+///////////////////////////////////////////////////////////////////////
+///////// mixed concept ///////////////////////////////////////////////
+///////////////////////////////////////////////////////////////////////
+
+template <typename T>
+concept arithmetic_or_nullopt_t_c = arithmetic_c<T> || nullopt_t_c<T>;
+
 } // namespace mdtensor::core
