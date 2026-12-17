@@ -15,8 +15,8 @@
 
 namespace mdtensor::core {
 
-[[nodiscard]] constexpr bool cmp_equal(arithmetic_c auto &&lhs,
-                                       arithmetic_c auto &&rhs) noexcept {
+[[nodiscard]] constexpr bool cmp_equal(const arithmetic_c auto &lhs,
+                                       const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_equal(+lhs, +rhs);
 
@@ -25,8 +25,9 @@ namespace mdtensor::core {
     }
 }
 
-[[nodiscard]] constexpr bool cmp_not_equal(arithmetic_c auto &&lhs,
-                                           arithmetic_c auto &&rhs) noexcept {
+[[nodiscard]] constexpr bool
+cmp_not_equal(const arithmetic_c auto &lhs,
+              const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_not_equal(+lhs, +rhs);
 
@@ -35,8 +36,8 @@ namespace mdtensor::core {
     }
 }
 
-[[nodiscard]] constexpr bool cmp_less(arithmetic_c auto &&lhs,
-                                      arithmetic_c auto &&rhs) noexcept {
+[[nodiscard]] constexpr bool cmp_less(const arithmetic_c auto &lhs,
+                                      const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_less(+lhs, +rhs);
 
@@ -45,8 +46,9 @@ namespace mdtensor::core {
     }
 }
 
-[[nodiscard]] constexpr bool cmp_less_equal(arithmetic_c auto &&lhs,
-                                            arithmetic_c auto &&rhs) noexcept {
+[[nodiscard]] constexpr bool
+cmp_less_equal(const arithmetic_c auto &lhs,
+               const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_less_equal(+lhs, +rhs);
 
@@ -55,8 +57,9 @@ namespace mdtensor::core {
     }
 }
 
-[[nodiscard]] constexpr bool cmp_greater(arithmetic_c auto &&lhs,
-                                         arithmetic_c auto &&rhs) noexcept {
+[[nodiscard]] constexpr bool
+cmp_greater(const arithmetic_c auto &lhs,
+            const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_greater(+lhs, +rhs);
 
@@ -66,7 +69,8 @@ namespace mdtensor::core {
 }
 
 [[nodiscard]] constexpr bool
-cmp_greater_equal(arithmetic_c auto &&lhs, arithmetic_c auto &&rhs) noexcept {
+cmp_greater_equal(const arithmetic_c auto &lhs,
+                  const arithmetic_c auto &rhs) noexcept {
     if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
         return std::cmp_greater_equal(+lhs, +rhs);
 
