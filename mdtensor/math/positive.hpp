@@ -53,10 +53,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 namespace operators {
 
-template <typename in_t>
-    requires(core::tensor_c<in_t>)
-[[nodiscard]] constexpr auto operator+(in_t &&in) {
-    return positive(std::forward<in_t>(in));
+[[nodiscard]] constexpr auto operator+(core::tensor_c auto &&in) {
+    return positive(std::forward<decltype(in)>(in));
 }
 
 } // namespace operators

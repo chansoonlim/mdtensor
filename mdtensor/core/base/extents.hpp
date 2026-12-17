@@ -97,7 +97,7 @@ template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
     if constexpr (base1_t::rank() != base2_t::rank()) {
         return true;
 
-    } else if constexpr ([&]<std::size_t... Is>(std::index_sequence<Is...>) {
+    } else if constexpr ([]<std::size_t... Is>(std::index_sequence<Is...>) {
                              return ((base1_t::static_extent(Is) !=
                                           base2_t::static_extent(Is) &&
                                       base1_t::static_extent(Is) != dyn &&
@@ -107,12 +107,8 @@ template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
         return true;
     }
 
-    if constexpr (sizeof...(ins_t) != 0) {
-        return is_always_same_extents<in2_t, ins_t...>();
-
-    } else {
-        return false;
-    }
+    return (is_always_different_extents<in1_t, ins_t>() || ...) ||
+           is_always_different_extents<in2_t, ins_t...>();
 }
 
 template <extents_c in_t>
@@ -147,6 +143,20 @@ template <extents_c in1_t, extents_c in2_t, extents_c... ins_t>
 
     } else {
         return true;
+    }
+}
+
+template <extents_c... ins_t>
+    requires(sizeof...(ins_t) > 0)
+constexpr void assert_same_extents(ins_t &&...ins) noexcept(
+    is_always_same_extents<ins_t...>()) {
+
+    static_assert(!is_always_different_extents<ins_t...>());
+
+    if constexpr (!is_always_same_extents<ins_t...>()) {
+        if (!is_same_extents(std::forward<ins_t>(ins)...)) {
+            throw std::invalid_argument("Extents must match.");
+        }
     }
 }
 

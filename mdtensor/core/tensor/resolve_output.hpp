@@ -23,19 +23,11 @@ template <typename value_t, extents_c exts_t>
 
         using out_value_t = typename decltype(out_mds)::value_type;
 
-        static_assert(
-            std::same_as<core::promote_type_t<value_t, out_value_t>, //
-                         out_value_t>,
-            "Resolved output must not be less precise than desired.");
+        static_assert(std::same_as<core::promote_type_t<value_t, out_value_t>,
+                                   out_value_t>,
+                      "Resolved output must not be less precise than desired.");
 
-        static_assert(
-            !is_always_different_extents<decltype(out_mds.extents()), exts_t>(),
-            "Resolved output extents must match the provided extents.");
-
-        if (!is_same_extents(out_mds.extents(), std::forward<exts_t>(exts))) {
-            throw std::invalid_argument(
-                "Resolved output extents must match the provided extents.");
-        }
+        assert_same_extents(out_mds.extents(), exts);
 
         return out_mds;
     }

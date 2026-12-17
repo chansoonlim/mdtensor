@@ -122,6 +122,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::slice_extents_from_right<2>(in1_mds.extents());
         const auto uin2_exts =
             core::slice_extents_from_right<2>(in2_mds.extents());
+
+        core::assert_same_extents(core::slice_extents_from_right<1>(uin1_exts),
+                                  core::slice_extents_from_left<1>(uin2_exts));
+
         const auto uout_exts =
             core::compose_extents(core::slice_extents_from_left<1>(uin1_exts),
                                   core::slice_extents_from_right<1>(uin2_exts));

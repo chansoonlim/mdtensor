@@ -71,10 +71,10 @@ template <typename in1_t, typename in2_t>
     return divide(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
 }
 
-template <typename in1_t>
-    requires(core::tensor_c<in1_t>)
-constexpr auto &operator/=(in1_t &in1, auto &&in2) {
-    static_cast<void>(divide(in1, std::forward<decltype(in2)>(in2), in1));
+constexpr auto &operator/=(core::tensor_c auto &&in1, auto &&in2) {
+    static_cast<void>(divide(std::forward<decltype(in1)>(in1),
+                             std::forward<decltype(in2)>(in2),
+                             std::forward<decltype(in1)>(in1)));
     return in1;
 }
 

@@ -97,6 +97,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto in2_mds =
         core::to_const_mdspan(std::forward<decltype(in2)>(in2));
 
+    core::assert_same_extents(
+        core::slice_extents_from_right<1>(in1_mds.extents()),
+        core::slice_extents_from_right<1>(in2_mds.extents()));
+
     using calc_t =
         core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
 
