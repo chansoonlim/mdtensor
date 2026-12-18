@@ -10,6 +10,7 @@
 #pragma once
 
 #include "cholesky.hpp"
+#include "dot.hpp"
 #include "inv.hpp"
 #include "lu.hpp"
 #include "matmul.hpp"
@@ -20,6 +21,7 @@
 
 namespace mdtensor {
 
+using linalg::dot;
 using linalg::matmul;
 using linalg::matvec;
 using linalg::vecmat;
