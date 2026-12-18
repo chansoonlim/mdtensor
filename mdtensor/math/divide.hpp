@@ -36,6 +36,7 @@ divide_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
     requires(std::is_void_v<dtype> || core::floating_c<dtype>)
 [[nodiscard]] constexpr auto divide(const core::arithmetic_tensor_c auto &in1,
@@ -52,10 +53,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::conditional_t<core::integral_c<common_t>, double, common_t>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
-        in2_mds, where_mds, out);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::divide_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);
@@ -80,4 +81,14 @@ constexpr in1_t &operator/=(in1_t &in1, const in2_t &in2) {
 }
 
 } // namespace operators
+
+namespace core {
+
+template <AliasMode Mode, mdspan_c View, typename Rhs>
+    requires requires(View &v, const Rhs &r) { operators::operator/=(v, r); }
+constexpr auto operator/=(const alias_output<Mode, View> &out, const Rhs &rhs) {
+    return mdtensor::divide(out.view, rhs, out);
+}
+
+} // namespace core
 } // namespace mdtensor

@@ -81,7 +81,7 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        std::forward<out_t>(out),
         core::get_broadcast_extents(
             std::index_sequence<0, 0, 0>{},
             core::to_extents(std::forward<decltype(shape)>(shape)),
@@ -89,7 +89,7 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 
-    core::batch<core::Backend::NATIVE>(
+    core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t>>(
         [&](auto &&...elems) {
             ufunc::randint_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);

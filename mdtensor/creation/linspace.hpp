@@ -17,7 +17,7 @@
 namespace mdtensor {
 namespace detail {
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO>
+template <typename dtype, core::Backend backend, core::AliasMode mode>
 constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
                              const bool endpoint = true) {
     const auto start_mds =
@@ -36,12 +36,12 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
 
     } else if (num == 1) {
         if (!endpoint) {
-            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
-                                  start_mds);
+            copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
+                                        start_mds);
 
         } else {
-            copyto<void, backend>(core::submdspan_from_left(out_mds, 0),
-                                  stop_mds);
+            copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
+                                        stop_mds);
         }
 
     } else {
@@ -54,18 +54,19 @@ constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
         const auto actual_step = multiply<calc_t, backend>(
             subtract<calc_t, backend>(stop_mds, start_mds), scale);
 
-        copyto<void, backend>(core::submdspan_from_left(out_mds, 0), start_mds);
+        copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
+                                    start_mds);
 
         for (index_t i = 1; i < num; i++) {
-            static_cast<void>(add<calc_t, backend>(
+            static_cast<void>(add<calc_t, backend, mode>(
                 core::submdspan_from_left(out_mds, i - 1), actual_step,
                 core::submdspan_from_left(out_mds, i)));
         }
 
         if (endpoint) {
             // Ensure that the last element is exactly equal to the stop value
-            copyto<void, backend>(core::submdspan_from_left(out_mds, num - 1),
-                                  stop_mds);
+            copyto<void, backend, mode>(
+                core::submdspan_from_left(out_mds, num - 1), stop_mds);
         }
     }
 }
@@ -100,14 +101,19 @@ template <std::int64_t axis = 0, typename dtype = void,
                                               decltype(stop_bcast)>;
 
     auto out_md = core::resolve_output<calc_t>(
-        std::forward<decltype(out)>(out),
+        std::forward<out_t>(out),
         core::compose_extents(
             core::slice_extents_from_left<baxis>(bexts), exts,
             core::slice_extents_from_right<out_urank - 1>(bexts)));
 
-    core::batch<backend>(
+    constexpr auto policy = core::alias_mode_v<out_t>;
+    core::batch<backend, policy>(
         [&](auto &&...elems) {
-            detail::linspace_impl<calc_t, core::Backend::NATIVE>(
+            // The outer batch already staged the endpoints if requested.
+            constexpr auto inner = policy == core::AliasMode::AUTO
+                                       ? policy
+                                       : core::AliasMode::NO_ALIAS;
+            detail::linspace_impl<calc_t, core::Backend::NATIVE, inner>(
                 std::forward<decltype(elems)>(elems)..., endpoint);
         },
         std::index_sequence<out_urank - 1, out_urank - 1, out_urank>{},

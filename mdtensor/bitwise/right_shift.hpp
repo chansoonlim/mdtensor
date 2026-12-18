@@ -49,6 +49,7 @@ right_shift_ufunc(const core::integral_c auto &in1,
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 right_shift(const core::integral_tensor_c auto &in1,
@@ -56,7 +57,8 @@ right_shift(const core::integral_tensor_c auto &in1,
             out_t &&out = out_t{std::nullopt},
             const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>> {
+        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+{
     const auto in1_mds = core::ufunc_input(in1);
     const auto in2_mds = core::ufunc_input(in2);
     const auto where_mds = core::ufunc_input(where);
@@ -65,10 +67,10 @@ right_shift(const core::integral_tensor_c auto &in1,
         core::shift_calc_type_t<decltype(in1_mds), decltype(in2_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
-        in2_mds, where_mds, out);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::right_shift_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);
@@ -94,4 +96,15 @@ constexpr in1_t &operator>>=(in1_t &in1, const in2_t &in2) {
 }
 
 } // namespace operators
+
+namespace core {
+
+template <AliasMode Mode, mdspan_c View, typename Rhs>
+    requires requires(View &v, const Rhs &r) { operators::operator>>=(v, r); }
+constexpr auto operator>>=(const alias_output<Mode, View> &out,
+                           const Rhs &rhs) {
+    return mdtensor::right_shift(out.view, rhs, out);
+}
+
+} // namespace core
 } // namespace mdtensor

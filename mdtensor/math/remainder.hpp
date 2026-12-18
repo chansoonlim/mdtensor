@@ -109,6 +109,7 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
     requires(std::is_void_v<dtype> || core::floating_c<dtype> ||
@@ -124,10 +125,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
-        in2_mds, where_mds, out);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::remainder_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);
@@ -152,4 +153,14 @@ constexpr in1_t &operator%=(in1_t &in1, const in2_t &in2) {
 }
 
 } // namespace operators
+
+namespace core {
+
+template <AliasMode Mode, mdspan_c View, typename Rhs>
+    requires requires(View &v, const Rhs &r) { operators::operator%=(v, r); }
+constexpr auto operator%=(const alias_output<Mode, View> &out, const Rhs &rhs) {
+    return mdtensor::remainder(out.view, rhs, out);
+}
+
+} // namespace core
 } // namespace mdtensor

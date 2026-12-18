@@ -46,6 +46,7 @@ minimum_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto minimum(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,
@@ -59,10 +60,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
-        in2_mds, where_mds, out);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::minimum_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);

@@ -9,8 +9,7 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
-#include "../manipulation/copyto.hpp"
+#include "../core/core.hpp"
 
 #ifdef MDTENSOR_USE_EIGEN
 #include "../core/external/eigen/eigen.hpp"
@@ -20,7 +19,7 @@ namespace mdtensor::linalg {
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
-constexpr void vecmat_ufunc_native_noalias(auto &&in1, auto &&in2, auto &&out) {
+constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     const auto in1_mds =
         core::to_const_mdspan(std::forward<decltype(in1)>(in1));
     const auto in2_mds =
@@ -43,35 +42,6 @@ constexpr void vecmat_ufunc_native_noalias(auto &&in1, auto &&in2, auto &&out) {
     }
 }
 
-template <core::arithmetic_c calc_t>
-constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
-    const auto in1_mds =
-        core::to_const_mdspan(std::forward<decltype(in1)>(in1));
-    const auto in2_mds =
-        core::to_const_mdspan(std::forward<decltype(in2)>(in2));
-    const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
-
-    bool need_copy = false;
-
-    if (std::is_constant_evaluated()) {
-        need_copy = true;
-
-    } else if ((void *)in1_mds.data_handle() == (void *)out_mds.data_handle() ||
-               (void *)in2_mds.data_handle() == (void *)out_mds.data_handle()) {
-        need_copy = true;
-    }
-
-    if (!need_copy) {
-        vecmat_ufunc_native_noalias<calc_t>(in1_mds, in2_mds, out_mds);
-
-    } else {
-        auto out_tmp = empty_like(out_mds);
-        vecmat_ufunc_native_noalias<calc_t>(in1_mds, in2_mds, out_tmp);
-        copyto(out_mds, out_tmp);
-    }
-}
-
 #ifdef MDTENSOR_USE_EIGEN
 
 template <core::arithmetic_c calc_t>
@@ -89,6 +59,7 @@ inline void vecmat_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto vecmat(auto &&in1, auto &&in2,
                                     out_t &&out = out_t{std::nullopt}) {
@@ -108,7 +79,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto uout_exts = core::slice_extents_from_right<1>(in2_mds.extents());
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<decltype(out)>(out), std::index_sequence<1, 2>{},
+        core::forward_output<out_t>(out), std::index_sequence<1, 2>{},
         uout_exts, in1_mds, in2_mds);
 
     if constexpr (
@@ -119,7 +90,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #endif
     ) {
 #ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE>(
+        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
             [](auto &&...elems) {
                 ufunc::vecmat_ufunc_eigen<calc_t>(
                     std::forward<decltype(elems)>(elems)...);
@@ -130,7 +101,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #endif
 
     } else {
-        core::batch<backend>(
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
             [](auto &&...elems) {
                 ufunc::vecmat_ufunc_native<calc_t>(
                     std::forward<decltype(elems)>(elems)...);

@@ -24,12 +24,11 @@ template <typename dtype = void, bool keepdims = false,
           axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-nanmin(const core::arithmetic_tensor_c auto &in,
-       std::integer_sequence<axes_t, axes...>,
-       out_t &&out = out_t{std::nullopt},
-       const initial_t &initial = std::nullopt,
-       const where_t &where = std::nullopt) {
+[[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
+                                    std::integer_sequence<axes_t, axes...>,
+                                    out_t &&out = out_t{std::nullopt},
+                                    const initial_t &initial = std::nullopt,
+                                    const where_t &where = std::nullopt) {
     const auto in_mds = core::ufunc_input(in);
     const auto mask = [&]() {
         const auto valid = logical_not(isnan(in_mds));
@@ -42,19 +41,18 @@ nanmin(const core::arithmetic_tensor_c auto &in,
 
     return min<dtype, keepdims, backend>(
         in_mds, std::integer_sequence<axes_t, axes...>{},
-        std::forward<out_t>(out), initial, mask);
+        core::forward_output<out_t>(out), initial, mask);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires(!core::integer_sequence_c<initial_t>)
-[[nodiscard]] constexpr auto
-nanmin(const core::arithmetic_tensor_c auto &in,
-       const initial_t &initial = std::nullopt,
-       const where_t &where = std::nullopt) {
-    return nanmin<dtype, false, backend>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+[[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
+                                    const initial_t &initial = std::nullopt,
+                                    const where_t &where = std::nullopt) {
+    return nanmin<dtype, false, backend>(in, std::index_sequence<>{},
+                                         std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

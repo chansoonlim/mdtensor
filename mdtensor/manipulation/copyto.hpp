@@ -33,6 +33,7 @@ constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename where_t = std::nullopt_t>
 constexpr void copyto(auto &&dst, auto &&src,
                       where_t &&where = where_t{std::nullopt}) {
@@ -43,7 +44,15 @@ constexpr void copyto(auto &&dst, auto &&src,
     using calc_t =
         core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
 
-    core::batch<backend>(
+    if constexpr (core::alias_output_c<decltype(dst)> ||
+                  mode != core::AliasMode::AUTO) {
+        core::assert_same_extents(
+            dst_mds.extents(),
+            core::get_broadcast_extents(std::index_sequence<0, 0, 0>{}, dst_mds,
+                                        src_mds, core::to_mdspan(where)));
+    }
+
+    core::batch<backend, core::alias_mode_v<decltype(dst), mode>>(
         [](auto &&...elems) {
             ufunc::copyto_ufunc<calc_t>(
                 std::forward<decltype(elems)>(elems)...);

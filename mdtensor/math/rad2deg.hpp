@@ -19,6 +19,7 @@
 namespace mdtensor {
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto rad2deg(const core::arithmetic_tensor_c auto &in,
                                      out_t &&out = out_t{std::nullopt},
@@ -26,8 +27,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
     constexpr calc_t R2D = std::numbers::inv_pi_v<calc_t> * calc_t{180};
 
-    return multiply<calc_t, backend>(in, R2D, std::forward<out_t>(out),
-                                     where);
+    return multiply<calc_t, backend, mode>(in, R2D, std::forward<out_t>(out),
+                                           where);
 }
 
 } // namespace mdtensor

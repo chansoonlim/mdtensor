@@ -15,6 +15,9 @@ namespace mdtensor::core {
 
 template <typename value_t, extents_c exts_t>
 [[nodiscard]] constexpr auto resolve_output(auto &&out, exts_t &&exts) {
+    static_assert(!alias_output_c<decltype(out)>,
+                  "This operation does not support an explicit alias policy.");
+
     if constexpr (core::nullopt_t_c<decltype(out)>) {
         return make_tensor<value_t>(std::forward<exts_t>(exts));
 

@@ -34,6 +34,7 @@ logical_not_ufunc(const core::arithmetic_c auto &in,
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_not(const core::arithmetic_tensor_c auto &in,
@@ -43,10 +44,10 @@ logical_not(const core::arithmetic_tensor_c auto &in,
     const auto where_mds = core::ufunc_input(where);
 
     auto out_md = core::resolve_broadcasted_output<bool>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
         where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::logical_not_ufunc(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         where_mds);

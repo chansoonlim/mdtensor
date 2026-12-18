@@ -21,8 +21,7 @@ namespace mdtensor {
 namespace ufunc {
 
 constexpr void
-isnan_ufunc(const core::arithmetic_c auto &in,
-            core::arithmetic_c auto &out,
+isnan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
             const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
     if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
@@ -44,19 +43,19 @@ isnan_ufunc(const core::arithmetic_c auto &in,
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-isnan(const core::arithmetic_tensor_c auto &in,
-      out_t &&out = out_t{std::nullopt},
-      const where_t &where = std::nullopt) {
+[[nodiscard]] constexpr auto isnan(const core::arithmetic_tensor_c auto &in,
+                                   out_t &&out = out_t{std::nullopt},
+                                   const where_t &where = std::nullopt) {
     const auto in_mds = core::ufunc_input(in);
     const auto where_mds = core::ufunc_input(where);
 
     auto out_md = core::resolve_broadcasted_output<bool>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
         where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::isnan_ufunc(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         where_mds);

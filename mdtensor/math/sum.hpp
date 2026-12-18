@@ -38,8 +38,9 @@ template <typename dtype = void, bool keepdims = false,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        std::forward<out_t>(out), std::integer_sequence<axes_t, axes...>{},
-        core::extents<std::uint8_t>{}, in_mds);
+        core::forward_output<out_t>(out),
+        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
+        in_mds);
 
     auto init = full_like<bool, backend>(out_md, false);
 
@@ -56,8 +57,7 @@ template <typename dtype = void, bool keepdims = false,
                     if (core::initialize_ufunc(init_u, where_u)) {
                         out_u = static_cast<calc_t>(in_u);
                     } else {
-                        ufunc::add_ufunc<calc_t>(
-                            in_u, out_u, out_u, where_u);
+                        ufunc::add_ufunc<calc_t>(in_u, out_u, out_u, where_u);
                     }
                 },
                 std::integer_sequence<bool, true, false, false, true>{},
@@ -88,8 +88,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
-    return sum<dtype, false, backend>(in, std::index_sequence<>{},
-                                      std::nullopt, initial, where);
+    return sum<dtype, false, backend>(in, std::index_sequence<>{}, std::nullopt,
+                                      initial, where);
 }
 
 } // namespace mdtensor

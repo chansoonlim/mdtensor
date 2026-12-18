@@ -123,6 +123,7 @@ sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sqrt(const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
@@ -133,10 +134,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
         where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::sqrt_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         where_mds);

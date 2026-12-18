@@ -20,8 +20,7 @@ namespace ufunc {
 
 constexpr void
 greater_ufunc(const core::arithmetic_c auto &in1,
-              const core::arithmetic_c auto &in2,
-              core::arithmetic_c auto &out,
+              const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
     if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
@@ -35,21 +34,21 @@ greater_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-greater(const core::arithmetic_tensor_c auto &in1,
-        const core::arithmetic_tensor_c auto &in2,
-        out_t &&out = out_t{std::nullopt},
-        const where_t &where = std::nullopt) {
+[[nodiscard]] constexpr auto greater(const core::arithmetic_tensor_c auto &in1,
+                                     const core::arithmetic_tensor_c auto &in2,
+                                     out_t &&out = out_t{std::nullopt},
+                                     const where_t &where = std::nullopt) {
     const auto in1_mds = core::ufunc_input(in1);
     const auto in2_mds = core::ufunc_input(in2);
     const auto where_mds = core::ufunc_input(where);
 
     auto out_md = core::resolve_broadcasted_output<bool>(
-        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
-        in2_mds, where_mds, out);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);
