@@ -29,7 +29,7 @@ template <typename T>
 concept integral_c = std::is_integral_v<std::remove_cvref_t<T>>;
 
 template <typename T>
-concept floating_point_c = std::is_floating_point_v<std::remove_cvref_t<T>>;
+concept floating_c = std::is_floating_point_v<std::remove_cvref_t<T>>;
 
 template <typename T>
 concept arithmetic = std::is_arithmetic_v<T>;
@@ -148,7 +148,19 @@ template <typename T>
 concept mdarray_c = detail::is_mdarray_v<std::remove_cvref_t<T>>;
 
 template <typename T>
-concept tensor_c = mdarray_c<T> || mdspan_c<T>;
+concept md_c = mdarray_c<T> || mdspan_c<T>;
+
+template <typename T>
+concept integral_md_c =
+    md_c<T> && integral_c<typename std::remove_cvref_t<T>::value_type>;
+
+template <typename T>
+concept floating_md_c =
+    md_c<T> && floating_c<typename std::remove_cvref_t<T>::value_type>;
+
+template <typename T>
+concept arithmetic_md_c =
+    md_c<T> && arithmetic_c<typename std::remove_cvref_t<T>::value_type>;
 
 ///////////////////////////////////////////////////////////////////////
 ///////// mixed concept ///////////////////////////////////////////////

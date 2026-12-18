@@ -56,7 +56,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 namespace operators {
 
-[[nodiscard]] constexpr auto operator-(core::tensor_c auto &&in) {
+[[nodiscard]] constexpr auto operator-(core::md_c auto &&in) {
     return negative(std::forward<decltype(in)>(in));
 }
 

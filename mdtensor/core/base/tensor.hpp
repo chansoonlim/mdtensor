@@ -42,4 +42,13 @@ template <typename value_t = double, extents_c exts_t>
     }
 }
 
+template <typename T>
+concept integral_tensor_c = integral_c<T> || integral_md_c<T>;
+
+template <typename T>
+concept floating_tensor_c = floating_c<T> || floating_md_c<T>;
+
+template <typename T>
+concept arithmetic_tensor_c = arithmetic_c<T> || arithmetic_md_c<T>;
+
 } // namespace mdtensor::core

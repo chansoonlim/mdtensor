@@ -57,7 +57,7 @@ template <core::Backend backend = core::Backend::AUTO,
 namespace operators {
 
 template <typename in1_t, typename in2_t>
-    requires(core::tensor_c<in1_t> || core::tensor_c<in2_t>)
+    requires(core::md_c<in1_t> || core::md_c<in2_t>)
 [[nodiscard]] constexpr auto operator==(in1_t &&in1, in2_t &&in2) {
     return equal(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
 }

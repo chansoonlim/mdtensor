@@ -51,7 +51,7 @@ logical_not(auto &&in, out_t &&out = out_t{std::nullopt},
 
 namespace operators {
 
-[[nodiscard]] constexpr auto operator!(core::tensor_c auto &&in) {
+[[nodiscard]] constexpr auto operator!(core::md_c auto &&in) {
     return logical_not(std::forward<decltype(in)>(in));
 }
 

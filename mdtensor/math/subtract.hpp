@@ -63,12 +63,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 namespace operators {
 
 template <typename in1_t, typename in2_t>
-    requires(core::tensor_c<in1_t> || core::tensor_c<in2_t>)
+    requires(core::md_c<in1_t> || core::md_c<in2_t>)
 [[nodiscard]] constexpr auto operator-(in1_t &&in1, in2_t &&in2) {
     return subtract(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
 }
 
-constexpr auto &operator-=(core::tensor_c auto &&in1, auto &&in2) {
+constexpr auto &operator-=(core::md_c auto &&in1, auto &&in2) {
     static_cast<void>(subtract(std::forward<decltype(in1)>(in1),
                                std::forward<decltype(in2)>(in2),
                                std::forward<decltype(in1)>(in1)));

@@ -18,9 +18,9 @@ namespace ufunc {
 
 template <core::arithmetic_c calc_t>
 constexpr void
-add_ufunc(core::arithmetic_c auto &&in1, core::arithmetic_c auto &&in2,
-          core::arithmetic_c auto &&out,
-          core::arithmetic_or_nullopt_t_c auto &&where) noexcept {
+add_ufunc(const core::arithmetic_c auto &in1,
+          const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
+          const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
     if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
@@ -62,12 +62,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 namespace operators {
 
 template <typename in1_t, typename in2_t>
-    requires(core::tensor_c<in1_t> || core::tensor_c<in2_t>)
+    requires(core::md_c<in1_t> || core::md_c<in2_t>)
 [[nodiscard]] constexpr auto operator+(in1_t &&in1, in2_t &&in2) {
     return add(std::forward<in1_t>(in1), std::forward<in2_t>(in2));
 }
 
-constexpr auto &operator+=(core::tensor_c auto &&in1, auto &&in2) {
+constexpr auto &operator+=(core::md_c auto &&in1, auto &&in2) {
     static_cast<void>(add(std::forward<decltype(in1)>(in1),
                           std::forward<decltype(in2)>(in2),
                           std::forward<decltype(in1)>(in1)));
