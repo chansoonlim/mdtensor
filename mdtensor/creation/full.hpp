@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include "empty.hpp"
 
 namespace mdtensor {
@@ -16,11 +18,11 @@ namespace ufunc {
 
 template <typename dtype = void>
 constexpr void full_ufunc(auto &&out, auto &&val) {
-    if constexpr (core::bool_c<dtype>) {
-        out = static_cast<bool>(val);
+    if constexpr (std::is_void_v<dtype>) {
+        out = val;
 
     } else {
-        out = val;
+        out = static_cast<dtype>(val);
     }
 }
 

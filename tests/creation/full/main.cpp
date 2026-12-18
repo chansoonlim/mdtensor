@@ -102,3 +102,14 @@ TEST(compile_time, 3) {
     static_assert(md::array_equal(
         x, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 1, 2}}));
 }
+
+TEST(FullDtype, CastsToRequestedTypeBeforeWiderOutput) {
+    const md::tensor<double, md::dims<1>> values{{-2.75, 1.75}, 2};
+    auto out = md::zeros<double>(2);
+    static_cast<void>(md::full<int>(out.extents(), values, out));
+    EXPECT_EQ(out(0), -2.);
+    EXPECT_EQ(out(1), 1.);
+    static_cast<void>(md::full<float>(out.extents(), 16777217., out));
+    EXPECT_EQ(out(0), 16777216.);
+    EXPECT_EQ(out(1), 16777216.);
+}

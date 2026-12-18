@@ -75,4 +75,23 @@ TEST(BoolCount, ExplicitDtypeAndNonBooleanSumsKeepTheirSemantics) {
     static_assert(std::is_same_v<decltype(md::sum(bytes)), std::int8_t>);
     EXPECT_EQ(md::sum(bytes), -128);
 }
+
+TEST(BoolCount, InitialUsesAccumulatorTypeBeforeWidening) {
+    const auto x = md::ones<bool>(md::dims<2>{2, 2});
+    const md::tensor<bool, md::dims<2>> where{{false, false, false, true}, 2, 2};
+    auto out = md::full<double>(2, -9.);
+    const auto ref = md::sum(x, axis, std::nullopt, 0.75, where);
+    static_cast<void>(md::sum(x, axis, out, 0.75, where));
+    EXPECT_TRUE(md::array_equal(ref, out));
+    EXPECT_EQ(out(0), 0.);
+    EXPECT_EQ(out(1), 1.);
+
+    const auto empty = md::zeros<bool>(md::dims<2>{2, 0});
+    static_cast<void>(md::sum(empty, axis, md::noalias(out), -1.75));
+    EXPECT_EQ(out(0), -1.);
+    EXPECT_EQ(out(1), -1.);
+    static_cast<void>(md::sum<double>(x, axis, out, 0.75, where));
+    EXPECT_EQ(out(0), 0.75);
+    EXPECT_EQ(out(1), 1.75);
+}
 } // namespace

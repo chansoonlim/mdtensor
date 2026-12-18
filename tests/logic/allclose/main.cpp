@@ -131,3 +131,12 @@ TEST(compile_time, 5) {
 
     static_assert(md::allclose(a, b, 1e-05, 1e-08, true));
 }
+
+TEST(AllCloseInteger, UnsignedToleranceAndBooleanMasks) {
+    const auto x = md::zeros<bool>(3);
+    const auto y = md::ones<bool>(3);
+    EXPECT_TRUE(md::allclose(x, y, 0u, 1u));
+    EXPECT_TRUE(md::allclose(y, x, 0u, 1u));
+    EXPECT_FALSE(md::allclose(x, y, 0u, 0u));
+    EXPECT_FALSE(md::allclose(std::numeric_limits<unsigned>::max(), -1));
+}

@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <type_traits>
+
 #include "../math/absolute.hpp"
 #include "isinf.hpp"
 #include "isnan.hpp"
@@ -28,7 +31,7 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
         // true if equal_nan is true and both inputs are nan
         out = equal_nan && is_in1_nan && is_in2_nan;
 
-    } else if (in1 == in2) {
+    } else if (core::cmp_equal(in1, in2)) {
         // true when exact finite equality, signed zeroes, or same-sign
         // infinities
         out = true;
@@ -37,6 +40,47 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
         // false when one input is infinite and the other is finite or
         // opposite-sign infinity
         out = false;
+
+    } else if constexpr (core::integral_c<decltype(in1)> &&
+                         core::integral_c<decltype(in2)>) {
+        using uint_t = std::uintmax_t;
+
+        const auto magnitude = [](auto x) {
+            const auto u = static_cast<uint_t>(x);
+            return core::cmp_less(x, 0) ? uint_t{0} - u : u;
+        };
+
+        const auto a = magnitude(in1);
+        const auto b = magnitude(in2);
+        const bool opposite = core::cmp_less(in1, 0) != core::cmp_less(in2, 0);
+        const auto diff = a < b ? b - a : a - b;
+
+        if constexpr (core::integral_c<decltype(rtol)> &&
+                      core::integral_c<decltype(atol)>) {
+            if (!core::cmp_less(rtol, 0) && !core::cmp_less(atol, 0)) {
+                const auto r = static_cast<uint_t>(rtol);
+                const auto t = static_cast<uint_t>(atol);
+
+                if (opposite && r == 0) {
+                    out = a <= t && b <= t - a;
+
+                } else {
+                    const auto d = opposite ? a : diff;
+                    const auto k = opposite ? r - 1 : r;
+                    out = d <= t || (k != 0 && b > (d - t - 1) / k);
+                }
+
+                return;
+            }
+        }
+
+        using real_t = std::conditional_t<core::floating_c<common_t>, common_t,
+                                          long double>;
+        const auto distance =
+            opposite ? static_cast<real_t>(a) + b : static_cast<real_t>(diff);
+
+        out = distance <=
+              static_cast<real_t>(atol) + static_cast<real_t>(rtol) * b;
 
     } else {
         out =

@@ -9,6 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -261,4 +264,27 @@ TEST(compile_time, 9) {
 
     static_assert(md::array_equal(
         c, md::tensor<bool, md::extents<index_t, 2>>{{false, true}}));
+}
+
+TEST(IsCloseInteger, BooleanToleranceAndOverlappingOutput) {
+    static_assert(md::isclose(false, true, 0u, 1u));
+    static_assert(md::isclose(true, false, 0u, 1u));
+    static_assert(!md::isclose(false, true, 0u, 0u));
+
+    auto x = md::zeros<bool>(2);
+    const auto y = md::ones<bool>(2);
+    static_cast<void>(md::isclose(x, y, 0u, 1u, x));
+    EXPECT_TRUE(md::array_equal(x, y));
+}
+
+TEST(IsCloseInteger, MixedSignsAndExtremeValues) {
+    constexpr auto hi = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int64_t>::lowest();
+    static_assert(!md::isclose(std::numeric_limits<unsigned>::max(), -1));
+    static_assert(!md::isclose(hi, hi - 1, 0., 0.));
+    static_assert(md::isclose(hi, hi - 1, 0., 1.));
+    static_assert(!md::isclose(lo, hi, 0u, hi));
+    static_assert(md::isclose(lo, hi, 2u, 0u));
+    static_assert(md::isclose(hi, lo, 3u, 0u));
+    static_assert(!md::isclose(hi, lo, 2u, 0u));
 }
