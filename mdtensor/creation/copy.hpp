@@ -38,7 +38,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO>
         [](auto &&...elems) {
             ufunc::copy_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
         },
-        std::integer_sequence<bool, false, false>{}, in_mds, out);
+        in_mds, out);
 
     return out;
 }

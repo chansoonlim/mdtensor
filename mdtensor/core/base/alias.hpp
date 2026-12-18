@@ -46,19 +46,35 @@ struct output_policy<alias_output<Mode, View>> {
 template <typename T>
 concept alias_output_c = detail::output_policy<std::remove_cvref_t<T>>::tagged;
 
-template <typename T, AliasMode Mode = AliasMode::AUTO>
-inline constexpr AliasMode alias_mode_v = [] {
+template <AliasMode Mode, typename... Ts>
+inline constexpr AliasMode combined_alias_mode_v = [] {
     static_assert(Mode == AliasMode::AUTO || Mode == AliasMode::NO_ALIAS ||
                   Mode == AliasMode::ALWAYS_COPY);
+    constexpr auto has = [](AliasMode policy) {
+        return Mode == policy ||
+               ((detail::output_policy<std::remove_cvref_t<Ts>>::mode ==
+                 policy) ||
+                ...);
+    };
 
-    constexpr auto tag = detail::output_policy<std::remove_cvref_t<T>>::mode;
+    static_assert(!(has(AliasMode::NO_ALIAS) && has(AliasMode::ALWAYS_COPY)),
+                  "Conflicting alias modes on the operation or its outputs.");
 
-    static_assert(Mode == AliasMode::AUTO || tag == AliasMode::AUTO ||
-                      Mode == tag,
-                  "Conflicting alias modes on the operation and its output.");
+    if constexpr (has(AliasMode::NO_ALIAS)) {
+        return AliasMode::NO_ALIAS;
 
-    return Mode == AliasMode::AUTO ? tag : Mode;
+    } else if constexpr (has(AliasMode::ALWAYS_COPY)) {
+        return AliasMode::ALWAYS_COPY;
+
+    } else {
+        return AliasMode::AUTO;
+    }
 }();
+
+template <typename T, AliasMode Mode = AliasMode::AUTO>
+inline constexpr AliasMode alias_mode_v =
+    nullopt_t_c<T> && Mode == AliasMode::AUTO ? AliasMode::NO_ALIAS
+                                              : combined_alias_mode_v<Mode, T>;
 
 template <typename T>
 [[nodiscard]] constexpr decltype(auto)

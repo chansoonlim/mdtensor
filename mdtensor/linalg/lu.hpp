@@ -189,7 +189,45 @@ constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
 
 } // namespace ufunc
 
+namespace detail {
+
+// Preserve the value category of each output so a temporary tuple of
+// owning tensors cannot leave dangling views in the result.
+template <typename T>
+[[nodiscard]] constexpr auto lu_output(T &&out) {
+    if constexpr (core::nullopt_t_c<T>) {
+        return std::nullopt;
+
+    } else {
+        return core::to_output_mdspan(core::forward_output<T>(out));
+    }
+}
+
+// A tag on any output applies to the entire factorization.
+template <core::AliasMode Mode>
+[[nodiscard]] constexpr auto lu_outputs(auto &&outputs) {
+    if constexpr (core::nullopt_t_c<decltype(outputs)>) {
+        constexpr auto policy = core::alias_mode_v<std::nullopt_t, Mode>;
+        return std::pair{std::integral_constant<core::AliasMode, policy>{},
+                         std::nullopt};
+
+    } else {
+        return std::apply(
+            []<typename... Out>(Out &&...out) {
+                constexpr auto policy =
+                    core::combined_alias_mode_v<Mode, Out...>;
+                return std::pair{
+                    std::integral_constant<core::AliasMode, policy>{},
+                    std::tuple{lu_output(std::forward<Out>(out))...}};
+            },
+            std::forward<decltype(outputs)>(outputs));
+    }
+}
+
+} // namespace detail
+
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
@@ -217,14 +255,16 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
+    auto [policy, outputs] =
+        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
     auto [p_indices_md, l_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
-        std::forward<decltype(out_tuple)>(out_tuple), std::index_sequence<2>{},
+        outputs, std::index_sequence<2>{},
         std::tuple{core::extents<index_t, m_s>{m},
                    core::extents<index_t, m_s, k_s>{m, k},
                    core::extents<index_t, k_s, n_s>{k, n}},
         in_mds);
 
-    core::batch<backend>(
+    core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_p_indices_ufunc(std::forward<decltype(elems)>(elems)...);
         },
@@ -236,6 +276,7 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
@@ -263,14 +304,16 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
+    auto [policy, outputs] =
+        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
     auto [p_md, l_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
-        std::forward<decltype(out_tuple)>(out_tuple), std::index_sequence<2>{},
+        outputs, std::index_sequence<2>{},
         std::tuple{core::extents<index_t, m_s, m_s>{m, m},
                    core::extents<index_t, m_s, k_s>{m, k},
                    core::extents<index_t, k_s, n_s>{k, n}},
         in_mds);
 
-    core::batch<backend>(
+    core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_full_ufunc(std::forward<decltype(elems)>(elems)...);
         },
@@ -282,6 +325,7 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
@@ -309,13 +353,15 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
+    auto [policy, outputs] =
+        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
     auto [pl_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
-        std::forward<decltype(out_tuple)>(out_tuple), std::index_sequence<2>{},
+        outputs, std::index_sequence<2>{},
         std::tuple{core::extents<index_t, m_s, k_s>{m, k},
                    core::extents<index_t, k_s, n_s>{k, n}},
         in_mds);
 
-    core::batch<backend>(
+    core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_permute_l_ufunc(std::forward<decltype(elems)>(elems)...);
         },
@@ -327,6 +373,7 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
 template <bool permute_l = false, bool p_indices = false, typename dtype = void,
           core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
@@ -334,17 +381,17 @@ lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
                   "lu cannot return both permuted L and P indices.");
 
     if constexpr (permute_l) {
-        return lu_permute_l<dtype, backend>(
+        return lu_permute_l<dtype, backend, mode>(
             std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
 
     } else if constexpr (p_indices) {
-        return lu_p_indices<dtype, backend>(
+        return lu_p_indices<dtype, backend, mode>(
             std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
 
     } else {
-        return lu_full<dtype, backend>(
+        return lu_full<dtype, backend, mode>(
             std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
     }

@@ -14,22 +14,21 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void fill_ufunc(core::arithmetic_c auto &&out,
-                          core::arithmetic_c auto &&val) {
+constexpr void fill_ufunc(core::arithmetic_c auto &out,
+                          const core::arithmetic_c auto &val) {
     out = val;
 }
 
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO>
-constexpr void fill(auto &&out, core::arithmetic_c auto &&val) {
+constexpr void fill(auto &&out, const core::arithmetic_c auto &val) {
     const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
+        core::to_output_mdspan(core::forward_output<decltype(out)>(out));
 
     core::batch<backend>(
         [&](auto &&...elems) {
-            ufunc::fill_ufunc(std::forward<decltype(elems)>(elems)...,
-                              std::forward<decltype(val)>(val));
+            ufunc::fill_ufunc(std::forward<decltype(elems)>(elems)..., val);
         },
         out_mds);
 }

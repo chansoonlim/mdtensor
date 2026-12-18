@@ -101,7 +101,7 @@ template <std::int64_t axis = 0, typename dtype = void,
                                               decltype(stop_bcast)>;
 
     auto out_md = core::resolve_output<calc_t>(
-        std::forward<out_t>(out),
+        core::forward_output<out_t>(out),
         core::compose_extents(
             core::slice_extents_from_left<baxis>(bexts), exts,
             core::slice_extents_from_right<out_urank - 1>(bexts)));

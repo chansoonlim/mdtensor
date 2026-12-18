@@ -45,7 +45,7 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<out_t>(out),
+        core::forward_output<out_t>(out),
         core::get_broadcast_extents(
             std::index_sequence<0, 0, 0>{},
             core::to_extents(std::forward<decltype(shape)>(shape)),

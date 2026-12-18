@@ -63,7 +63,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
     if constexpr (backend == core::Backend::SIMD) {
-        static_cast<void>(sum<void, false, backend>(
+        static_cast<void>(sum<void, false, backend, policy>(
             multiply<void, backend, policy>(in_mds, in_mds),
             std::integer_sequence<int, -1>{}, out_md));
         static_cast<void>(sqrt<void, backend, policy>(out_md, out_md));

@@ -25,7 +25,7 @@ template <typename dtype = void, core::extents_c exts_t,
     using calc_t = core::calc_type_t<dtype, start_t, step_t>;
 
     auto out_md = core::resolve_output<calc_t>(
-        std::forward<decltype(out)>(out), std::forward<decltype(exts)>(exts));
+        core::forward_output<out_t>(out), std::forward<decltype(exts)>(exts));
 
     if (out_md.extent(0) == 0) {
         return out_md;

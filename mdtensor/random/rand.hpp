@@ -77,7 +77,7 @@ template <std::floating_point value_t = double,
                                   out_t &&out = out_t{std::nullopt},
                                   const seed_t seed = make_random_seed()) {
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        core::forward_output<out_t>(out),
         core::to_extents(std::forward<decltype(shape)>(shape)));
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};

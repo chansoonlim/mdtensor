@@ -15,6 +15,7 @@
 namespace mdtensor {
 
 template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto any(auto &&in,
@@ -28,7 +29,12 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
     const auto where_mds =
         core::to_const_mdspan(std::forward<decltype(where)>(where));
 
-    if constexpr (sizeof...(axes) == 0) {
+    static_cast<void>(core::broadcast_to(where_mds, in_mds.extents()));
+
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    if constexpr (sizeof...(axes) == 0 && !keepdims &&
+                  core::nullopt_t_c<out_t> &&
+                  policy != core::AliasMode::ALWAYS_COPY) {
         bool init = false;
 
         const bool is_all_false = core::batch_while(
@@ -54,15 +60,15 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 
     } else {
         auto out_md = core::resolve_reduced_output<bool, keepdims>(
-            std::forward<decltype(out)>(out),
+            core::forward_output<out_t>(out),
             std::integer_sequence<axes_t, axes...>{},
             core::extents<std::uint8_t>{}, in_mds);
 
         auto init = full_like<bool>(out_md, false);
 
-        core::reduce<keepdims>(
+        core::reduce<keepdims, false, policy>(
             [&](auto &&...elems) {
-                core::batch<backend>(
+                core::batch<backend, core::AliasMode::NO_ALIAS>(
                     [](auto &&in_u, auto &&out_u, auto &&init_u,
                        auto &&where_u) {
                         if (core::initialize_ufunc(
@@ -85,7 +91,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             },
             std::integer_sequence<axes_t, axes...>{},
             std::integer_sequence<bool, true, false, false, true>{}, in_mds,
-            out_md, init, where_mds);
+            out_md, core::detail::scratch_output{init}, where_mds);
 
         if (!all(init)) {
             throw std::runtime_error(
@@ -97,13 +103,14 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 }
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename where_t = std::nullopt_t>
     requires(!core::integer_sequence_c<where_t>)
 [[nodiscard]] constexpr bool any(auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
-    return any<false, backend>(std::forward<decltype(in)>(in),
-                               std::index_sequence<>{}, std::nullopt,
-                               std::forward<decltype(where)>(where));
+    return any<false, backend, mode>(
+        std::forward<decltype(in)>(in), std::index_sequence<>{}, std::nullopt,
+        std::forward<decltype(where)>(where));
 }
 
 } // namespace mdtensor

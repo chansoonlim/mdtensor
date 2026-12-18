@@ -50,7 +50,7 @@ enum class Backend {
 
 enum class AliasMode {
     AUTO,        // Preserve inputs when a write could change a later read.
-    NO_ALIAS,    // Skip overlap checks and snapshots at the caller's request.
+    NO_ALIAS,    // Skip alias checks and input snapshots.
     ALWAYS_COPY, // Snapshot all arithmetic inputs before broadcasting.
 };
 

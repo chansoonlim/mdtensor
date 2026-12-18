@@ -102,6 +102,7 @@ namespace ufunc {
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -109,7 +110,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+        core::forward_output<out_t>(out), in_mds);
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
@@ -121,7 +122,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #endif
     ) {
 #ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE>(
+        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
             [](auto &&in, auto &&out, auto &&valid) {
                 valid =
                     ufunc::inv_ufunc_eigen(std::forward<decltype(in)>(in),
@@ -129,11 +130,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             },
             std::index_sequence<2, 2, 0>{},
             std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            valid);
+            core::detail::scratch_output{valid});
 #endif
 
     } else {
-        core::batch<backend>(
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
             [](auto &&in, auto &&out, auto &&valid) {
                 valid =
                     ufunc::inv_ufunc_native(std::forward<decltype(in)>(in),
@@ -141,7 +142,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             },
             std::index_sequence<2, 2, 0>{},
             std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            valid);
+            core::detail::scratch_output{valid});
     }
 
     return std::pair{out_md, valid};

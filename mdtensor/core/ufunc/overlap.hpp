@@ -46,7 +46,9 @@ template <bool Elementwise, direct_view In, direct_view Out>
         std::same_as<typename In::value_type, typename Out::value_type>;
     // Only scalar kernels finish reading a position before overwriting it.
     // A matrix or vector kernel can reuse that position for another result.
-    if constexpr (Elementwise && same_type && In::rank() == Out::rank()) {
+    if constexpr (Elementwise && In::rank() == 0 && Out::rank() == 0) {
+        return false;
+    } else if constexpr (Elementwise && same_type && In::rank() == Out::rank()) {
         if (in.data_handle() == out.data_handle() &&
             is_same_extents(in.extents(), out.extents())) {
             for (std::size_t i = 0; i < In::rank(); ++i) {

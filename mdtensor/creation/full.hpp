@@ -29,7 +29,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using value_t = core::calc_type_t<dtype, decltype(val_mds)>;
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<out_t>(out),
+        core::forward_output<out_t>(out),
         core::to_extents(std::forward<decltype(shape)>(shape)));
 
     core::batch<backend, core::alias_mode_v<out_t, mode>>(

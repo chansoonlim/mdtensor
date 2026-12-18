@@ -20,8 +20,9 @@
 namespace mdtensor {
 
 template <typename dtype = void, bool keepdims = false,
-          core::Backend backend = core::Backend::AUTO, std::integral axes_t,
-          axes_t... axes, typename out_t = std::nullopt_t,
+          core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
+          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
@@ -39,20 +40,21 @@ template <typename dtype = void, bool keepdims = false,
         }
     }();
 
-    return max<dtype, keepdims, backend>(
+    return max<dtype, keepdims, backend, mode>(
         in_mds, std::integer_sequence<axes_t, axes...>{},
-        core::forward_output<out_t>(out), initial, mask);
+        std::forward<out_t>(out), initial, mask);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires(!core::integer_sequence_c<initial_t>)
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    return nanmax<dtype, false, backend>(in, std::index_sequence<>{},
-                                         std::nullopt, initial, where);
+    return nanmax<dtype, false, backend, mode>(
+        in, std::index_sequence<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

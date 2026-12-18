@@ -102,6 +102,7 @@ namespace ufunc {
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
                                    out_t &&out = out_t{std::nullopt}) {
@@ -113,7 +114,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr std::size_t rhs_rank = decltype(b_mds)::rank() == 1 ? 1 : 2;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<decltype(out)>(out), std::index_sequence<2, rhs_rank>{},
+        core::forward_output<out_t>(out), std::index_sequence<2, rhs_rank>{},
         core::slice_extents_from_right<rhs_rank>(b_mds.extents()), a_mds,
         b_mds);
 
@@ -121,7 +122,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2, rhs_rank>{}, core::extents<std::uint8_t>{},
         a_mds, b_mds);
 
-    core::batch<backend>(
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&a, auto &&b, auto &&o, auto &&valid) {
             valid = ufunc::solve_ufunc(std::forward<decltype(a)>(a),
                                        std::forward<decltype(b)>(b),
@@ -129,7 +130,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         },
         std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
         std::integer_sequence<bool, true, true, false, false>{}, a_mds, b_mds,
-        out_md, valid);
+        out_md, core::detail::scratch_output{valid});
 
     return std::pair{out_md, valid};
 }
