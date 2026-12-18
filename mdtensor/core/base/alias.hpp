@@ -20,6 +20,14 @@ template <AliasMode Mode, mdspan_c View> struct alias_output {
                   Mode == AliasMode::ALWAYS_COPY);
     View view;
 
+    constexpr alias_output() = default;
+
+    constexpr explicit alias_output(const View &v) noexcept(
+        std::is_nothrow_copy_constructible_v<View>)
+        : view(v) {}
+
+    constexpr alias_output(const alias_output &) = default;
+
     [[nodiscard]] constexpr View to_mdspan() const { return view; }
 
     template <arithmetic_tensor_c Src>
