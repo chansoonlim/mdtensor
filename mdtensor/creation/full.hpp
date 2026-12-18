@@ -14,7 +14,15 @@
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void full_ufunc(auto &&out, auto &&val) { out = val; }
+template <typename dtype = void>
+constexpr void full_ufunc(auto &&out, auto &&val) {
+    if constexpr (core::bool_c<dtype>) {
+        out = static_cast<bool>(val);
+
+    } else {
+        out = val;
+    }
+}
 
 } // namespace ufunc
 
@@ -34,7 +42,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) {
-            ufunc::full_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::full_ufunc<value_t>(std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, false, true>{}, out_md, val_mds);
 

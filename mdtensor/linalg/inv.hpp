@@ -12,6 +12,7 @@
 #include "../creation/copy.hpp"
 #include "../creation/empty_like.hpp"
 #include "../creation/eye.hpp"
+#include "../manipulation/copyto.hpp"
 #include "../math/absolute.hpp"
 
 #ifdef MDTENSOR_USE_EIGEN
@@ -21,15 +22,29 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr bool inv_ufunc_native(auto &&in, auto &&out) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto out_mds =
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
+    if constexpr (!std::same_as<calc_t,
+                                typename decltype(out_mds)::value_type>) {
+        auto tmp = empty_like<calc_t>(out_mds);
+        if (!inv_ufunc_native<calc_t>(in_mds, tmp)) {
+            return false;
+        }
+
+        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(out_mds,
+                                                                       tmp);
+
+        return true;
+    }
+
     using index_t = typename decltype(in_mds)::index_type;
 
-    auto in_copy = copy(in_mds);
-    static_cast<void>(eye(out_mds.extents(), 0, out_mds));
+    auto in_copy = copy<calc_t>(in_mds);
+    static_cast<void>(eye<calc_t>(out_mds.extents(), 0, out_mds));
 
     for (index_t i = 0; i < in_mds.extent(0); i++) {
         index_t pivot_row = i;
@@ -86,15 +101,22 @@ namespace ufunc {
 
 #ifdef MDTENSOR_USE_EIGEN
 
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr bool inv_ufunc_eigen(auto &&in, auto &&out) {
     const auto ein =
         core::eigen::to_eigen_matrix(std::forward<decltype(in)>(in));
     auto eout = core::eigen::to_eigen_matrix<core::CopyMode::FALSE>(
         std::forward<decltype(out)>(out));
 
-    eout = ein.inverse();
-
-    return true;
+    if (ein.rows() == 0) {
+        return true;
+    }
+    const auto lu = ein.template cast<calc_t>().fullPivLu();
+    if (!lu.isInvertible()) {
+        return false;
+    }
+    eout = lu.inverse().template cast<typename decltype(eout)::Scalar>();
+    return eout.allFinite();
 }
 
 #endif
@@ -107,7 +129,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_output_like<calc_t>(
         core::forward_output<out_t>(out), in_mds);
@@ -124,9 +146,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #ifdef MDTENSOR_USE_EIGEN
         core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
             [](auto &&in, auto &&out, auto &&valid) {
-                valid =
-                    ufunc::inv_ufunc_eigen(std::forward<decltype(in)>(in),
-                                           std::forward<decltype(out)>(out));
+                valid = ufunc::inv_ufunc_eigen<calc_t>(
+                    std::forward<decltype(in)>(in),
+                    std::forward<decltype(out)>(out));
             },
             std::index_sequence<2, 2, 0>{},
             std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
@@ -136,9 +158,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     } else {
         core::batch<backend, core::alias_mode_v<out_t, mode>>(
             [](auto &&in, auto &&out, auto &&valid) {
-                valid =
-                    ufunc::inv_ufunc_native(std::forward<decltype(in)>(in),
-                                            std::forward<decltype(out)>(out));
+                valid = ufunc::inv_ufunc_native<calc_t>(
+                    std::forward<decltype(in)>(in),
+                    std::forward<decltype(out)>(out));
             },
             std::index_sequence<2, 2, 0>{},
             std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,

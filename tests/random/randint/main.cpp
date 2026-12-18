@@ -9,6 +9,10 @@
 
 #include <gtest/gtest.h>
 
+#include <random>
+#include <stdexcept>
+#include <utility>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -172,4 +176,63 @@ TEST(compile_time, 5) {
         md::is_same_extents(out.extents(), md::extents<index_t, 2, 4>{}));
 
     std::cout << "out: " << md::to_string(out) << std::endl; // random
+}
+
+TEST(BoolRandint, ExclusiveBounds) {
+    using Shape = md::extents<std::size_t, 4>;
+    using Engine = md::random::generator::SplitMix64;
+    constexpr auto seed = md::random::seed_t{0};
+    constexpr auto zero = md::random::randint<bool, Engine>(
+        Shape{}, 1, std::nullopt, std::nullopt, seed);
+    constexpr auto one =
+        md::random::randint<bool, Engine>(Shape{}, 1, 2, std::nullopt, seed);
+    static_assert(md::array_equiv(zero, false));
+    static_assert(md::array_equiv(one, true));
+
+    md::random::generator::EngineWrapper<Engine> engine{0};
+    EXPECT_FALSE(engine.get_bounded<bool>(true));
+    EXPECT_FALSE(engine.get_bounded<bool>(false, true));
+    EXPECT_FALSE(md::any(md::random::randint<bool>(8, 0, 1)));
+    EXPECT_FALSE(md::any(md::random::randint<bool>(8, std::nullopt, 1)));
+}
+
+TEST(BoolRandint, BroadcastBounds) {
+    const md::tensor<int, md::dims<1>> low{{0, 1}, 2};
+    const md::tensor<unsigned, md::dims<1>> high{{1, 2}, 2};
+    const auto bits = md::random::randint<bool>(md::dims<2>{3, 2}, low, high);
+    for (std::size_t i = 0; i < 3; i++) {
+        EXPECT_FALSE(bits(i, 0));
+        EXPECT_TRUE(bits(i, 1));
+    }
+}
+
+TEST(BoolRandint, RejectedBounds) {
+    const std::pair<int, int> invalid[] = {{-1, 1}, {0, 3}, {1, 1}, {1, 0}};
+    for (const auto &[low, high] : invalid) {
+        EXPECT_THROW(static_cast<void>(md::random::randint<bool>(4, low, high)),
+                     std::invalid_argument);
+    }
+}
+
+TEST(BoolRandint, InvalidBroadcastLeavesOutputUnchanged) {
+    const md::tensor<int, md::dims<2>> low{{0, 1}, 2, 1};
+    const md::tensor<int, md::dims<1>> high{{2, 1}, 2};
+    auto out = md::full<int>(md::dims<2>{2, 2}, 7);
+    EXPECT_THROW(static_cast<void>(
+                     md::random::randint<bool>(out.extents(), low, high, out)),
+                 std::invalid_argument);
+    EXPECT_TRUE(md::array_equiv(out, 7));
+}
+
+TEST(BoolRandint, UsesActualEngineRange) {
+    const auto seed = md::random::seed_t{42};
+    const auto bits = md::random::randint<bool, std::mt19937>(
+        32, std::nullopt, std::nullopt, std::nullopt, seed);
+    const auto bounded =
+        md::random::randint<bool, std::mt19937>(32, 0, 2, std::nullopt, seed);
+    EXPECT_TRUE(md::array_equal(bits, bounded));
+    std::mt19937 reference{42};
+    for (std::size_t i = 0; i < bits.size(); i++) {
+        EXPECT_EQ(bits(i), reference() > std::mt19937::max() / 2);
+    }
 }

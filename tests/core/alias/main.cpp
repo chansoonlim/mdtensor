@@ -115,8 +115,8 @@ template <AliasMode mode> void check_policy() {
             first += value;
             second -= value;
         },
-        std::index_sequence<0>{}, std::index_sequence<0, 0, 0>{}, flags, x,
-        sum, neg);
+        std::index_sequence<0>{}, std::index_sequence<0, 0, 0>{}, flags, x, sum,
+        neg);
     EXPECT_EQ(i, 3u);
     EXPECT_EQ(sum, 6);
     EXPECT_EQ(neg, -6);
@@ -150,13 +150,13 @@ TEST(CoreAlias, ReduceWithNonzeroKernelRank) {
     Row other{};
     md::core::reduce(
         [](const auto &row, const auto &a, const auto &b) {
-            for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t i = 0; i < 3; i++) {
                 a(i) = row(i);
                 b(i) += row(i);
             }
         },
-        std::index_sequence<0>{}, std::index_sequence<1, 1, 1>{}, flags, x,
-        dst, md::always_copy(other));
+        std::index_sequence<0>{}, std::index_sequence<1, 1, 1>{}, flags, x, dst,
+        md::always_copy(other));
     EXPECT_TRUE(md::array_equal(dst, Row{{4, 5, 6}}));
     EXPECT_TRUE(md::array_equal(other, Row{{5, 7, 9}}));
 }
@@ -185,8 +185,8 @@ TEST(CoreAlias, RandomForwardsOutputTags) {
     constexpr auto seed = md::random::seed_t{13};
     md::tensor<double, Shape> a{{4, 0, 2}};
     Row b{{4, 0, 2}};
-    static_cast<void>(md::random::uniform(Shape{}, a(0), 10.0,
-                                          md::always_copy(a), seed));
+    static_cast<void>(
+        md::random::uniform(Shape{}, a(0), 10.0, md::always_copy(a), seed));
     EXPECT_TRUE(md::array_equal(
         a, md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed)));
     static_cast<void>(
@@ -194,8 +194,8 @@ TEST(CoreAlias, RandomForwardsOutputTags) {
     EXPECT_TRUE(md::array_equal(
         b, md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed)));
     static_cast<void>(md::random::rand(Shape{}, md::noalias(a), seed));
-    EXPECT_TRUE(md::array_equal(
-        a, md::random::rand(Shape{}, std::nullopt, seed)));
+    EXPECT_TRUE(
+        md::array_equal(a, md::random::rand(Shape{}, std::nullopt, seed)));
 }
 
 TEST(CoreAlias, CopytoRejectsExpansionOfDestinationBeforeWriting) {

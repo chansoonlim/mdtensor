@@ -42,7 +42,7 @@ template <direct_view V>
 [[nodiscard]] constexpr auto stride_blocks(const V &view) {
     std::size_t pitch = 0, width = 1;
     if constexpr (V::rank() > 0) {
-        for (std::size_t i = 0; i < V::rank(); ++i) {
+        for (std::size_t i = 0; i < V::rank(); i++) {
             if (view.extent(i) <= 1 || view.stride(i) == 0) {
                 continue;
             }
@@ -59,8 +59,8 @@ template <direct_view V>
 
 // The second view starts delta elements inside the first view's span.
 template <direct_view A, direct_view B>
-[[nodiscard]] constexpr overlap_status
-strided_relation(const A &a, const B &b, std::size_t delta) {
+[[nodiscard]] constexpr overlap_status strided_relation(const A &a, const B &b,
+                                                        std::size_t delta) {
     if (delta == 0 || A::is_always_exhaustive()) {
         return overlap_status::overlap;
     }
@@ -105,12 +105,12 @@ template <direct_view A, direct_view B>
     if (std::is_constant_evaluated()) {
         // Only equality is defined for unrelated arrays at compile time.
         if constexpr (same_type) {
-            for (typename A::index_type i = 0; i < n; ++i) {
+            for (typename A::index_type i = 0; i < n; i++) {
                 if (p + i == q) {
                     return strided_relation(a, b, i);
                 }
             }
-            for (typename B::index_type i = 0; i < m; ++i) {
+            for (typename B::index_type i = 0; i < m; i++) {
                 if (q + i == p) {
                     return strided_relation(b, a, i);
                 }
@@ -151,13 +151,14 @@ template <bool Elementwise, direct_view In, direct_view Out>
     // A matrix or vector kernel can reuse that position for another result.
     if constexpr (Elementwise && In::rank() == 0 && Out::rank() == 0) {
         return false;
-    } else if constexpr (Elementwise && same_type && In::rank() == Out::rank()) {
+    } else if constexpr (Elementwise && same_type &&
+                         In::rank() == Out::rank()) {
         if (in.data_handle() == out.data_handle() &&
             is_same_extents(in.extents(), out.extents())) {
             if (in.mapping().required_span_size() == 0) {
                 return false;
             }
-            for (std::size_t i = 0; i < In::rank(); ++i) {
+            for (std::size_t i = 0; i < In::rank(); i++) {
                 if (in.extent(i) > 1 &&
                     !cmp_equal(in.stride(i), out.stride(i))) {
                     return true;

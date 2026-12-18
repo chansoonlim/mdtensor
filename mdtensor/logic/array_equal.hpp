@@ -23,7 +23,13 @@ constexpr bool array_equal_ufunc(auto &&in1, auto &&in2) {
         }
     }
 
-    return in1 == in2;
+    if constexpr (core::integral_c<decltype(in1)> &&
+                  core::integral_c<decltype(in2)>) {
+        return core::cmp_equal(in1, in2);
+
+    } else {
+        return in1 == in2;
+    }
 }
 
 } // namespace ufunc

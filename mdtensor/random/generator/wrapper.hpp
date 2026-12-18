@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <random>
 
 namespace mdtensor::random::generator {
@@ -32,8 +33,26 @@ template <typename EngineType = std::mt19937_64> class EngineWrapper {
         using int_t = std::remove_cvref_t<value_t>;
 
         if constexpr (std::same_as<int_t, bool>) {
-            return ((*this)() >> (std::numeric_limits<base_t>::digits - 1)) !=
-                   0;
+            if constexpr (std::uniform_random_bit_generator<engine_t>) {
+                constexpr auto low = engine_t::min();
+                constexpr auto high = engine_t::max();
+                constexpr auto mid = std::midpoint(low, high);
+
+                auto value = (*this)();
+
+                if constexpr ((high - low) % 2 == 0) {
+                    while (value == mid) {
+                        value = (*this)();
+                    }
+                }
+
+                return value > mid;
+
+            } else {
+                constexpr auto bits = std::numeric_limits<base_t>::digits;
+
+                return ((*this)() >> (bits - 1)) != 0;
+            }
 
         } else {
             using uint_t = std::make_unsigned_t<int_t>;
@@ -72,8 +91,8 @@ template <typename EngineType = std::mt19937_64> class EngineWrapper {
             assert(false && "get_bounded: bound must be greater than 0");
             return 0;
 
-        } else if (std::same_as<uint_t, bool>) {
-            return get<bool>();
+        } else if constexpr (std::same_as<uint_t, bool>) {
+            return false; // [0, true) contains only false.
 
         } else {
             const uint_t thold = static_cast<uint_t>(uint_t{0} - bound) % bound;
@@ -99,8 +118,8 @@ template <typename EngineType = std::mt19937_64> class EngineWrapper {
             // NOTE: select mdtensor::clip like behavior
             return high;
 
-        } else if (std::same_as<int_t, bool>) {
-            return get<bool>() ? high : low;
+        } else if constexpr (std::same_as<int_t, bool>) {
+            return low; // [false, true) contains only false.
 
         } else {
             using uint_t = std::make_unsigned_t<int_t>;

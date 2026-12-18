@@ -20,16 +20,17 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr auto norm_ufunc_native(auto &&in) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using value_t = typename decltype(in_mds)::value_type;
     using index_t = typename decltype(in_mds)::index_type;
 
-    value_t sum = 0;
+    calc_t sum = 0;
 
     for (index_t i = 0; i < in_mds.extent(0); i++) {
-        sum += in_mds(i) * in_mds(i);
+        const auto x = static_cast<calc_t>(in_mds(i));
+        sum += x * x;
     }
 
     return sqrt(sum);
@@ -37,11 +38,12 @@ namespace ufunc {
 
 #ifdef MDTENSOR_USE_EIGEN
 
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr auto norm_ufunc_eigen(auto &&in) {
     const auto ein =
         core::eigen::to_eigen_vector(std::forward<decltype(in)>(in));
 
-    return ein.norm();
+    return ein.template cast<calc_t>().norm();
 }
 
 #endif
@@ -55,7 +57,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                   out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), std::index_sequence<1>{},
@@ -63,10 +65,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
     if constexpr (backend == core::Backend::SIMD) {
-        static_cast<void>(sum<void, false, backend, policy>(
-            multiply<void, backend, policy>(in_mds, in_mds),
+        static_cast<void>(sum<calc_t, false, backend, policy>(
+            multiply<calc_t, backend, policy>(in_mds, in_mds),
             std::integer_sequence<int, -1>{}, out_md));
-        static_cast<void>(sqrt<void, backend, policy>(out_md, out_md));
+        static_cast<void>(sqrt<calc_t, backend, policy>(out_md, out_md));
 
     } else if constexpr (
 #ifdef MDTENSOR_USE_EIGEN
@@ -78,7 +80,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #ifdef MDTENSOR_USE_EIGEN
         core::batch<core::Backend::NATIVE, policy>(
             [](auto &&in, auto &&out) {
-                out = ufunc::norm_ufunc_eigen(std::forward<decltype(in)>(in));
+                out = ufunc::norm_ufunc_eigen<calc_t>(
+                    std::forward<decltype(in)>(in));
             },
             std::index_sequence<1, 0>{},
             std::integer_sequence<bool, true, false>{}, in_mds, out_md);
@@ -88,7 +91,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     } else {
         core::batch<backend, policy>(
             [](auto &&in, auto &&out) {
-                out = ufunc::norm_ufunc_native(std::forward<decltype(in)>(in));
+                out = ufunc::norm_ufunc_native<calc_t>(
+                    std::forward<decltype(in)>(in));
             },
             std::index_sequence<1, 0>{},
             std::integer_sequence<bool, true, false>{}, in_mds, out_md);
