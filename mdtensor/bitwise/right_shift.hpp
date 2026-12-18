@@ -32,12 +32,14 @@ right_shift_ufunc(const core::integral_c auto &in1,
 
     constexpr int width = std::numeric_limits<bits_t>::digits;
 
+    const auto value = static_cast<calc_t>(in1);
+
     if (core::cmp_less(in2, 0) || core::cmp_greater_equal(in2, width)) {
-        out = calc_t{0};
+        out = static_cast<calc_t>(core::cmp_less(value, 0) ? -1 : 0);
         return;
     }
 
-    out = static_cast<calc_t>(static_cast<bits_t>(in1) >> in2);
+    out = static_cast<calc_t>(value >> in2);
 }
 
 } // namespace ufunc

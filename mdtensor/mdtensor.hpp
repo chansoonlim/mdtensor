@@ -11,6 +11,7 @@
 
 #include <utility>
 
+#include "bitwise/bitwise.hpp"
 #include "core/core.hpp"
 #include "creation/creation.hpp"
 #include "linalg/linalg.hpp"
