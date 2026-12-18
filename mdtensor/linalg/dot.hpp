@@ -20,10 +20,6 @@
 #include "../math/multiply.hpp"
 #include "../util/fill.hpp"
 
-#ifdef MDTENSOR_USE_EIGEN
-#include "../core/external/eigen/eigen.hpp"
-#endif
-
 namespace mdtensor::linalg {
 namespace detail {
 
@@ -45,7 +41,7 @@ template <std::size_t extra, core::mdspan_c View>
         std::array<index_t, rank + extra> strides{};
         strides.fill(1);
 
-        for (std::size_t i = 0; i < rank - 1; ++i) {
+        for (std::size_t i = 0; i < rank - 1; i++) {
             strides[i] = a.stride(i);
         }
 
@@ -77,27 +73,11 @@ template <core::mdspan_c View>
 
 namespace ufunc {
 
-#ifdef MDTENSOR_USE_EIGEN
-template <core::floating_c calc_t>
-[[nodiscard]] inline calc_t dot_ufunc_eigen(const auto &x, const auto &y) {
-    const auto a = core::eigen::to_eigen_vector(x);
-    const auto b = core::eigen::to_eigen_vector(y);
-    return a.template cast<calc_t>().dot(b.template cast<calc_t>());
-}
-#endif
-
-template <core::arithmetic_c calc_t, core::Backend backend>
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr calc_t dot_ufunc(const auto &x, const auto &y) {
-#ifdef MDTENSOR_USE_EIGEN
-    if constexpr (backend == core::Backend::EIGEN && core::floating_c<calc_t>) {
-        if (!std::is_constant_evaluated() && x.stride(0) && y.stride(0)) {
-            return dot_ufunc_eigen<calc_t>(x, y);
-        }
-    }
-#endif
     using index_t = typename std::remove_cvref_t<decltype(x)>::index_type;
     calc_t acc{};
-    for (index_t i = 0; i < x.extent(0); ++i) {
+    for (index_t i = 0; i < x.extent(0); i++) {
         calc_t term{};
         mdtensor::ufunc::multiply_ufunc<calc_t>(x(i), y(i), term, std::nullopt);
         mdtensor::ufunc::add_ufunc<calc_t>(acc, term, acc, std::nullopt);
@@ -169,7 +149,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         core::batch<backend, staging>(
             [](const auto &x, const auto &y, auto &&dst) {
-                dst = ufunc::dot_ufunc<calc_t, backend>(x, y);
+                dst = ufunc::dot_ufunc<calc_t>(x, y);
             },
             std::index_sequence<1, 1, 0>{},
             std::integer_sequence<bool, true, true, false>{},

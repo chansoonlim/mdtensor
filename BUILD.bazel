@@ -15,9 +15,6 @@ cc_library(
         ":single_header": ["MDTENSOR_USE_SINGLE_HEADER"],
         "//conditions:default": [],
     }),
-    deps = [
-        "@mdspan",
-        "@eigen", # Use only when MDTENSOR_USE_EIGEN is defined
-    ],
+    deps = ["@mdspan"],
     visibility = ["//visibility:public"],
 )

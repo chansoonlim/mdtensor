@@ -136,25 +136,20 @@ TEST(BooleanLinalg, NormAccumulatesNumerically) {
     EXPECT_EQ(md::linalg::norm(mask), 2.);
     EXPECT_EQ((md::linalg::norm<double, md::Backend::NATIVE>(mask)), 2.);
     EXPECT_EQ((md::linalg::norm<float, md::Backend::SIMD>(mask)), 2.f);
-#ifdef MDTENSOR_USE_EIGEN
-    EXPECT_EQ((md::linalg::norm<void, md::Backend::EIGEN>(mask)), 2.);
-#endif
 }
 
-#ifdef MDTENSOR_USE_EIGEN
-TEST(BooleanLinalg, EigenReportsSingularityPerMatrix) {
+TEST(BooleanLinalg, ReportsSingularityPerMatrix) {
     using Shape = md::extents<std::size_t, md::dyn, 1, 1>;
     const md::tensor<double, Shape> batch{{1., 0.}, Shape{2}};
-    const auto valid = md::linalg::inv<void, md::Backend::EIGEN>(batch).second;
+    const auto valid = md::linalg::inv(batch).second;
     EXPECT_TRUE(valid(0));
     EXPECT_FALSE(valid(1));
 
     const Matrix a{{true, true, true, false}, md::dims<2>{2, 2}};
-    const auto [inv, ok] = md::linalg::inv<void, md::Backend::EIGEN>(a);
+    const auto [inv, ok] = md::linalg::inv(a);
     ASSERT_TRUE(ok);
     EXPECT_EQ(inv(1, 1), -1.);
 }
-#endif
 
 TEST(BooleanLinalg, RejectsNumericallyZeroFinalPivot) {
     // The third and fourth columns sum to the fifth plus the sixth.
@@ -171,9 +166,6 @@ TEST(BooleanLinalg, RejectsNumericallyZeroFinalPivot) {
     EXPECT_FALSE(md::linalg::solve(a, md::eye<double>(6)).second);
     EXPECT_FALSE(md::linalg::inv<float>(a).second);
     EXPECT_FALSE(md::linalg::solve<float>(a, b).second);
-#ifdef MDTENSOR_USE_EIGEN
-    EXPECT_FALSE((md::linalg::inv<void, md::Backend::EIGEN>(a).second));
-#endif
 }
 
 TEST(BooleanLinalg, PivotCheckIsRelativeToEachBatchMember) {

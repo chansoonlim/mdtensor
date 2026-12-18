@@ -79,10 +79,10 @@ TEST(Dot, IndependentLeadingAxes) {
     md::tensor<int, Shape<2, 3, 4>> a{};
     using Right = md::tensor<int, Shape<md::dyn, 4, 2>>;
     Right b(Shape<md::dyn, 4, 2>{5});
-    for (std::size_t i = 0; i < a.size(); ++i) {
+    for (std::size_t i = 0; i < a.size(); i++) {
         a.data()[i] = static_cast<int>(i) - 4;
     }
-    for (std::size_t i = 0; i < b.size(); ++i) {
+    for (std::size_t i = 0; i < b.size(); i++) {
         b.data()[i] = 7 - static_cast<int>(i);
     }
     const auto c = md::dot(a, b);
@@ -92,12 +92,12 @@ TEST(Dot, IndependentLeadingAxes) {
     static_assert(decltype(c)::static_extent(2) == md::dyn);
     static_assert(decltype(c)::static_extent(3) == 2);
     ASSERT_TRUE(md::is_same_extents(c.extents(), Shape<2, 3, 5, 2>{}));
-    for (std::size_t i = 0; i < 2; ++i) {
-        for (std::size_t j = 0; j < 3; ++j) {
+    for (std::size_t i = 0; i < 2; i++) {
+        for (std::size_t j = 0; j < 3; j++) {
             for (std::size_t h = 0; h < 5; ++h) {
                 for (std::size_t l = 0; l < 2; ++l) {
                     int expected = 0;
-                    for (std::size_t k = 0; k < 4; ++k) {
+                    for (std::size_t k = 0; k < 4; k++) {
                         expected += a(i, j, k) * b(h, k, l);
                     }
                     EXPECT_EQ(c(i, j, h, l), expected);
@@ -117,8 +117,8 @@ TEST(Dot, CartesianProductPreservesAliasedInput) {
     md::mdspan<int, Shape<2, 2, 2, 1>> out(a.data(), Shape<2, 2, 2, 1>{});
     const auto result = md::dot(a, b, out);
     EXPECT_EQ(result.data_handle(), a.data());
-    for (std::size_t i = 0; i < 2; ++i) {
-        for (std::size_t j = 0; j < 2; ++j) {
+    for (std::size_t i = 0; i < 2; i++) {
+        for (std::size_t j = 0; j < 2; j++) {
             EXPECT_EQ(result(i, j, i, 0), paired(i, j, 0));
             EXPECT_EQ(result(i, j, 0, 0), before(i, j, 1));
             EXPECT_EQ(result(i, j, 1, 0), before(i, j, 0));
@@ -166,9 +166,6 @@ TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
     check.template operator()<md::Backend::NATIVE>();
 #ifdef MDTENSOR_USE_OPENMP
     check.template operator()<md::Backend::OPENMP>();
-#endif
-#ifdef MDTENSOR_USE_EIGEN
-    check.template operator()<md::Backend::EIGEN>();
 #endif
 }
 

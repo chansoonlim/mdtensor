@@ -13,10 +13,6 @@
 #include "../math/sqrt.hpp"
 #include "../math/sum.hpp"
 
-#ifdef MDTENSOR_USE_EIGEN
-#include "../core/external/eigen/eigen.hpp"
-#endif
-
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -35,18 +31,6 @@ template <core::arithmetic_c calc_t>
 
     return sqrt(sum);
 }
-
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-[[nodiscard]] constexpr auto norm_ufunc_eigen(auto &&in) {
-    const auto ein =
-        core::eigen::to_eigen_vector(std::forward<decltype(in)>(in));
-
-    return ein.template cast<calc_t>().norm();
-}
-
-#endif
 
 } // namespace ufunc
 
@@ -69,24 +53,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             multiply<calc_t, backend, policy>(in_mds, in_mds),
             std::integer_sequence<int, -1>{}, out_md));
         static_cast<void>(sqrt<calc_t, backend, policy>(out_md, out_md));
-
-    } else if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, policy>(
-            [](auto &&in, auto &&out) {
-                out = ufunc::norm_ufunc_eigen<calc_t>(
-                    std::forward<decltype(in)>(in));
-            },
-            std::index_sequence<1, 0>{},
-            std::integer_sequence<bool, true, false>{}, in_mds, out_md);
-
-#endif
 
     } else {
         core::batch<backend, policy>(

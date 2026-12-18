@@ -11,7 +11,7 @@
 
 ## Why Build Another Numerical Computing Library?
 
-NumPy has evolved around vectorized operations and broadcasting to reduce the overhead of Python-level loops and function calls. Expressing multidimensional computations as array operations moves loops into the library and makes memory access patterns more predictable, making it easier to achieve high performance on modern CPUs. In contrast, function-call overhead is comparatively low in C++, and matrix-oriented libraries such as Eigen have long been widely used in production. As a result, demand for a general-purpose, NumPy-style N-dimensional tensor library has historically been lower.
+NumPy has evolved around vectorized operations and broadcasting to reduce the overhead of Python-level loops and function calls. Expressing multidimensional computations as array operations moves loops into the library and makes memory access patterns more predictable, making it easier to achieve high performance on modern CPUs. In contrast, function-call overhead is comparatively low in C++, and matrix-oriented libraries have long been widely used in production. As a result, demand for a general-purpose, NumPy-style N-dimensional tensor library has historically been lower.
 
 C++23's [`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan) is an important step toward representing multidimensional views in a standardized way in C++. [`std::linalg`](https://en.cppreference.com/w/cpp/numeric/linalg) is also expected to be introduced in C++26. Although the rank of a `std::mdspan` must be known at compile time, it is designed as a zero-overhead abstraction and is therefore well suited to expressing multidimensional computations efficiently in C++.
 
@@ -129,7 +129,7 @@ bazel run benchmarks/math/add:main
 - Expand NumPy API coverage
 - Strengthen generalized broadcasting rules
 - Introduce lazy computation
-- Select the optimal backend based on compile-time and runtime workload analysis, including SIMD, Eigen, and CPU/GPU multiprocessor backends
+- Select the optimal backend based on compile-time and runtime workload analysis, including SIMD and CPU/GPU multiprocessor backends
 
 ---
 

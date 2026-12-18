@@ -11,10 +11,6 @@
 
 #define BENCHMARK_MPMODE_SIMD
 
-#ifdef MDTENSOR_USE_EIGEN
-#define BENCHMARK_MPMODE_EIGEN
-#endif
-
 #include "benchmarks/common/benchmarking.hpp"
 
 #include "mdtensor/mdtensor.hpp"

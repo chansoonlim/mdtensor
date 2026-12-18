@@ -39,10 +39,6 @@ enum class Backend {
     NATIVE, // Native mdtensor implementation
     SIMD,   // SIMD parallelization
 
-#ifdef MDTENSOR_USE_EIGEN
-    EIGEN, // Eigen backend
-#endif
-
 #ifdef MDTENSOR_USE_OPENMP
     OPENMP, // CPU multi-processing with OpenMP
 #endif

@@ -71,9 +71,6 @@ TEST(LinalgAlias, InversePreservesLaterBatches) {
 #ifdef MDTENSOR_USE_OPENMP
     check_shifted_inverse<Backend::OPENMP>();
 #endif
-#ifdef MDTENSOR_USE_EIGEN
-    check_shifted_inverse<Backend::EIGEN>();
-#endif
 }
 
 TEST(LinalgAlias, LuPreservesInputOverlappingLastOutput) {

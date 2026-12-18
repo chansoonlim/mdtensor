@@ -52,9 +52,6 @@ llvm.toolchain(
 )
 use_repo(llvm, "llvm_toolchain")
 
-# conditional dependencies for mdtensor
-bazel_dep(name = "eigen", version = "5.0.1.bcr.2")
-
 # only needed for testing and benchmarking
 bazel_dep(name = "googletest", version = "1.17.0")
 bazel_dep(name = "google_benchmark", version = "1.9.5")

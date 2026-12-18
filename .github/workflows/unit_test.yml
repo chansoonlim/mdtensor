@@ -16,18 +16,16 @@ concurrency:
 
 jobs:
   build:
-    name: ${{ matrix.compiler }} / eigen=${{ matrix.eigen }} / ${{ matrix.mode }}
+    name: ${{ matrix.compiler }} / ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
-        eigen: ['off', 'on']
         mode: [opt]
         include:
           - compiler: gcc
-            eigen: 'off'
             mode: dbg
 
     steps:
@@ -65,7 +63,6 @@ jobs:
       - name: Test inside development container
         env:
           CI_COMPILER: ${{ matrix.compiler }}
-          CI_EIGEN: ${{ matrix.eigen }}
           CI_MODE: ${{ matrix.mode }}
         run: |
           docker run --rm --init \
@@ -73,7 +70,7 @@ jobs:
             --mount "type=bind,source=$RUNNER_TEMP/mdtensor-dependencies,target=/cache" \
             --workdir /workspaces/mdtensor \
             --env BAZELISK_HOME=/cache/bazelisk \
-            --env CI_COMPILER --env CI_EIGEN --env CI_MODE \
+            --env CI_COMPILER --env CI_MODE \
             mdtensor-dev:ci bash -euo pipefail -c '
               cat /etc/os-release
               g++ --version
@@ -89,9 +86,6 @@ jobs:
               )
               if [[ "$CI_COMPILER" == clang ]]; then
                 args+=(--config=clang)
-              fi
-              if [[ "$CI_EIGEN" == on ]]; then
-                args+=(--config=eigen)
               fi
 
               bazelisk "${args[@]}"

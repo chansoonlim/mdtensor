@@ -31,7 +31,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
     if constexpr (View::rank() > 0) {
         static_assert(
             [] {
-                for (std::size_t i = 0; i < View::rank(); ++i) {
+                for (std::size_t i = 0; i < View::rank(); i++) {
                     const auto src = View::static_extent(i);
                     const auto dst = shape_t::static_extent(leading + i);
                     if (src != dyn && dst != dyn && src != dst && src != 1) {
@@ -42,7 +42,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
             }(),
             "Incompatible extents for broadcasting.");
 
-        for (std::size_t i = 0; i < View::rank(); ++i) {
+        for (std::size_t i = 0; i < View::rank(); i++) {
             if (cmp_equal(in.extent(i), shape.extent(leading + i))) {
                 strides[leading + i] = static_cast<index_t>(in.stride(i));
             } else if (in.extent(i) != 1) {
@@ -69,7 +69,7 @@ template <mdspan_c View, extents_c Shape>
     using handle_t = typename offset_t::data_handle_type;
 
     // An empty view has no valid all-zero coordinate.
-    for (std::size_t i = 0; i < Shape::rank(); ++i) {
+    for (std::size_t i = 0; i < Shape::rank(); i++) {
         if (shape.extent(i) == 0) {
             if constexpr (std::same_as<handle_t,
                                        typename View::data_handle_type>) {

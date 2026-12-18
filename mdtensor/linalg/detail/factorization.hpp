@@ -19,9 +19,9 @@ namespace mdtensor::linalg::detail {
 // As in divide(), integral dtypes request floating division. Even a matrix
 // with an exact integer inverse can require fractional elimination steps.
 template <typename dtype, typename... Ts>
-using factorization_type_t = std::conditional_t<
-    core::integral_c<core::calc_type_t<dtype, Ts...>>, double,
-    core::calc_type_t<dtype, Ts...>>;
+using factorization_type_t =
+    std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
+                       double, core::calc_type_t<dtype, Ts...>>;
 
 // Scale each matrix separately. Use the largest entry rather than a row
 // sum so scaling a well-conditioned matrix cannot overflow the norm.
@@ -30,8 +30,8 @@ template <core::floating_c T>
     using limits = std::numeric_limits<T>;
     using index_t = typename std::remove_cvref_t<decltype(a)>::index_type;
     T scale{};
-    for (index_t i = 0; i < a.extent(0); ++i) {
-        for (index_t j = 0; j < a.extent(1); ++j) {
+    for (index_t i = 0; i < a.extent(0); i++) {
+        for (index_t j = 0; j < a.extent(1); j++) {
             const T x = static_cast<T>(a(i, j));
             const T mag = x < 0 ? -x : x;
             if (!(mag <= limits::max())) {

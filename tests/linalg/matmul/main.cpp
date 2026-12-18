@@ -170,10 +170,6 @@ TEST(VectorMatmul, ScalarTypeAndValue) {
                                                 3, 2};
     const auto col = md::submdspan(matrix, md::full_extent, 0);
     EXPECT_EQ(md::linalg::matmul(col, x), 21.);
-#ifdef MDTENSOR_USE_EIGEN
-    EXPECT_EQ((md::linalg::matmul<double, md::Backend::EIGEN>(a, x)), 3.);
-    EXPECT_EQ((md::linalg::matmul<void, md::Backend::EIGEN>(col, x)), 21.);
-#endif
 }
 
 TEST(VectorMatmul, ScalarOutputAndOverlap) {
