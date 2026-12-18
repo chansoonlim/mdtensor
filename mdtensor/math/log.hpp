@@ -9,7 +9,17 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numbers>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
@@ -103,16 +113,15 @@ constexpr T log_constexpr(T x) noexcept {
 
 } // namespace detail
 
-template <typename dtype = void>
-constexpr void log_ufunc(core::arithmetic_c auto &&in,
-                         core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::floating_c calc_t>
+constexpr void
+log_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
+          const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
 
     const calc_t x = static_cast<calc_t>(in);
 
@@ -129,21 +138,22 @@ constexpr void log_ufunc(core::arithmetic_c auto &&in,
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto log(auto &&in, out_t &&out = out_t{std::nullopt},
-                                 where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+[[nodiscard]] constexpr auto log(const core::arithmetic_tensor_c auto &in,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
 
-    auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out_md = core::resolve_broadcasted_output<calc_t>(
+        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
 
     core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::log_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
-        },
+        [](auto &&...elems) { ufunc::log_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        std::forward<decltype(where)>(where));
+        where_mds);
 
     return out_md;
 }

@@ -9,52 +9,61 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <type_traits>
 #include <utility>
 
-#include "../creation/empty_like.hpp"
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void positive_ufunc(core::arithmetic_c auto &&in,
-                              core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+    requires(!core::bool_c<calc_t>)
+constexpr void
+positive_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
+               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = +in;
+    out = static_cast<calc_t>(in);
 }
 
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto positive(auto &&in,
+[[nodiscard]] constexpr auto positive(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+                                      const where_t &where = std::nullopt)
+    requires(!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
-    auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out_md = core::resolve_broadcasted_output<calc_t>(
+        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
 
     core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::positive_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
+        [](auto &&...elems) { ufunc::positive_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        std::forward<decltype(where)>(where));
+        where_mds);
 
     return out_md;
 }
 
 namespace operators {
 
-[[nodiscard]] constexpr auto operator+(core::md_c auto &&in) {
-    return positive(std::forward<decltype(in)>(in));
+template <core::arithmetic_md_c in_t>
+    requires(!core::bool_c<typename in_t::value_type>)
+[[nodiscard]] constexpr auto operator+(const in_t &in) {
+    return mdtensor::positive(in);
 }
 
 } // namespace operators

@@ -9,6 +9,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+#include "../creation/full_like.hpp"
 #include "../logic/all.hpp"
 #include "../util/fill.hpp"
 #include "minimum.hpp"
@@ -20,44 +26,40 @@ template <typename dtype = void, bool keepdims = false,
           axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto min(auto &&in,
+[[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
                                  std::integer_sequence<axes_t, axes...>,
                                  out_t &&out = out_t{std::nullopt},
-                                 initial_t &&initial = initial_t{std::nullopt},
-                                 where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto mask = core::ufunc_input(where);
+    // A reduction mask must broadcast to the input, without adding axes.
+    const auto where_mds =
+        core::broadcast_to(mask, core::to_const_mdspan(in_mds).extents());
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        std::forward<decltype(out)>(out),
-        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
-        in_mds);
+        std::forward<out_t>(out), std::integer_sequence<axes_t, axes...>{},
+        core::extents<std::uint8_t>{}, in_mds);
 
     auto init = full_like<bool, backend>(out_md, false);
 
-    if constexpr (!core::nullopt_t_c<decltype(initial)>) {
-        static_cast<void>(full_like<void>(
-            out_md, std::forward<decltype(initial)>(initial), out_md));
-        fill(init, true);
+    if constexpr (!core::nullopt_t_c<initial_t>) {
+        static_cast<void>(full_like<calc_t, backend>(out_md, initial, out_md));
+        fill<backend>(init, true);
     }
 
     core::reduce<keepdims>(
         [&](auto &&...elems) {
             core::batch<backend>(
-                [](auto &&in_u, auto &&out_u, auto &&init_u, auto &&where_u) {
-                    if (core::initialize_ufunc(
-                            std::forward<decltype(init_u)>(init_u),
-                            std::forward<decltype(where_u)>(where_u))) {
-                        ufunc::copy_ufunc(std::forward<decltype(in_u)>(in_u),
-                                          std::forward<decltype(out_u)>(out_u));
-
+                [](const auto &in_u, auto &out_u, auto &init_u,
+                   const auto &where_u) {
+                    if (core::initialize_ufunc(init_u, where_u)) {
+                        out_u = static_cast<calc_t>(in_u);
                     } else {
-                        ufunc::minimum_ufunc(
-                            std::forward<decltype(in_u)>(in_u),
-                            std::forward<decltype(out_u)>(out_u),
-                            std::forward<decltype(out_u)>(out_u),
-                            std::forward<decltype(where_u)>(where_u));
+                        ufunc::minimum_ufunc<calc_t>(
+                            in_u, out_u, out_u, where_u);
                     }
                 },
                 std::integer_sequence<bool, true, false, false, true>{},
@@ -65,9 +67,10 @@ template <typename dtype = void, bool keepdims = false,
         },
         std::integer_sequence<axes_t, axes...>{},
         std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
-        init, std::forward<decltype(where)>(where));
+        init, where_mds);
 
-    if (!all(init)) {
+    if (core::extents_size(core::to_const_mdspan(init).extents()) != 0 &&
+        !all(init)) {
         throw std::runtime_error(
             "mdtensor::min: cannot initialize output tensor.");
     }
@@ -79,13 +82,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires(!core::integer_sequence_c<initial_t>)
-[[nodiscard]] constexpr auto min(auto &&in,
-                                 initial_t &&initial = initial_t{std::nullopt},
-                                 where_t &&where = where_t{std::nullopt}) {
-    return min<dtype, false, backend>(std::forward<decltype(in)>(in),
-                                      std::index_sequence<>{}, std::nullopt,
-                                      std::forward<decltype(initial)>(initial),
-                                      std::forward<decltype(where)>(where));
+[[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt) {
+    return min<dtype, false, backend>(in, std::index_sequence<>{},
+                                      std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

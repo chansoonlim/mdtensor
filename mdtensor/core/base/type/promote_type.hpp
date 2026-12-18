@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
 namespace mdtensor::core {
@@ -64,7 +65,6 @@ struct promote_type_impl<B1, B2> {
 template <typename B, typename I>
     requires(is_bool_v<B> && is_non_bool_integral_v<I>)
 struct promote_type_impl<B, I> {
-    // any integral + bool -> long double
     using type = I;
 };
 
@@ -76,7 +76,13 @@ template <typename I1, typename I2>
     requires(is_non_bool_integral_v<I1> && is_non_bool_integral_v<I2> &&
              std::is_signed_v<I1> == std::is_signed_v<I2>)
 struct promote_type_impl<I1, I2> {
-    using type = std::common_type_t<I1, I2>;
+    // Preserve the wider dtype for same-sign integer pairs such as
+    // uint8 + uint16, which C++ would otherwise promote to int.
+    using common_t = std::common_type_t<I1, I2>;
+    using wider_t = std::conditional_t<(sizeof(I1) > sizeof(I2)), I1, I2>;
+    using type = std::conditional_t<
+        (sizeof(I1) != sizeof(I2) && sizeof(common_t) > sizeof(wider_t)),
+        wider_t, common_t>;
 };
 
 template <typename S, typename U>
@@ -94,7 +100,7 @@ template <typename S, typename U>
     requires(is_non_bool_signed_integral_v<S> &&
              is_non_bool_unsigned_integral_v<U> && sizeof(U) > 4)
 struct promote_type_impl<S, U> {
-    // promote to double when unsigned is 32-bit and signed is less than 64-bit
+    // No wider signed integer is available for a 64-bit unsigned input.
     using type = double;
 };
 

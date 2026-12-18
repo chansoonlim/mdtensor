@@ -9,40 +9,31 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void isposinf_ufunc(core::arithmetic_c auto &&in,
-                              core::arithmetic_c auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+constexpr void
+isposinf_ufunc(const core::arithmetic_c auto &in,
+               core::arithmetic_c auto &out,
+               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    using in_t = std::remove_cvref_t<decltype(in)>;
+    using limits = std::numeric_limits<std::remove_cvref_t<decltype(in)>>;
 
-    if (std::is_constant_evaluated()) {
-        // NOTE: std::isinf is not required to be constexpr in C++20.
-        if constexpr (std::numeric_limits<in_t>::has_infinity &&
-                      requires(const in_t &value) {
-                          {
-                              value == std::numeric_limits<in_t>::infinity()
-                          } -> std::convertible_to<bool>;
-                      }) {
-            out =
-                static_cast<bool>(in == std::numeric_limits<in_t>::infinity());
-
-        } else {
-            out = false;
-        }
-
-    } else if constexpr (requires {
-                             { std::isinf(in) } -> std::convertible_to<bool>;
-                         }) {
-        out = std::isinf(in) && in > 0;
+    if constexpr (limits::has_infinity) {
+        out = in == limits::infinity();
 
     } else {
         out = false;
@@ -53,20 +44,21 @@ constexpr void isposinf_ufunc(core::arithmetic_c auto &&in,
 
 template <core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto isposinf(auto &&in,
-                                      out_t &&out = out_t{std::nullopt},
-                                      where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+[[nodiscard]] constexpr auto
+isposinf(const core::arithmetic_tensor_c auto &in,
+         out_t &&out = out_t{std::nullopt},
+         const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
-    auto out_md = core::resolve_output_like<bool>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out_md = core::resolve_broadcasted_output<bool>(
+        std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
 
     core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::isposinf_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
+        [](auto &&...elems) { ufunc::isposinf_ufunc(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        std::forward<decltype(where)>(where));
+        where_mds);
 
     return out_md;
 }

@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "../core/core.hpp"
@@ -52,9 +55,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                  const core::arithmetic_tensor_c auto &in2,
                                  out_t &&out = out_t{std::nullopt},
                                  const where_t &where = std::nullopt) {
-    const auto in1_mds = core::to_const_mdspan(in1);
-    const auto in2_mds = core::to_const_mdspan(in2);
-    const auto where_mds = core::to_const_mdspan(where);
+    const auto in1_mds = core::ufunc_input(in1);
+    const auto in2_mds = core::ufunc_input(in2);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t =
         core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
@@ -64,9 +67,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         in2_mds, where_mds, out);
 
     core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::add_ufunc<calc_t>(std::forward<decltype(elems)>(elems)...);
-        },
+        [](auto &&...elems) { ufunc::add_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);
 
@@ -78,14 +79,14 @@ namespace operators {
 template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
     requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
 [[nodiscard]] constexpr auto operator+(const in1_t &in1, const in2_t &in2) {
-    return add(in1, in2);
+    return mdtensor::add(in1, in2);
 }
 
 template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(!std::is_const_v<in1_t> &&
-             !std::is_const_v<typename in1_t::element_type>)
+    requires core::ufunc_assignable_c<in1_t,
+                                      core::calc_type_t<void, in1_t, in2_t>>
 constexpr in1_t &operator+=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(add(in1, in2, in1));
+    static_cast<void>(mdtensor::add(in1, in2, in1));
     return in1;
 }
 

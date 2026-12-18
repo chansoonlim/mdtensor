@@ -15,67 +15,67 @@
 
 namespace mdtensor::core {
 
-[[nodiscard]] constexpr bool cmp_equal(const arithmetic_c auto &lhs,
-                                       const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_equal(+lhs, +rhs);
+[[nodiscard]] constexpr bool cmp_equal(const arithmetic_c auto &in1,
+                                       const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_equal(+in1, +in2);
 
     } else {
-        return lhs == rhs;
+        return in1 == in2;
     }
 }
 
 [[nodiscard]] constexpr bool
-cmp_not_equal(const arithmetic_c auto &lhs,
-              const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_not_equal(+lhs, +rhs);
+cmp_not_equal(const arithmetic_c auto &in1,
+              const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_not_equal(+in1, +in2);
 
     } else {
-        return lhs != rhs;
+        return in1 != in2;
     }
 }
 
-[[nodiscard]] constexpr bool cmp_less(const arithmetic_c auto &lhs,
-                                      const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_less(+lhs, +rhs);
+[[nodiscard]] constexpr bool cmp_less(const arithmetic_c auto &in1,
+                                      const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_less(+in1, +in2);
 
     } else {
-        return lhs < rhs;
-    }
-}
-
-[[nodiscard]] constexpr bool
-cmp_less_equal(const arithmetic_c auto &lhs,
-               const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_less_equal(+lhs, +rhs);
-
-    } else {
-        return lhs <= rhs;
+        return in1 < in2;
     }
 }
 
 [[nodiscard]] constexpr bool
-cmp_greater(const arithmetic_c auto &lhs,
-            const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_greater(+lhs, +rhs);
+cmp_less_equal(const arithmetic_c auto &in1,
+               const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_less_equal(+in1, +in2);
 
     } else {
-        return lhs > rhs;
+        return in1 <= in2;
     }
 }
 
 [[nodiscard]] constexpr bool
-cmp_greater_equal(const arithmetic_c auto &lhs,
-                  const arithmetic_c auto &rhs) noexcept {
-    if constexpr (integral_c<decltype(lhs)> && integral_c<decltype(rhs)>) {
-        return std::cmp_greater_equal(+lhs, +rhs);
+cmp_greater(const arithmetic_c auto &in1,
+            const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_greater(+in1, +in2);
 
     } else {
-        return lhs >= rhs;
+        return in1 > in2;
+    }
+}
+
+[[nodiscard]] constexpr bool
+cmp_greater_equal(const arithmetic_c auto &in1,
+                  const arithmetic_c auto &in2) noexcept {
+    if constexpr (integral_c<decltype(in1)> && integral_c<decltype(in2)>) {
+        return std::cmp_greater_equal(+in1, +in2);
+
+    } else {
+        return in1 >= in2;
     }
 }
 

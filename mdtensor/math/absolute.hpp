@@ -9,7 +9,13 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
@@ -24,16 +30,24 @@ absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
+    const auto value = static_cast<calc_t>(in);
+
     if constexpr (!std::is_signed_v<calc_t>) {
-        out = static_cast<calc_t>(in);
+        out = value;
+
+    } else if constexpr (core::integral_c<calc_t>) {
+        // Keep the signed minimum in its original width without overflowing.
+        using unsigned_t = std::make_unsigned_t<decltype(-value)>;
+
+        out = value < 0 ? static_cast<calc_t>(-static_cast<unsigned_t>(value))
+                        : value;
 
     } else if (std::is_constant_evaluated()) {
-        // NOTE: std::abs is not required to be constexpr in C++20.
-        out = static_cast<calc_t>(in) < 0 ? -static_cast<calc_t>(in)
-                                          : static_cast<calc_t>(in);
+        // std::abs is not required to be constexpr in C++20.
+        out = value == 0 ? calc_t{0} : (value < 0 ? -value : value);
 
     } else {
-        out = std::abs(static_cast<calc_t>(in));
+        out = std::abs(value);
     }
 }
 
@@ -44,8 +58,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto absolute(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt) {
-    const auto in_mds = core::to_const_mdspan(in);
-    const auto where_mds = core::to_const_mdspan(where);
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 

@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 #include "../core/core.hpp"
 
@@ -26,7 +30,12 @@ invert_ufunc(const core::integral_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    out = std::bit_not<calc_t>{}(in);
+    if constexpr (core::bool_c<calc_t>) {
+        out = !in;
+
+    } else {
+        out = std::bit_not<calc_t>{}(in);
+    }
 }
 
 } // namespace ufunc
@@ -36,12 +45,10 @@ template <core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto invert(const core::integral_tensor_c auto &in,
                                     out_t &&out = out_t{std::nullopt},
                                     const where_t &where = std::nullopt) {
-    const auto in_mds = core::to_const_mdspan(in);
-    const auto where_mds = core::to_const_mdspan(where);
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::calc_type_t<void, decltype(in_mds)>;
-
-    static_assert(core::integral_c<calc_t>);
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         std::forward<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
@@ -58,7 +65,7 @@ template <core::Backend backend = core::Backend::AUTO,
 namespace operators {
 
 [[nodiscard]] constexpr auto operator~(const core::integral_md_c auto &in1) {
-    return invert(in1);
+    return mdtensor::invert(in1);
 }
 
 } // namespace operators

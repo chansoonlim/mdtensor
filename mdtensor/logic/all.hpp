@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "../creation/copy.hpp"
+#include "../creation/full_like.hpp"
 #include "logical_and.hpp"
 
 namespace mdtensor {

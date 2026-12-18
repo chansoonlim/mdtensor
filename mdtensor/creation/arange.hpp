@@ -27,6 +27,10 @@ template <typename dtype = void, core::extents_c exts_t,
     auto out_md = core::resolve_output<calc_t>(
         std::forward<decltype(out)>(out), std::forward<decltype(exts)>(exts));
 
+    if (out_md.extent(0) == 0) {
+        return out_md;
+    }
+
     const calc_t actual_step =
         static_cast<calc_t>(start + step) - static_cast<calc_t>(start);
 

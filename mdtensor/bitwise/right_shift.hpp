@@ -9,7 +9,11 @@
 
 #pragma once
 
-#include <functional>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 #include "../core/core.hpp"
 
@@ -17,6 +21,7 @@ namespace mdtensor {
 namespace ufunc {
 
 template <core::integral_c calc_t>
+    requires(!core::bool_c<calc_t>)
 constexpr void
 right_shift_ufunc(const core::integral_c auto &in1,
                   const core::integral_c auto &in2,
@@ -29,7 +34,6 @@ right_shift_ufunc(const core::integral_c auto &in1,
     }
 
     using bits_t = std::make_unsigned_t<calc_t>;
-
     constexpr int width = std::numeric_limits<bits_t>::digits;
 
     const auto value = static_cast<calc_t>(in1);
@@ -50,15 +54,15 @@ template <core::Backend backend = core::Backend::AUTO,
 right_shift(const core::integral_tensor_c auto &in1,
             const core::integral_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
-            const where_t &where = std::nullopt) {
-    const auto in1_mds = core::to_const_mdspan(in1);
-    const auto in2_mds = core::to_const_mdspan(in2);
-    const auto where_mds = core::to_const_mdspan(where);
+            const where_t &where = std::nullopt)
+    requires core::integral_c<
+        core::calc_type_t<void, decltype(in1), decltype(in2)>> {
+    const auto in1_mds = core::ufunc_input(in1);
+    const auto in2_mds = core::ufunc_input(in2);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t =
-        core::calc_type_t<void, decltype(in1_mds), decltype(in2_mds)>;
-
-    static_assert(core::integral_c<calc_t>);
+        core::shift_calc_type_t<decltype(in1_mds), decltype(in2_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         std::forward<out_t>(out), core::extents<std::uint8_t>{}, in1_mds,
@@ -75,16 +79,17 @@ right_shift(const core::integral_tensor_c auto &in1,
 namespace operators {
 
 template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires(core::integral_md_c<in1_t> || core::integral_md_c<in2_t>)
+    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
+             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
 [[nodiscard]] constexpr auto operator>>(const in1_t &in1, const in2_t &in2) {
-    return right_shift(in1, in2);
+    return mdtensor::right_shift(in1, in2);
 }
 
 template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
-    requires(!std::is_const_v<in1_t> &&
-             !std::is_const_v<typename in1_t::element_type>)
+    requires core::ufunc_assignable_c<in1_t,
+                                      core::shift_calc_type_t<in1_t, in2_t>>
 constexpr in1_t &operator>>=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(right_shift(in1, in2, in1));
+    static_cast<void>(mdtensor::right_shift(in1, in2, in1));
     return in1;
 }
 

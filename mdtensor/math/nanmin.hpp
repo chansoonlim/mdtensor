@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include <optional>
+#include <utility>
+
 #include "../logic/isnan.hpp"
+#include "../logic/logical_and.hpp"
 #include "../logic/logical_not.hpp"
 #include "min.hpp"
 
@@ -21,41 +25,36 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-nanmin(auto &&in, std::integer_sequence<axes_t, axes...>,
+nanmin(const core::arithmetic_tensor_c auto &in,
+       std::integer_sequence<axes_t, axes...>,
        out_t &&out = out_t{std::nullopt},
-       initial_t &&initial = initial_t{std::nullopt},
-       where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto where_mds =
-        core::to_const_mdspan(std::forward<decltype(where)>(where));
-
-    const auto is_not_nan = logical_not(isnan(in_mds, std::nullopt, where_mds));
-
+       const initial_t &initial = std::nullopt,
+       const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
     const auto mask = [&]() {
-        if constexpr (core::nullopt_t_c<decltype(where)>) {
-            return is_not_nan;
-
+        const auto valid = logical_not(isnan(in_mds));
+        if constexpr (core::nullopt_t_c<where_t>) {
+            return valid;
         } else {
-            return logical_and(is_not_nan, where_mds);
+            return logical_and(valid, where);
         }
     }();
 
     return min<dtype, keepdims, backend>(
         in_mds, std::integer_sequence<axes_t, axes...>{},
-        std::forward<decltype(out)>(out),
-        std::forward<decltype(initial)>(initial), mask);
+        std::forward<out_t>(out), initial, mask);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
+    requires(!core::integer_sequence_c<initial_t>)
 [[nodiscard]] constexpr auto
-nanmin(auto &&in, initial_t &&initial = initial_t{std::nullopt},
-       where_t &&where = where_t{std::nullopt}) {
+nanmin(const core::arithmetic_tensor_c auto &in,
+       const initial_t &initial = std::nullopt,
+       const where_t &where = std::nullopt) {
     return nanmin<dtype, false, backend>(
-        std::forward<decltype(in)>(in), std::index_sequence<>{}, std::nullopt,
-        std::forward<decltype(initial)>(initial),
-        std::forward<decltype(where)>(where));
+        in, std::index_sequence<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor
