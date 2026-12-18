@@ -65,7 +65,7 @@ TEST(BatchWhileAlias, InferOnlyConstElementsAsInputs) {
 
     md::core::batch(copy, input, out);
     EXPECT_TRUE(md::array_equal(out, Row{{1, 2, 3}}));
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 4; i++) {
         data[i] = i + 1;
     }
     EXPECT_TRUE(md::core::batch_while(copy, input, out));
@@ -81,8 +81,8 @@ TEST(BatchWhileAlias, OutputBatchShapeIsCheckedBeforeCallingKernel) {
         return true;
     };
     EXPECT_THROW(md::core::batch(visit, flags, in, out), std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(md::core::batch_while(
-                     visit, flags, in, md::noalias(out))),
+    EXPECT_THROW(static_cast<void>(
+                     md::core::batch_while(visit, flags, in, md::noalias(out))),
                  std::invalid_argument);
     EXPECT_EQ(calls, 0);
     EXPECT_EQ(out(0), 42);
@@ -172,7 +172,7 @@ template <AliasMode mode> void check_policy() {
     std::size_t i = 0;
     const auto copy = [&](const int &value, int &out) {
         EXPECT_EQ(&value == &x(i), mode != AliasMode::ALWAYS_COPY);
-        ++i;
+        i++;
         out = value;
         return true;
     };

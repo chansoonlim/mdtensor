@@ -7,6 +7,8 @@
  * See README and LICENSE files for full attribution details.
  */
 
+#include <type_traits>
+
 #include "benchmarks/common/benchmarking.hpp"
 
 #include "mdtensor/mdtensor.hpp"
@@ -14,6 +16,11 @@
 namespace md = mdtensor;
 
 struct Target {
+    template <typename dtype, md::Backend>
+    static consteval bool supports() {
+        return !std::is_same_v<dtype, bool>;
+    }
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <random>
+#include <stdexcept>
 
 #include "../creation/empty.hpp"
 #include "generator/generator.hpp"
@@ -35,31 +36,27 @@ constexpr void randint_ufunc(core::integral_c auto &&out, auto &&low,
     constexpr bool has_high =
         !core::nullopt_t_c<std::remove_cvref_t<decltype(high)>>;
 
+    const auto draw = [&](const auto &first, const auto &last) {
+        if constexpr (core::bool_c<calc_t>) {
+            return core::cmp_equal(first, 1) ||
+                   (core::cmp_equal(last, 2) && engine.template get<bool>());
+
+        } else {
+            return engine.template get_bounded<calc_t>(
+                static_cast<calc_t>(first), static_cast<calc_t>(last));
+        }
+    };
+
     if constexpr (has_low && has_high) {
-        // NOTE: This implementation matches the behavior of
-        // numpy.random.randint(low, high)
+        out = draw(low, high);
 
-        out = engine.template get_bounded<calc_t>(static_cast<calc_t>(low),
-                                                  static_cast<calc_t>(high));
+    } else if constexpr (has_low) {
+        out = draw(0, low);
 
-    } else if constexpr (has_low && !has_high) {
-        // NOTE: This implementation matches the behavior of
-        // numpy.random.randint(low, high=None)
-
-        out = engine.template get_bounded<calc_t>(calc_t{0},
-                                                  static_cast<calc_t>(low));
-
-    } else if constexpr (!has_low && has_high) {
-        // NOTE: This implementation is not exist in numpy.random.randint,
-        // but maybe useful for some use cases.
-
-        out = engine.template get_bounded<calc_t>(
-            std::numeric_limits<calc_t>::lowest(), static_cast<calc_t>(high));
+    } else if constexpr (has_high) {
+        out = draw(std::numeric_limits<calc_t>::lowest(), high);
 
     } else {
-        // NOTE: This implementation is not exist in numpy.random.randint,
-        // but maybe useful for some use cases.
-
         out = engine.template get<calc_t>();
     }
 }
@@ -80,6 +77,31 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
     const auto high_mds =
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
+    if constexpr (core::bool_c<value_t> &&
+                  !(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>)) {
+        const auto valid = [](const auto &lo, const auto &hi) {
+            const auto is_upper = [](const auto &x) {
+                return core::cmp_equal(x, 1) || core::cmp_equal(x, 2);
+            };
+
+            if constexpr (core::nullopt_t_c<decltype(lo)>) {
+                return is_upper(hi);
+
+            } else if constexpr (core::nullopt_t_c<decltype(hi)>) {
+                return is_upper(lo);
+
+            } else {
+                return (core::cmp_equal(lo, 0) && is_upper(hi)) ||
+                       (core::cmp_equal(lo, 1) && core::cmp_equal(hi, 2));
+            }
+        };
+
+        if (!core::batch_while(valid, low_mds, high_mds)) {
+            throw std::invalid_argument(
+                "randint<bool> requires integer bounds 0 <= low < high <= 2");
+        }
+    }
+
     auto out_md = core::resolve_output<value_t>(
         core::forward_output<out_t>(out),
         core::get_broadcast_extents(
@@ -89,8 +111,7 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 
-    core::elementwise_batch<core::Backend::NATIVE,
-                            core::alias_mode_v<out_t>>(
+    core::elementwise_batch<core::Backend::NATIVE, core::alias_mode_v<out_t>>(
         [&](auto &&...elems) {
             ufunc::randint_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);

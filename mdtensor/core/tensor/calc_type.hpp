@@ -36,6 +36,14 @@ struct calc_type_impl<void, Ts...> {
 template <typename dtype, typename... Ts>
 using calc_type_t = detail::calc_type_impl<dtype, Ts...>::type;
 
+template <typename dtype, typename... Ts>
+using linalg_calc_type_t =
+    std::conditional_t<bool_c<calc_type_t<dtype, Ts...>> ||
+                           (std::is_void_v<dtype> &&
+                            integral_c<calc_type_t<void, Ts...>> &&
+                            (bool_c<calc_type_t<void, Ts>> || ...)),
+                       double, calc_type_t<dtype, Ts...>>;
+
 // Shift operations use an int8 loop for a pair of Boolean operands.
 template <typename L, typename R>
 using shift_calc_type_t =

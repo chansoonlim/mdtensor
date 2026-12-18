@@ -9,26 +9,47 @@
 
 #pragma once
 
+#include "../creation/empty_like.hpp"
+#include "../manipulation/copyto.hpp"
+
+#include "detail/factorization.hpp"
 #include "lu.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
 
+template <core::floating_c calc_t>
 [[nodiscard]] constexpr bool solve_ufunc(auto &&a, auto &&b, auto &&x) {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
+
+    // The algorithm updates its output in place. A wider user buffer
+    // must not silently change the precision of those intermediate steps.
+    if constexpr (!std::same_as<calc_t, typename decltype(x_mds)::value_type>) {
+        auto tmp = empty_like<calc_t>(x_mds);
+
+        if (!solve_ufunc<calc_t>(a_mds, b_mds, tmp)) {
+            return false;
+        }
+
+        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(x_mds,
+                                                                       tmp);
+
+        return true;
+    }
 
     using index_t = typename decltype(a_mds)::index_type;
 
     const index_t n = a_mds.extent(0);
 
     // LU decomposition of A
-    const auto [p_indices, l, u] = lu_p_indices(a_mds);
+    const auto [p_indices, l, u] = lu_p_indices<calc_t>(a_mds);
 
-    // check singularity
+    // Check the diagonal once, before substitution for any right-hand side.
+    const auto tolerance = detail::pivot_tolerance<calc_t>(a_mds);
     for (index_t idx = 0; idx < n; idx++) {
-        if (u(idx, idx) == 0) {
+        if (!detail::usable_pivot(u(idx, idx), tolerance)) {
             return false;
         }
     }
@@ -52,10 +73,6 @@ namespace ufunc {
 
             for (index_t jdx = i; jdx < n; jdx++) {
                 x_mds(idx) -= u(idx, jdx) * x_mds(jdx);
-            }
-
-            if (u(idx, idx) == 0) {
-                return false;
             }
 
             x_mds(idx) /= u(idx, idx);
@@ -87,10 +104,6 @@ namespace ufunc {
                     x_mds(idx, rhs) -= u(idx, jdx) * x_mds(jdx, rhs);
                 }
 
-                if (u(idx, idx) == 0) {
-                    return false;
-                }
-
                 x_mds(idx, rhs) /= u(idx, idx);
             }
         }
@@ -109,7 +122,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
 
-    using calc_t = core::calc_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
+    using calc_t =
+        detail::factorization_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
 
     constexpr std::size_t rhs_rank = decltype(b_mds)::rank() == 1 ? 1 : 2;
 
@@ -124,9 +138,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
     core::batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&a, auto &&b, auto &&o, auto &&valid) {
-            valid = ufunc::solve_ufunc(std::forward<decltype(a)>(a),
-                                       std::forward<decltype(b)>(b),
-                                       std::forward<decltype(o)>(o));
+            valid = ufunc::solve_ufunc<calc_t>(std::forward<decltype(a)>(a),
+                                               std::forward<decltype(b)>(b),
+                                               std::forward<decltype(o)>(o));
         },
         std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
         std::integer_sequence<bool, true, true, false, false>{}, a_mds, b_mds,

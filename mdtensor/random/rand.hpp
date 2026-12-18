@@ -31,18 +31,19 @@ template <std::floating_point calc_t>
 
 template <typename dtype = void>
 constexpr void rand_ufunc(core::arithmetic_c auto &&out, auto &&engine) {
-    using base_t = typename std::remove_cvref_t<decltype(engine)>::base_t;
+    using wrapper_t = std::remove_cvref_t<decltype(engine)>;
+    using base_t = typename wrapper_t::base_t;
 
     static_assert(std::unsigned_integral<base_t>,
                   "rand_ufunc requires an unsigned integral engine result.");
 
     using calc_t = core::floating_calc_type_t<dtype, decltype(out)>;
 
-    constexpr std::size_t base_bits = std::numeric_limits<base_t>::digits;
+    constexpr std::size_t base_bits = wrapper_t::bits_per_draw;
     constexpr std::size_t value_bits = std::numeric_limits<calc_t>::digits;
 
     if constexpr (value_bits <= base_bits) {
-        const base_t bits = engine() >> (base_bits - value_bits);
+        const base_t bits = engine.draw_bits() >> (base_bits - value_bits);
         out = static_cast<calc_t>(bits) * detail::pow2_neg<calc_t>(value_bits);
 
     } else {
@@ -55,9 +56,9 @@ constexpr void rand_ufunc(core::arithmetic_c auto &&out, auto &&engine) {
             const std::size_t take =
                 remaining < base_bits ? remaining : base_bits;
 
-            const base_t base = engine() >> (base_bits - take);
+            const base_t base = engine.draw_bits() >> (base_bits - take);
 
-            scale *= detail::pow2_neg<calc_t>(static_cast<calc_t>(take));
+            scale *= detail::pow2_neg<calc_t>(take);
             result += static_cast<calc_t>(base) * scale;
 
             remaining -= take;

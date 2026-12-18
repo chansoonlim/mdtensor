@@ -9,14 +9,20 @@
 
 #pragma once
 
+#include <limits>
+#include <stdexcept>
+
 #include "../creation/arange.hpp"
 #include "../creation/copy.hpp"
 #include "../creation/empty.hpp"
 #include "../math/absolute.hpp"
 
+#include "detail/factorization.hpp"
+
 namespace mdtensor::linalg {
 namespace ufunc {
 
+template <core::floating_c calc_t>
 constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
                                   auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -43,7 +49,7 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     assert(u_mds.extent(1) == n);
 
     // initialize
-    auto in_copy = copy(in_mds);
+    auto in_copy = copy<calc_t>(in_mds);
     auto row_order = empty<index_t>(core::extents<index_t, m_s>{m});
     for (index_t i = 0; i < m; i++) {
         row_order(i) = i;
@@ -71,7 +77,6 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
             std::swap(row_order(i), row_order(pivot_row));
         }
 
-        // no multiplier can be formed
         if (max_abs == 0) {
             continue;
         }
@@ -122,6 +127,7 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     }
 }
 
+template <core::floating_c calc_t>
 constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto p_mds = core::to_output_mdspan(std::forward<decltype(p)>(p));
@@ -129,9 +135,7 @@ constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
     const auto u_mds = core::to_output_mdspan(std::forward<decltype(u)>(u));
 
     using in_mds_t = decltype(in_mds);
-    using p_mds_t = decltype(p_mds);
-
-    using index_t = typename p_mds_t::index_type;
+    using index_t = typename in_mds_t::index_type;
 
     constexpr std::size_t m_s = in_mds_t::static_extent(0);
 
@@ -139,7 +143,7 @@ constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
 
     auto p_indices = empty<index_t>(core::extents<index_t, m_s>{m});
 
-    lu_p_indices_ufunc(in_mds, p_indices, l_mds, u_mds);
+    lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l_mds, u_mds);
 
     for (index_t i = 0; i < m; i++) {
         for (index_t j = 0; j < m; j++) {
@@ -148,6 +152,7 @@ constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
     }
 }
 
+template <core::floating_c calc_t>
 constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto pl_mds = core::to_output_mdspan(std::forward<decltype(pl)>(pl));
@@ -177,7 +182,7 @@ constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
     auto p_indices = empty<index_t>(core::extents<index_t, m_s>{m});
     auto l = empty<value_t>(core::extents<index_t, m_s, k_s>{m, k});
 
-    lu_p_indices_ufunc(in_mds, p_indices, l, u_mds);
+    lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l, u_mds);
 
     // Apply the permutation to L
     for (index_t i = 0; i < m; i++) {
@@ -193,14 +198,73 @@ namespace detail {
 
 // Preserve the value category of each output so a temporary tuple of
 // owning tensors cannot leave dangling views in the result.
-template <typename T>
-[[nodiscard]] constexpr auto lu_output(T &&out) {
+template <typename T> [[nodiscard]] constexpr auto lu_output(T &&out) {
     if constexpr (core::nullopt_t_c<T>) {
         return std::nullopt;
 
     } else {
         return core::to_output_mdspan(core::forward_output<T>(out));
     }
+}
+
+// Row numbers are independent of the scalar type used for L and U.
+// Retain caller-supplied numeric buffers if every row index fits exactly.
+template <typename index_t>
+[[nodiscard]] constexpr auto lu_indices(auto &out, const auto &exts,
+                                        index_t m) {
+    if constexpr (core::nullopt_t_c<decltype(out)>) {
+        return core::make_tensor<index_t>(exts);
+    } else {
+        using value_t = typename std::remove_cvref_t<decltype(out)>::value_type;
+        static_assert(!core::bool_c<value_t>,
+                      "LU permutation indices require a numeric buffer.");
+        using limits = std::numeric_limits<value_t>;
+        if constexpr (limits::digits < std::numeric_limits<index_t>::digits) {
+            constexpr auto last = [] {
+                if constexpr (limits::is_integer) {
+                    return static_cast<index_t>(limits::max());
+                } else {
+                    return index_t{1} << limits::digits;
+                }
+            }();
+            if (m > 0 && m - 1 > last) {
+                throw std::invalid_argument(
+                    "LU permutation index out of range.");
+            }
+        }
+        return core::resolve_output<value_t>(out, exts);
+    }
+}
+
+// Resolve P independently of the numerical factors. A permutation matrix
+// only stores zeros and ones, while an index vector must hold every row.
+template <typename calc_t, core::extents_c p_exts_t>
+[[nodiscard]] constexpr auto lu_factors(const auto &outputs, const auto &batch,
+                                        const p_exts_t &p, const auto &l,
+                                        const auto &u) {
+    auto [p_out, l_out, u_out] = [&] {
+        if constexpr (core::nullopt_t_c<decltype(outputs)>) {
+            return std::tuple{std::nullopt, std::nullopt, std::nullopt};
+        } else {
+            return outputs;
+        }
+    }();
+
+    auto perm = [&](auto &dst) {
+        const auto exts = core::compose_extents(batch, p);
+        if constexpr (p_exts_t::rank() == 1) {
+            return lu_indices(dst, exts, p.extent(0));
+        } else if constexpr (core::nullopt_t_c<decltype(dst)>) {
+            return core::make_tensor<calc_t>(exts);
+        } else {
+            return core::resolve_output<bool>(dst, exts);
+        }
+    }(p_out);
+
+    return std::tuple{
+        std::move(perm),
+        core::resolve_output<calc_t>(l_out, core::compose_extents(batch, l)),
+        core::resolve_output<calc_t>(u_out, core::compose_extents(batch, u))};
 }
 
 // A tag on any output applies to the entire factorization.
@@ -253,26 +317,26 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
-    auto [p_indices_md, l_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
-        outputs, std::index_sequence<2>{},
-        std::tuple{core::extents<index_t, m_s>{m},
-                   core::extents<index_t, m_s, k_s>{m, k},
-                   core::extents<index_t, k_s, n_s>{k, n}},
-        in_mds);
+    auto [p_indices_md, l_md, u_md] = detail::lu_factors<calc_t>(
+        outputs, core::slice_extents_from_left<rank - 2>(in_mds.extents()),
+        core::extents<index_t, m_s>{m}, core::extents<index_t, m_s, k_s>{m, k},
+        core::extents<index_t, k_s, n_s>{k, n});
 
     core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
-            ufunc::lu_p_indices_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::lu_p_indices_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::index_sequence<2, 1, 2, 2>{},
         std::integer_sequence<bool, true, false, false, false>{}, in_mds,
         p_indices_md, l_md, u_md);
 
-    return std::tuple{p_indices_md, l_md, u_md};
+    return std::tuple{std::move(p_indices_md), std::move(l_md),
+                      std::move(u_md)};
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -302,26 +366,26 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
-    auto [p_md, l_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
-        outputs, std::index_sequence<2>{},
-        std::tuple{core::extents<index_t, m_s, m_s>{m, m},
-                   core::extents<index_t, m_s, k_s>{m, k},
-                   core::extents<index_t, k_s, n_s>{k, n}},
-        in_mds);
+    auto [p_md, l_md, u_md] = detail::lu_factors<calc_t>(
+        outputs, core::slice_extents_from_left<rank - 2>(in_mds.extents()),
+        core::extents<index_t, m_s, m_s>{m, m},
+        core::extents<index_t, m_s, k_s>{m, k},
+        core::extents<index_t, k_s, n_s>{k, n});
 
     core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
-            ufunc::lu_full_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::lu_full_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::index_sequence<2, 2, 2, 2>{},
         std::integer_sequence<bool, true, false, false, false>{}, in_mds, p_md,
         l_md, u_md);
 
-    return std::tuple{p_md, l_md, u_md};
+    return std::tuple{std::move(p_md), std::move(l_md), std::move(u_md)};
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -351,7 +415,7 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
@@ -363,7 +427,8 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     core::batch<backend, decltype(policy)::value>(
         [](auto &&...elems) {
-            ufunc::lu_permute_l_ufunc(std::forward<decltype(elems)>(elems)...);
+            ufunc::lu_permute_l_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
         },
         std::index_sequence<2, 2, 2>{},
         std::integer_sequence<bool, true, false, false>{}, in_mds, pl_md, u_md);

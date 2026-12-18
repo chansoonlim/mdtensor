@@ -55,16 +55,8 @@ TEST(run_time, 3) {
 
     const auto a = md::tensor<value_t, md::extents<index_t, 3, 3>>{
         {2, 4, 6, 2, 0, 2, 6, 8, 14}};
-    const auto [a_inv, valid] = md::linalg::inv(a);
-
-    // NOTE: if a matrix is close to singular, computed inverse may not
-    // satisfy a * a_inv = I even if the valid flag is true.
-    EXPECT_TRUE(valid);
-
-    EXPECT_TRUE(
-        !md::allclose(md::linalg::matmul(a, a_inv), md::eye<value_t>(3)));
-
-    // EXPECT_TRUE(cond(a) > 1e10); // TODO: implement cond()
+    // Column 3 is exactly the sum of columns 1 and 2.
+    EXPECT_FALSE(md::linalg::inv(a).second);
 }
 
 TEST(compile_time, 1) {
@@ -105,16 +97,5 @@ TEST(compile_time, 3) {
 
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 3, 3>>{
         {2, 4, 6, 2, 0, 2, 6, 8, 14}};
-    constexpr auto out = md::linalg::inv(a);
-    constexpr auto a_inv = std::get<0>(out);
-    constexpr auto valid = std::get<1>(out);
-
-    // NOTE: if a matrix is close to singular, computed inverse may not
-    // satisfy a * a_inv = I even if the valid flag is true.
-    static_assert(valid);
-
-    static_assert(
-        !md::allclose(md::linalg::matmul(a, a_inv), md::eye<3, value_t>()));
-
-    // static_assert(cond(a) > 1e10); // TODO: implement cond()
+    static_assert(!md::linalg::inv(a).second);
 }

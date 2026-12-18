@@ -9,8 +9,7 @@
 
 #pragma once
 
-#include "../creation/copy.hpp"
-#include "../creation/full_like.hpp"
+#include "../util/fill.hpp"
 #include "logical_and.hpp"
 
 namespace mdtensor {
@@ -23,9 +22,6 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
                                  std::integer_sequence<axes_t, axes...>,
                                  out_t &&out = out_t{std::nullopt},
                                  where_t &&where = where_t{std::nullopt}) {
-    // TODO: move batch outside of reduce, add escape when out is initialized
-    // and already false. and specialization
-
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto where_mds =
         core::to_const_mdspan(std::forward<decltype(where)>(where));
@@ -35,12 +31,8 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
     if constexpr (sizeof...(axes) == 0 && !keepdims &&
                   core::nullopt_t_c<out_t>) {
-        bool init = false;
-
-        const bool is_all_true = core::masked_batch_while<policy>(
-            [&](auto &&in_u, auto &&where_u) {
-                static_cast<void>(core::initialize_ufunc(init, where_u));
-
+        return core::masked_batch_while<policy>(
+            [](const auto &in_u, const auto &where_u) {
                 if constexpr (requires { static_cast<bool>(where_u); }) {
                     if (!static_cast<bool>(where_u)) {
                         return true;
@@ -50,49 +42,22 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
                 return static_cast<bool>(in_u);
             },
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
-
-        if (!init) {
-            throw std::runtime_error(
-                "mdtensor::all: cannot initialize output tensor.");
-        }
-
-        return is_all_true;
-
     } else {
         auto out_md = core::resolve_reduced_output<bool, keepdims>(
             core::forward_output<out_t>(out),
             std::integer_sequence<axes_t, axes...>{},
             core::extents<std::uint8_t>{}, in_mds);
 
-        auto init = full_like<bool>(out_md, false);
-
+        // Initialize only after reduce_masked has staged overlapping inputs
+        // and masks. Empty or fully masked slices retain the identity.
         core::detail::reduce_masked<keepdims, backend, policy>(
-            [] {},
-            [](auto &&in_u, auto &&out_u, auto &&init_u,
-               auto &&where_u) {
-                if (core::initialize_ufunc(
-                        std::forward<decltype(init_u)>(init_u),
-                        std::forward<decltype(where_u)>(where_u))) {
-                    ufunc::copy_ufunc<bool>(
-                        std::forward<decltype(in_u)>(in_u),
-                        std::forward<decltype(out_u)>(out_u));
-
-                } else {
-                    ufunc::logical_and_ufunc(
-                        std::forward<decltype(in_u)>(in_u),
-                        std::forward<decltype(out_u)>(out_u),
-                        std::forward<decltype(out_u)>(out_u),
-                        std::forward<decltype(where_u)>(where_u));
-                }
+            [&] { fill<backend>(out_md, true); },
+            [](const auto &in_u, auto &out_u, const auto &where_u) {
+                ufunc::logical_and_ufunc(in_u, out_u, out_u, where_u);
             },
             std::integer_sequence<axes_t, axes...>{},
-            std::integer_sequence<bool, true, false, false, true>{}, in_mds,
-            out_md, core::detail::scratch_output{init}, where_mds);
-
-        if (!core::batch_while([](auto &&init_u) { return init_u; }, init)) {
-            throw std::runtime_error(
-                "mdtensor::all: cannot initialize output tensor.");
-        }
+            std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+            where_mds);
 
         return out_md;
     }

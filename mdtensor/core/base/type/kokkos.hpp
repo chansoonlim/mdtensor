@@ -9,6 +9,11 @@
 
 #pragma once
 
+#include <type_traits>
+#include <vector>
+
+#include "bool_buffer.hpp"
+
 // TODO: Remove when C++23 std::mdspan supports
 #ifndef _MDSPAN_SINGLE_HEADER_INCLUDE_GUARD_ // for godbolt test
 #include <experimental/mdarray>
@@ -54,7 +59,9 @@ using mdspan =
 
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = stdex::layout_right,
-          typename Container = std::vector<ElementType>>
+          typename Container =
+              std::conditional_t<std::is_same_v<ElementType, bool>, bool_buffer,
+                                 std::vector<ElementType>>>
 class mdarray
     : public stdex::mdarray<ElementType, Extents, LayoutPolicy, Container> {
   public:

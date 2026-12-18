@@ -9,9 +9,7 @@
 
 #pragma once
 
-#include "../core/core.hpp"
-#include "../manipulation/expand_dims.hpp"
-
+#include "dot.hpp"
 #include "matvec.hpp"
 #include "vecmat.hpp"
 
@@ -78,8 +76,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr bool is_in2_mds_1d = (decltype(in2_mds)::rank() == 1);
 
     if constexpr (is_in1_mds_1d && is_in2_mds_1d) {
-        return matvec<dtype, backend, mode>(expand_dims<-1>(in1_mds), in2_mds,
-                                            std::forward<decltype(out)>(out));
+        return dot<dtype, backend, mode>(in1_mds, in2_mds,
+                                         std::forward<out_t>(out));
 
     } else if constexpr (is_in1_mds_1d && !is_in2_mds_1d) {
         return vecmat<dtype, backend, mode>(in1_mds, in2_mds,

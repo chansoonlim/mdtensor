@@ -111,7 +111,7 @@ template <std::int64_t axis, core::extents_c... ins_t>
 template <std::int64_t axis = 0, typename dtype = void>
 [[nodiscard]] constexpr auto concatenate(auto &&...ins) {
     if constexpr ((!core::mdspan_c<decltype(ins)> || ...)) {
-        return concatenate<axis>(
+        return concatenate<axis, dtype>(
             core::to_const_mdspan(std::forward<decltype(ins)>(ins))...);
 
     } else {

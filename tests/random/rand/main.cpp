@@ -9,6 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <random>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -102,3 +105,63 @@ TEST(compile_time, 3) {
     // NOTE: out looks like random, but is deterministic due to the fixed seed.
     std::cout << md::to_string(out) << std::endl;
 }
+
+namespace {
+
+TEST(RandomEngine, Mt19937Uses32BitsPerDraw) {
+    const auto seed = md::random::seed_t{42};
+    const auto bits = md::random::randint<std::int32_t, std::mt19937>(
+        16, 0, 2, std::nullopt, seed);
+    const auto floats =
+        md::random::rand<float, std::mt19937>(16, std::nullopt, seed);
+    const auto doubles =
+        md::random::rand<double, std::mt19937>(16, std::nullopt, seed);
+    const auto scaled = md::random::uniform<double, std::mt19937>(
+        16, -1., 1., std::nullopt, seed);
+    std::mt19937 ref32{42}, ref53{42};
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        const auto raw = ref32();
+        EXPECT_EQ(bits(i), static_cast<int>(raw & 1u));
+        EXPECT_EQ(floats(i), static_cast<float>(raw >> 8) * 0x1p-24f);
+
+        const auto high = ref53();
+        const auto low = ref53() >> 11;
+        const auto sample = high * 0x1p-32 + low * 0x1p-53;
+        EXPECT_EQ(doubles(i), sample);
+        EXPECT_EQ(scaled(i), 2. * sample - 1.);
+    }
+}
+
+// Five possible raw results. Discard 11, then normalize [7, 10] to two bits.
+struct FiveValues {
+    using result_type = std::uint32_t;
+    result_type state;
+    static constexpr result_type min() { return 7; }
+    static constexpr result_type max() { return 11; }
+    constexpr result_type operator()() {
+        const auto current = state;
+        state = state == max() ? min() : state + 1;
+        return current;
+    }
+};
+
+TEST(RandomEngine, NonzeroMinimumAndIncompleteRange) {
+    using Wrapper = md::random::generator::EngineWrapper<FiveValues>;
+    static_assert(Wrapper::bits_per_draw == 2);
+    static_assert([] {
+        Wrapper engine{11};
+        return engine.get<std::uint8_t>() == 0xe4 &&
+               !engine.get<bool>() && !engine.get<bool>() &&
+               engine.get<bool>() && engine.get<bool>();
+    }());
+}
+
+TEST(RandomEngine, FullWidthStreamIsPreserved) {
+    std::mt19937_64 ref{42};
+    md::random::generator::EngineWrapper<std::mt19937_64> engine{42};
+    EXPECT_EQ(engine.get<std::uint64_t>(), ref());
+    EXPECT_EQ(engine.get<std::uint32_t>(), ref() >> 32);
+    EXPECT_EQ(engine.get<bool>(), (ref() >> 63) != 0);
+}
+
+} // namespace

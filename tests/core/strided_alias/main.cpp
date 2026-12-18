@@ -29,8 +29,8 @@ constexpr auto outputs = std::integer_sequence<bool, false, false>{};
 
 constexpr auto line(int *p, std::size_t step) {
     using E = md::dims<1>;
-    return md::mdspan<int, E, Layout>{
-        p, Layout::mapping{E{3}, std::array{step}}};
+    return md::mdspan<int, E, Layout>{p,
+                                      Layout::mapping{E{3}, std::array{step}}};
 }
 
 constexpr bool same_stride() {
@@ -50,7 +50,7 @@ TEST(StridedAlias, DisjointInterleavedInputsAreNotCopied) {
     int data[14]{};
     const auto x = line(data, 4);
     const auto y = line(data + 1, 6);
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < 3; i++) {
         x(i) = static_cast<int>(i + 1);
     }
     std::size_t i = 0;
@@ -70,13 +70,13 @@ TEST(StridedAlias, BroadcastRowsKeepTheirPitch) {
         md::core::broadcast_to(line(data, 4), md::dims<2>{3, 3});
     EXPECT_EQ(span_relation(repeated, line(data + 1, 4)),
               overlap_status::disjoint);
-    EXPECT_TRUE(md::core::detail::needs_snapshot<false>(
-        repeated, line(data, 4)));
+    EXPECT_TRUE(
+        md::core::detail::needs_snapshot<false>(repeated, line(data, 4)));
 }
 
 TEST(StridedAlias, CongruentStridesCanMissOrCollide) {
     int data[19]{};
-    auto x = line(data, 4); // 0, 4, 8
+    auto x = line(data, 4);     // 0, 4, 8
     auto y = line(data + 6, 6); // 6, 12, 18
     auto z = line(data + 2, 6); // 2, 8, 14
     int calls = 0;

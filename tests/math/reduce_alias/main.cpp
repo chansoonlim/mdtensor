@@ -58,8 +58,8 @@ TEST(ReduceAlias, BroadcastWhereIsOutput) {
 
 TEST(ReduceAlias, StridedKeepdims) {
     tensor<int, 2, 2, 2> a{{1, 2, 3, 4, 5, 6, 7, 8}};
-    auto out = md::submdspan(a, md::slice<1, 2>{}, md::full_extent,
-                             md::slice<1, 2>{});
+    auto out =
+        md::submdspan(a, md::slice<1, 2>{}, md::full_extent, md::slice<1, 2>{});
 
     static_cast<void>(md::sum<void, true>(a, std::index_sequence<0, 2>{}, out));
 
@@ -134,8 +134,9 @@ TEST(ReduceAlias, ExplicitModes) {
     tensor<int, 2> out{};
 
     static_cast<void>(md::sum(a, rows, md::noalias(out)));
-    static_cast<void>(md::sum<void, false, md::Backend::NATIVE,
-                              md::AliasMode::ALWAYS_COPY>(a, rows, row));
+    static_cast<void>(
+        md::sum<void, false, md::Backend::NATIVE, md::AliasMode::ALWAYS_COPY>(
+            a, rows, row));
 
     EXPECT_TRUE(md::array_equal(out, tensor<int, 2>{{4, 6}}));
     EXPECT_TRUE(md::array_equal(row, out));
@@ -144,8 +145,9 @@ TEST(ReduceAlias, ExplicitModes) {
     tensor<bool, 2> mask{};
     static_cast<void>(md::all(b, rows, md::always_copy(mask)));
     EXPECT_TRUE(md::array_equal(mask, tensor<bool, 2>{{true, false}}));
-    static_cast<void>(md::any<false, md::Backend::NATIVE,
-                              md::AliasMode::NO_ALIAS>(b, rows, mask));
+    static_cast<void>(
+        md::any<false, md::Backend::NATIVE, md::AliasMode::NO_ALIAS>(b, rows,
+                                                                     mask));
     EXPECT_TRUE(md::array_equal(mask, tensor<bool, 2>{{true, true}}));
 }
 
@@ -158,7 +160,7 @@ TEST(ReduceAlias, ParallelSharedInputAndMask) {
     static_cast<void>(
         md::sum<void, false, md::Backend::OPENMP>(a, rows, out, 0, out));
 
-    for (std::size_t i = 0; i < out.extent(0); ++i) {
+    for (std::size_t i = 0; i < out.extent(0); i++) {
         EXPECT_EQ(out(i), i == 2 ? 0 : 3);
     }
 }

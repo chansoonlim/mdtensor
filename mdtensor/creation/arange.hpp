@@ -9,9 +9,85 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+
 #include "empty.hpp"
 
 namespace mdtensor {
+namespace detail {
+
+[[nodiscard]] constexpr std::uintmax_t
+arange_magnitude(core::integral_c auto x) {
+    const auto bits = static_cast<std::uintmax_t>(x);
+    return core::cmp_less(x, 0) ? std::uintmax_t{0} - bits : bits;
+}
+
+// Count the half-open progression before applying the destination dtype.
+template <typename A, typename B, typename S>
+[[nodiscard]] constexpr std::size_t arange_length(A start, B stop, S step) {
+    if (step == 0) {
+        throw std::invalid_argument("arange step must be nonzero");
+    }
+
+    constexpr auto limit =
+        static_cast<std::uintmax_t>(std::numeric_limits<std::ptrdiff_t>::max());
+
+    if constexpr (core::integral_c<A> && core::integral_c<B> &&
+                  core::integral_c<S>) {
+        if (core::cmp_less(step, 0) ? core::cmp_less(start, stop)
+                                    : core::cmp_less(stop, start)) {
+            throw std::invalid_argument("negative arange length");
+        }
+
+        const auto a = arange_magnitude(start);
+        const auto b = arange_magnitude(stop);
+        const auto d = arange_magnitude(step);
+        const bool split = core::cmp_less(start, 0) != core::cmp_less(stop, 0);
+        const auto x = split ? a : (a > b ? a - b : b - a);
+        const auto y = split ? b : 0;
+
+        if (x / d > limit || y / d > limit - x / d) {
+            throw std::invalid_argument("arange length too large");
+        }
+
+        const auto n = x / d + y / d;
+        const auto r = x % d;
+        const auto t = y % d;
+
+        const auto extra = (r != 0 || t != 0) + (r > d - t);
+
+        if (n + extra > limit) {
+            throw std::invalid_argument("arange length too large");
+        }
+
+        return static_cast<std::size_t>(n + extra);
+
+    } else {
+        using T = std::common_type_t<A, B, S>;
+
+        if (!(step <= std::numeric_limits<T>::max() &&
+              step >= std::numeric_limits<T>::lowest())) {
+            throw std::invalid_argument("arange step must be finite");
+        }
+
+        const T n = (static_cast<T>(stop) - static_cast<T>(start)) /
+                    static_cast<T>(step);
+
+        if (!(n >= 0 && n < static_cast<T>(limit + 1))) {
+            throw std::invalid_argument("invalid arange length");
+        }
+
+        const auto whole = static_cast<std::size_t>(n);
+
+        return whole + (n > static_cast<T>(whole));
+    }
+}
+
+} // namespace detail
 
 template <typename dtype = void, core::extents_c exts_t,
           core::arithmetic_c start_t = int, core::arithmetic_c step_t = int,
@@ -31,14 +107,60 @@ template <typename dtype = void, core::extents_c exts_t,
         return out_md;
     }
 
-    const calc_t actual_step =
-        static_cast<calc_t>(start + step) - static_cast<calc_t>(start);
+    using index_t = typename decltype(out_md)::index_type;
 
-    out_md(0) = start;
+    if constexpr (core::bool_c<calc_t>) {
+        if constexpr (core::integral_c<start_t> && core::integral_c<step_t>) {
+            const auto a = detail::arange_magnitude(start);
+            const auto d = detail::arange_magnitude(step);
+            const bool crosses =
+                d != 0 && a % d == 0 &&
+                (a == 0 || core::cmp_less(start, 0) != core::cmp_less(step, 0));
+            const auto zero = crosses ? a / d : std::uintmax_t{0};
 
-    using index_t = decltype(out_md)::index_type;
-    for (index_t i = 1; i < out_md.extent(0); i++) {
-        out_md(i) = out_md(i - 1) + actual_step;
+            for (index_t i = 0; i < out_md.extent(0); i++) {
+                const bool hit =
+                    crosses && static_cast<std::uintmax_t>(i) == zero;
+                out_md(i) = d == 0 ? a != 0 : !hit;
+            }
+
+        } else {
+            using work_t = std::common_type_t<start_t, step_t>;
+
+            const auto first = static_cast<work_t>(start);
+            const auto stride = static_cast<work_t>(step);
+
+            for (index_t i = 0; i < out_md.extent(0); i++) {
+                out_md(i) = first != -(i * stride);
+            }
+        }
+
+    } else if constexpr (core::integral_c<start_t> &&
+                         core::integral_c<step_t> && core::integral_c<calc_t>) {
+        auto value = static_cast<std::uintmax_t>(start);
+        const auto stride = static_cast<std::uintmax_t>(step);
+
+        for (index_t i = 0; i < out_md.extent(0); i++, value += stride) {
+            out_md(i) = static_cast<calc_t>(value);
+        }
+
+    } else {
+        using work_t = std::common_type_t<start_t, step_t>;
+
+        const calc_t actual_step = [&] {
+            if constexpr (core::integral_c<work_t>) {
+                return static_cast<calc_t>(step);
+
+            } else {
+                return static_cast<calc_t>(start + step) -
+                       static_cast<calc_t>(start);
+            }
+        }();
+
+        out_md(0) = start;
+        for (index_t i = 1; i < out_md.extent(0); i++) {
+            out_md(i) = out_md(i - 1) + actual_step;
+        }
     }
 
     return out_md;
@@ -50,16 +172,8 @@ template <typename dtype = void, core::arithmetic_c start_t,
 [[nodiscard]] constexpr auto arange(start_t &&start, stop_t &&stop,
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {
-
-    const std::int64_t num = std::ceil((stop - start) / step);
-
-    if (num < 0) {
-        throw std::invalid_argument(
-            "calculated number of elements is negative");
-    }
-
-    return arange<dtype>(core::dims<1>{static_cast<std::size_t>(num)},
-                         std::forward<start_t>(start),
+    const auto num = detail::arange_length(start, stop, step);
+    return arange<dtype>(core::dims<1>{num}, std::forward<start_t>(start),
                          std::forward<step_t>(step), std::forward<out_t>(out));
 }
 
