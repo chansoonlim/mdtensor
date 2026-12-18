@@ -9,7 +9,12 @@
 
 #pragma once
 
+#include <algorithm>
+#include <stdexcept>
+#include <vector>
+
 #include "../broadcast/broadcast.hpp"
+#include "overlap.hpp"
 
 namespace mdtensor::core {
 namespace detail {
@@ -118,82 +123,359 @@ template <Backend backend, std::size_t brank, bool has_escape = false>
     }
 }
 
+template <typename A, typename B>
+[[nodiscard]] constexpr bool strided_outputs_overlap(const A &a, const B &b) {
+    // In constant expressions only same-type object identity is needed.
+    // Ordering pointers into different arrays is not a constant expression.
+    if (std::is_constant_evaluated()) {
+        if constexpr (std::same_as<typename A::value_type,
+                                   typename B::value_type>) {
+            return !batch_impl_native<A::rank(), true>(
+                [&](const auto &x) {
+                    return batch_impl_native<B::rank(), true>(
+                        [&](const auto &y) {
+                            return std::addressof(x) != std::addressof(y);
+                        },
+                        b);
+                },
+                a);
+        }
+        return false;
+    }
+
+    const std::less<const void *> before;
+    std::vector<const typename A::value_type *> starts;
+
+    starts.reserve(extents_size(a.extents()));
+
+    batch_impl_native<A::rank(), false>(
+        [&](const auto &x) { starts.push_back(std::addressof(x)); }, a);
+
+    std::sort(starts.begin(), starts.end(), before);
+
+    return !batch_impl_native<B::rank(), true>(
+        [&](const auto &x) {
+            const auto *p = std::addressof(x);
+            const auto it = std::lower_bound(
+                starts.begin(), starts.end(), p,
+                [&](auto q, auto key) { return !before(key, q + 1); });
+            return it == starts.end() || !before(*it, p + 1);
+        },
+        b);
+}
+
+template <typename A, typename B>
+[[nodiscard]] constexpr bool outputs_overlap(const A &a, const B &b) {
+    if constexpr (direct_view<A> && direct_view<B>) {
+        const auto status = span_relation(a, b);
+        if (status != overlap_status::unknown) {
+            return status == overlap_status::overlap;
+        }
+    }
+
+    if constexpr (direct_view<A> && direct_view<B> &&
+                  A::is_always_exhaustive() && B::is_always_exhaustive()) {
+        return true;
+    } else if constexpr (std::same_as<typename A::reference,
+                                      typename A::value_type &> &&
+                         std::same_as<typename B::reference,
+                                      typename B::value_type &>) {
+        // Stateful accessors can still reveal actual writable addresses.
+        return extents_size(a.extents()) <= extents_size(b.extents())
+                   ? strided_outputs_overlap(a, b)
+                   : strided_outputs_overlap(b, a);
+    } else {
+        // Opaque proxy references cannot establish disjointness.
+        return extents_size(a.extents()) && extents_size(b.extents());
+    }
+}
+
+constexpr void check_outputs(const auto &out, const auto &...rest) {
+    if constexpr (sizeof...(rest) > 0) {
+        if ((outputs_overlap(out, rest) || ...)) {
+            throw std::invalid_argument("mdtensor: outputs must be disjoint.");
+        }
+
+        check_outputs(rest...);
+    }
+}
+
+template <bool Elementwise, typename In, typename Out>
+[[nodiscard]] constexpr bool may_alias(const In &in, const Out &out) {
+    if constexpr (direct_view<In> && direct_view<Out>) {
+        return needs_snapshot<Elementwise>(in, out);
+
+    } else {
+        return true;
+    }
+}
+
+template <bool Masked, typename In, typename Tmp, typename Mask>
+constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
+    if constexpr (Masked && arithmetic_md_c<Mask>) {
+        // C++20 cannot memcpy an indeterminate element at compile time.
+        // A broadcast input is needed if any corresponding mask entry is true.
+        if (std::is_constant_evaluated()) {
+            const auto shape = broadcast_extents(in.extents(), mask.extents());
+            batch_impl_native<decltype(shape)::rank(), false>(
+                [data = tmp.data_handle()](const auto &src, const auto &dst,
+                                           const auto &use) {
+                    if (static_cast<bool>(use)) {
+                        data[std::addressof(dst) - data] = src;
+                    }
+                },
+                broadcast_to(in, shape), broadcast_to(tmp, shape),
+                broadcast_to(mask, shape));
+            return;
+        }
+    }
+
+    batch_impl_native<In::rank(), false>(
+        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in, tmp);
+}
+
+template <auto Inputs, bool Elementwise, AliasMode Mode, bool Masked,
+          typename Views, typename... Ready>
+constexpr void with_safe_inputs(const Views &views, const auto &outputs,
+                                auto &run, const Ready &...ready) {
+    constexpr auto i = sizeof...(Ready);
+
+    if constexpr (i == std::tuple_size_v<Views>) {
+        run(ready...);
+
+    } else {
+        using in_t = std::tuple_element_t<i, Views>;
+        const auto &in = std::get<i>(views);
+
+        if constexpr (Inputs[i] && arithmetic_md_c<in_t>) {
+            if constexpr (Mode == AliasMode::AUTO) {
+                const bool copy = std::apply(
+                    [&](const auto &...out) {
+                        return (may_alias<Elementwise>(in, out) || ...);
+                    },
+                    outputs);
+
+                if (!copy) {
+                    with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                        views, outputs, run, ready..., in);
+
+                    return;
+                }
+            }
+
+            using value_t = typename in_t::value_type;
+            using exts_t = typename in_t::extents_type;
+
+            with_snapshot_storage<value_t>(in.extents(), [&](value_t *data) {
+                using layout_t =
+                    std::conditional_t<std::same_as<typename in_t::layout_type,
+                                                    stdex::layout_left>,
+                                       stdex::layout_left, stdex::layout_right>;
+
+                const mdspan<value_t, exts_t, layout_t> tmp(data, in.extents());
+
+                constexpr auto last = std::tuple_size_v<Views> - 1;
+                snapshot_input<Masked && i != last>(in, tmp,
+                                                    std::get<last>(views));
+
+                if constexpr (direct_view<in_t>) {
+                    using mapping_t = typename in_t::mapping_type;
+                    const in_t packed(data, mapping_t(tmp.mapping()));
+                    with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                        views, outputs, run, ready..., packed);
+                } else {
+                    with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                        views, outputs, run, ready..., to_const_mdspan(tmp));
+                }
+            });
+
+        } else {
+            with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                views, outputs, run, ready..., in);
+        }
+    }
+}
+
+// An internal initialization or validity buffer is freshly allocated and
+// cannot alias any caller-supplied argument. It is still a writable lane.
+template <typename T> struct scratch_output {
+    T &value;
+    constexpr auto to_mdspan() const { return core::to_mdspan(value); }
+};
+
+template <bool Input, typename T>
+constexpr auto output_ref(const auto &, const scratch_output<T> &) {
+    static_assert(!Input);
+    return std::tuple{};
+}
+
+template <bool Input>
+constexpr auto output_ref(const auto &view, const auto &) {
+    if constexpr (Input) {
+        return std::tuple{};
+    } else {
+        return std::tie(view);
+    }
+}
+
+template <bool Elementwise, AliasMode Mode, bool Masked = false, bool... input>
+constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
+                             auto &&...ios) {
+    static_assert(sizeof...(input) == sizeof...(ios));
+    static_assert(((!input || !alias_output_c<decltype(ios)>) && ...),
+                  "An alias policy must be attached to the output.");
+
+    constexpr auto policy = combined_alias_mode_v<Mode, decltype(ios)...>;
+    constexpr auto count = (0 + ... + !input);
+
+    if constexpr (policy == AliasMode::NO_ALIAS ||
+                  (count < 2 && !(input || ...)) ||
+                  (policy == AliasMode::AUTO && count == 0)) {
+        run(std::forward<decltype(ios)>(ios)...);
+
+    } else {
+        const auto views = std::make_tuple(to_mdspan(ios)...);
+        const auto outputs = std::apply(
+            [&](const auto &...view) {
+                return std::tuple_cat(output_ref<input>(view, ios)...);
+            },
+            views);
+
+        if constexpr (std::tuple_size_v<decltype(outputs)> > 1) {
+            std::apply([](const auto &...out) { check_outputs(out...); },
+                       outputs);
+        }
+
+        with_safe_inputs<std::array{input...}, Elementwise && count == 1,
+                         policy, Masked>(views, outputs, run);
+    }
+}
+
+// User callbacks may read an input after writing the corresponding output.
+// Only library kernels with a read-before-write contract can omit that copy.
+template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
+          bool Masked, std::size_t... uranks, bool... input>
+constexpr auto dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
+                              std::integer_sequence<bool, input...> flags,
+                              auto &&...ios) {
+    static_assert(sizeof...(uranks) == sizeof...(ios));
+    bool completed = true;
+    const auto run = [&](auto &&...args) {
+        const auto [views, bexts] =
+            broadcast(ranks, flags, std::forward<decltype(args)>(args)...);
+        const auto apply = [&](const auto &...items) {
+            return batch_impl<backend, decltype(bexts)::rank(), Escape>(
+                std::forward<decltype(ufunc)>(ufunc), items...);
+        };
+        if constexpr (Escape) {
+            completed = std::apply(apply, views);
+        } else {
+            std::apply(apply, views);
+        }
+    };
+
+    with_safe_ios<Elementwise, mode, Masked>(
+        flags, run, std::forward<decltype(ios)>(ios)...);
+    if constexpr (Escape) {
+        return completed;
+    }
+}
+
+template <bool... input>
+using scalar_ranks = std::index_sequence<(static_cast<void>(input), 0)...>;
+
+// Without role flags only const elements are known to be inputs. Reject
+// overlapping writable arguments rather than guessing which one to copy.
+template <typename... Ts>
+using inferred_roles = std::integer_sequence<
+    bool, std::is_const_v<typename decltype(to_mdspan(
+              std::declval<Ts>()))::element_type>...>;
+
 } // namespace detail
 
-template <Backend backend = Backend::NATIVE, std::size_t... uranks,
-          bool... bcast>
-constexpr void batch(auto &&ufunc, std::index_sequence<uranks...>,
-                     std::integer_sequence<bool, bcast...>, auto &&...ios) {
-    const auto broadcasted = broadcast(std::index_sequence<uranks...>{},
-                                       std::integer_sequence<bool, bcast...>{},
-                                       std::forward<decltype(ios)>(ios)...);
-    const auto &ios_bcast = std::get<0>(broadcasted);
-    using bexts_t = std::remove_cvref_t<decltype(std::get<1>(broadcasted))>;
-
-    // batch
-    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        detail::batch_impl<backend, bexts_t::rank(), false>(
-            std::forward<decltype(ufunc)>(ufunc), std::get<Is>(ios_bcast)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
-}
-
-template <Backend backend = Backend::NATIVE, bool... bcast>
-constexpr void batch(auto &&ufunc, std::integer_sequence<bool, bcast...>,
+template <Backend backend = Backend::NATIVE, AliasMode mode = AliasMode::AUTO,
+          std::size_t... uranks, bool... input>
+constexpr void batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
+                     std::integer_sequence<bool, input...> flags,
                      auto &&...ios) {
-    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        batch<backend>(std::forward<decltype(ufunc)>(ufunc),
-                       std::index_sequence<((void)Is, 0)...>{},
-                       std::integer_sequence<bool, bcast...>{},
-                       std::forward<decltype(ios)>(ios)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+    detail::dispatch_batch<backend, mode, false, false, false>(
+        std::forward<decltype(ufunc)>(ufunc), ranks, flags,
+        std::forward<decltype(ios)>(ios)...);
 }
 
-template <Backend backend = Backend::NATIVE>
+template <Backend backend = Backend::NATIVE, AliasMode mode = AliasMode::AUTO,
+          bool... input>
+constexpr void batch(auto &&ufunc, std::integer_sequence<bool, input...> flags,
+                     auto &&...ios) {
+    batch<backend, mode>(std::forward<decltype(ufunc)>(ufunc),
+                         detail::scalar_ranks<input...>{}, flags,
+                         std::forward<decltype(ios)>(ios)...);
+}
+
+// Built-in scalar kernels read before writing. With HasWhere, the last
+// argument is a mask, never an ordinary input inferred from its position.
+template <Backend backend, AliasMode mode, bool HasWhere = false, bool... input>
+constexpr void elementwise_batch(auto &&ufunc,
+                                 std::integer_sequence<bool, input...> flags,
+                                 auto &&...ios) {
+    detail::dispatch_batch<backend, mode, false, true, HasWhere>(
+        std::forward<decltype(ufunc)>(ufunc), detail::scalar_ranks<input...>{},
+        flags, std::forward<decltype(ios)>(ios)...);
+}
+
+template <AliasMode Mode, mdspan_c View>
+template <arithmetic_tensor_c Src>
+constexpr View alias_output<Mode, View>::operator=(const Src &src) const {
+    const auto in = to_const_mdspan(src);
+
+    assert_same_extents(
+        view.extents(),
+        get_broadcast_extents(std::index_sequence<0, 0>{}, view, in));
+
+    elementwise_batch<Backend::NATIVE, Mode>(
+        [](auto &dst, const auto &value) { dst = value; },
+        std::integer_sequence<bool, false, true>{}, view, in);
+
+    return view;
+}
+
+template <Backend backend = Backend::NATIVE, AliasMode mode = AliasMode::AUTO>
 constexpr void batch(auto &&ufunc, auto &&...ios) {
-    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        batch<backend>(std::forward<decltype(ufunc)>(ufunc),
-                       std::index_sequence<((void)Is, 0)...>{},
-                       std::integer_sequence<bool, ((void)Is, false)...>{},
-                       std::forward<decltype(ios)>(ios)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+    batch<backend, mode>(std::forward<decltype(ufunc)>(ufunc),
+                         detail::inferred_roles<decltype(ios)...>{},
+                         std::forward<decltype(ios)>(ios)...);
 }
 
-template <std::size_t... uranks, bool... bcast>
+template <AliasMode mode, bool... input>
+[[nodiscard]] constexpr bool masked_batch_while(
+    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+    return detail::dispatch_batch<Backend::NATIVE, mode, true, true, true>(
+        std::forward<decltype(ufunc)>(ufunc), detail::scalar_ranks<input...>{},
+        flags, std::forward<decltype(ios)>(ios)...);
+}
+
+template <AliasMode mode = AliasMode::AUTO, std::size_t... uranks, bool... input>
 [[nodiscard]] constexpr bool
-batch_while(auto &&ufunc, std::index_sequence<uranks...>,
-            std::integer_sequence<bool, bcast...>, auto &&...ios) {
-    const auto broadcasted = broadcast(std::index_sequence<uranks...>{},
-                                       std::integer_sequence<bool, bcast...>{},
-                                       std::forward<decltype(ios)>(ios)...);
-    const auto &ios_bcast = std::get<0>(broadcasted);
-    using bexts_t = std::remove_cvref_t<decltype(std::get<1>(broadcasted))>;
-
-    // batch
-    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return detail::batch_impl<Backend::NATIVE, bexts_t::rank(), true>(
-            std::forward<decltype(ufunc)>(ufunc), std::get<Is>(ios_bcast)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+batch_while(auto &&ufunc, std::index_sequence<uranks...> ranks,
+            std::integer_sequence<bool, input...> flags, auto &&...ios) {
+    return detail::dispatch_batch<Backend::NATIVE, mode, true, false, false>(
+        std::forward<decltype(ufunc)>(ufunc), ranks, flags,
+        std::forward<decltype(ios)>(ios)...);
 }
 
-template <bool... bcast>
-[[nodiscard]] constexpr bool batch_while(auto &&ufunc,
-                                         std::integer_sequence<bool, bcast...>,
-                                         auto &&...ios) {
-    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return batch_while(std::forward<decltype(ufunc)>(ufunc),
-                           std::index_sequence<((void)Is, 0)...>{},
-                           std::integer_sequence<bool, bcast...>{},
-                           std::forward<decltype(ios)>(ios)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+template <AliasMode mode = AliasMode::AUTO, bool... input>
+[[nodiscard]] constexpr bool batch_while(
+    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+    return batch_while<mode>(std::forward<decltype(ufunc)>(ufunc),
+                             detail::scalar_ranks<input...>{}, flags,
+                             std::forward<decltype(ios)>(ios)...);
 }
 
+template <AliasMode mode = AliasMode::AUTO>
 [[nodiscard]] constexpr bool batch_while(auto &&ufunc, auto &&...ios) {
-    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return batch_while(std::forward<decltype(ufunc)>(ufunc),
-                           std::index_sequence<((void)Is, 0)...>{},
-                           std::integer_sequence<bool, ((void)Is, false)...>{},
-                           std::forward<decltype(ios)>(ios)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+    return batch_while<mode>(std::forward<decltype(ufunc)>(ufunc),
+                             detail::inferred_roles<decltype(ios)...>{},
+                             std::forward<decltype(ios)>(ios)...);
 }
 
 } // namespace mdtensor::core

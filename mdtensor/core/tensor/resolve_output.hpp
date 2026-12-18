@@ -15,6 +15,9 @@ namespace mdtensor::core {
 
 template <typename value_t, extents_c exts_t>
 [[nodiscard]] constexpr auto resolve_output(auto &&out, exts_t &&exts) {
+    static_assert(!alias_output_c<decltype(out)>,
+                  "This operation does not support an explicit alias policy.");
+
     if constexpr (core::nullopt_t_c<decltype(out)>) {
         return make_tensor<value_t>(std::forward<exts_t>(exts));
 
@@ -23,19 +26,11 @@ template <typename value_t, extents_c exts_t>
 
         using out_value_t = typename decltype(out_mds)::value_type;
 
-        static_assert(
-            std::same_as<core::promote_type_t<value_t, out_value_t>, //
-                         out_value_t>,
-            "Resolved output must not be less precise than desired.");
+        static_assert(std::same_as<core::promote_type_t<value_t, out_value_t>,
+                                   out_value_t>,
+                      "Resolved output must not be less precise than desired.");
 
-        static_assert(
-            !is_always_different_extents<decltype(out_mds.extents()), exts_t>(),
-            "Resolved output extents must match the provided extents.");
-
-        if (!is_same_extents(out_mds.extents(), std::forward<exts_t>(exts))) {
-            throw std::invalid_argument(
-                "Resolved output extents must match the provided extents.");
-        }
+        assert_same_extents(out_mds.extents(), exts);
 
         return out_mds;
     }

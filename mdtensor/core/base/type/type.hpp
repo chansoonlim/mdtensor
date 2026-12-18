@@ -48,6 +48,12 @@ enum class Backend {
 #endif
 };
 
+enum class AliasMode {
+    AUTO,        // Preserve inputs when a write could change a later read.
+    NO_ALIAS,    // Skip alias checks and input snapshots.
+    ALWAYS_COPY, // Snapshot all arithmetic inputs before broadcasting.
+};
+
 enum class CopyMode {
     TRUE,  // CopyMode the input tensor to a new tensor
     FALSE, // Do not copy the input tensor; return a view of the input tensor

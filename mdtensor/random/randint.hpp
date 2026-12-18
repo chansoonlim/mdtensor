@@ -22,8 +22,8 @@ using default_random_engine_t = std::mt19937_64;
 namespace ufunc {
 
 template <typename dtype = void>
-constexpr void randint_ufunc(auto &&out, auto &&low, auto &&high,
-                             auto &&engine) {
+constexpr void randint_ufunc(core::integral_c auto &&out, auto &&low,
+                             auto &&high, auto &&engine) {
     using calc_t =
         core::calc_type_t<dtype, decltype(out), decltype(low), decltype(high)>;
 
@@ -81,7 +81,7 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        core::forward_output<out_t>(out),
         core::get_broadcast_extents(
             std::index_sequence<0, 0, 0>{},
             core::to_extents(std::forward<decltype(shape)>(shape)),
@@ -89,7 +89,8 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 
-    core::batch<core::Backend::NATIVE>(
+    core::elementwise_batch<core::Backend::NATIVE,
+                            core::alias_mode_v<out_t>>(
         [&](auto &&...elems) {
             ufunc::randint_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);

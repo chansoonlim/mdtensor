@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <type_traits>
+
 #include "../ufunc/common_value_type.hpp"
 
 namespace mdtensor::core {
@@ -32,6 +35,12 @@ struct calc_type_impl<void, Ts...> {
 
 template <typename dtype, typename... Ts>
 using calc_type_t = detail::calc_type_impl<dtype, Ts...>::type;
+
+// Shift operations use an int8 loop for a pair of Boolean operands.
+template <typename L, typename R>
+using shift_calc_type_t =
+    std::conditional_t<bool_c<calc_type_t<void, L, R>>, std::int8_t,
+                       calc_type_t<void, L, R>>;
 
 template <typename dtype, typename... Ts>
 using signed_calc_type_t =

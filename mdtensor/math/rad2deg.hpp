@@ -9,28 +9,26 @@
 
 #pragma once
 
+#include <numbers>
+#include <optional>
+#include <utility>
+
+#include "../core/core.hpp"
 #include "multiply.hpp"
 
 namespace mdtensor {
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto rad2deg(auto &&in,
+[[nodiscard]] constexpr auto rad2deg(const core::arithmetic_tensor_c auto &in,
                                      out_t &&out = out_t{std::nullopt},
-                                     where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
-
+                                     const where_t &where = std::nullopt) {
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
     constexpr calc_t R2D = std::numbers::inv_pi_v<calc_t> * calc_t{180};
 
-    static_cast<void>(multiply<void, backend>(
-        in_mds, R2D, out_md, std::forward<decltype(where)>(where)));
-
-    return out_md;
+    return multiply<calc_t, backend, mode>(in, R2D, std::forward<out_t>(out),
+                                           where);
 }
 
 } // namespace mdtensor

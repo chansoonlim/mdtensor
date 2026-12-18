@@ -9,59 +9,66 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
+#include <cstdint>
+#include <optional>
+#include <utility>
+
+#include "maximum.hpp"
+#include "minimum.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void clip_ufunc(auto &&in, auto &&min, auto &&max, auto &&out) {
-    // NOTE: std::clamp is not used to match the behavior with original np.clip
-    // when min > max, np.clip returns max, and std::clamp returns min.
-    // mdtensor.clip is designed to match the behavior of np.clip.
+template <core::arithmetic_c calc_t>
+constexpr void
+clip_ufunc(const core::arithmetic_c auto &in,
+           const core::arithmetic_or_nullopt_t_c auto &min,
+           const core::arithmetic_or_nullopt_t_c auto &max,
+           core::arithmetic_c auto &out,
+           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
 
-    out = in;
-
+    // Apply the limits in order so reversed bounds produce the upper limit.
+    auto value = static_cast<calc_t>(in);
     if constexpr (!core::nullopt_t_c<decltype(min)>) {
-        using common_t = core::promote_type_t<decltype(out), decltype(min)>;
-
-        out = std::max(static_cast<common_t>(out), static_cast<common_t>(min));
+        maximum_ufunc<calc_t>(value, min, value, std::nullopt);
     }
-
     if constexpr (!core::nullopt_t_c<decltype(max)>) {
-        using common_t = core::promote_type_t<decltype(out), decltype(max)>;
-
-        out = std::min(static_cast<common_t>(out), static_cast<common_t>(max));
+        minimum_ufunc<calc_t>(value, max, value, std::nullopt);
     }
+    out = value;
 }
 
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename min_t = std::nullopt_t, typename max_t = std::nullopt_t,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto clip(auto &&in, min_t &&min = min_t{std::nullopt},
-                                  max_t &&max = max_t{std::nullopt},
-                                  out_t &&out = out_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto min_mds =
-        core::to_const_mdspan(std::forward<decltype(min)>(min));
-    const auto max_mds =
-        core::to_const_mdspan(std::forward<decltype(max)>(max));
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+clip(const core::arithmetic_tensor_c auto &in, const min_t &min = std::nullopt,
+     const max_t &max = std::nullopt, out_t &&out = out_t{std::nullopt},
+     const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto min_mds = core::ufunc_input(min);
+    const auto max_mds = core::ufunc_input(max);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds), decltype(min_mds),
                                      decltype(max_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<decltype(out)>(out), core::extents<std::uint8_t>{}, in_mds,
-        min_mds, max_mds);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        min_mds, max_mds, where_mds, out);
 
-    core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::clip_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
-        std::integer_sequence<bool, true, true, true, false>{}, in_mds,
-        std::forward<decltype(min)>(min), std::forward<decltype(max)>(max),
-        out_md);
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::clip_ufunc<calc_t>(elems...); },
+        std::integer_sequence<bool, true, true, true, false, true>{}, in_mds,
+        min_mds, max_mds, out_md, where_mds);
 
     return out_md;
 }

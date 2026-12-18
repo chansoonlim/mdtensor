@@ -9,50 +9,69 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void absolute_ufunc(auto &&in, auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+template <core::arithmetic_c calc_t>
+constexpr void
+absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
+               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    if constexpr (!std::is_signed_v<std::remove_cvref_t<decltype(in)>>) {
-        out = in;
+    const auto value = static_cast<calc_t>(in);
+
+    if constexpr (!std::is_signed_v<calc_t>) {
+        out = value;
+
+    } else if constexpr (core::integral_c<calc_t>) {
+        // Keep the signed minimum in its original width without overflowing.
+        using unsigned_t = std::make_unsigned_t<decltype(-value)>;
+
+        out = value < 0 ? static_cast<calc_t>(-static_cast<unsigned_t>(value))
+                        : value;
 
     } else if (std::is_constant_evaluated()) {
-        // NOTE: std::abs is not required to be constexpr in C++20.
-        out = in < 0 ? -in : in;
+        // std::abs is not required to be constexpr in C++20.
+        out = value == 0 ? calc_t{0} : (value < 0 ? -value : value);
 
     } else {
-        out = std::abs(in);
+        out = std::abs(value);
     }
 }
 
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto absolute(auto &&in,
+[[nodiscard]] constexpr auto absolute(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+                                      const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
-    auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out_md = core::resolve_broadcasted_output<calc_t>(
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
 
-    core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::absolute_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::absolute_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        std::forward<decltype(where)>(where));
+        where_mds);
 
     return out_md;
 }

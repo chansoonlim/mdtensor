@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "../broadcast/broadcast.hpp"
+#include "batch.hpp"
 
 namespace mdtensor::core {
 namespace detail {
@@ -158,14 +158,12 @@ broadcast_only_input(std::index_sequence<uranks...>,
         ins_bexts);
 }
 
-} // namespace detail
-
-template <bool keepdims = false, bool has_escape = false, std::integral axes_t,
-          axes_t... axes, std::size_t... uranks, bool... is_input>
+template <bool keepdims, bool has_escape, std::integral axes_t, axes_t... axes,
+          std::size_t... uranks, bool... is_input>
 [[nodiscard]] constexpr decltype(auto)
-reduce(auto &&func, std::integer_sequence<axes_t, axes...>,
-       std::index_sequence<uranks...>, std::integer_sequence<bool, is_input...>,
-       auto &&...ios) {
+reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
+            std::index_sequence<uranks...>,
+            std::integer_sequence<bool, is_input...>, auto &&...ios) {
     static_assert(sizeof...(is_input) == sizeof...(ios));
 
     const auto broadcasted =
@@ -193,7 +191,8 @@ reduce(auto &&func, std::integer_sequence<axes_t, axes...>,
         }
     }();
 
-    // batch
+    prepare();
+
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return [&]<std::size_t... Js>(std::index_sequence<Js...>) {
             return detail::batch_reduced<keepdims, has_escape>(
@@ -205,19 +204,75 @@ reduce(auto &&func, std::integer_sequence<axes_t, axes...>,
     }(std::make_index_sequence<sizeof...(ios)>{});
 }
 
-template <bool keepdims = false, bool has_escape = false, std::integral axes_t,
+template <bool keepdims, bool has_escape, AliasMode mode, bool masked = false,
+          typename Axes, typename Ranks, bool... input>
+constexpr auto
+reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
+                 std::integer_sequence<bool, input...> flags, auto &&...ios) {
+    bool completed = true;
+    const auto run = [&](auto &&...args) {
+        if constexpr (has_escape) {
+            completed = reduce_impl<keepdims, true>(
+                prepare, std::forward<decltype(func)>(func), axes, ranks, flags,
+                std::forward<decltype(args)>(args)...);
+        } else {
+            reduce_impl<keepdims, false>(
+                prepare, std::forward<decltype(func)>(func), axes, ranks, flags,
+                std::forward<decltype(args)>(args)...);
+        }
+    };
+
+    with_safe_ios<false, mode, masked>(
+        flags, run, std::forward<decltype(ios)>(ios)...);
+    if constexpr (has_escape) {
+        return completed;
+    }
+}
+
+// Built-in reductions have already protected the inputs and broadcast the
+// mask. Each remaining slice and the output have the same shape.
+template <Backend backend>
+constexpr void batch_slice(auto &&func, auto &&first, auto &&...rest) {
+    constexpr auto rank = decltype(to_mdspan(first))::rank();
+    batch_impl<backend, rank>(std::forward<decltype(func)>(func), first,
+                              rest...);
+}
+
+template <bool keepdims, Backend backend, AliasMode mode, typename Axes,
+          bool... input>
+constexpr void reduce_masked(auto &&prepare, auto &&func, Axes axes,
+                             std::integer_sequence<bool, input...> flags,
+                             auto &&...ios) {
+    reduce_with_init<keepdims, false, mode, true>(
+        std::forward<decltype(prepare)>(prepare),
+        [&](auto &&...elems) { batch_slice<backend>(func, elems...); }, axes,
+        scalar_ranks<input...>{}, flags, std::forward<decltype(ios)>(ios)...);
+}
+
+} // namespace detail
+
+template <bool keepdims = false, bool has_escape = false,
+          AliasMode mode = AliasMode::AUTO, std::integral axes_t,
+          axes_t... axes, std::size_t... uranks, bool... is_input>
+[[nodiscard]] constexpr decltype(auto)
+reduce(auto &&func, std::integer_sequence<axes_t, axes...> dims,
+       std::index_sequence<uranks...> ranks,
+       std::integer_sequence<bool, is_input...> flags, auto &&...ios) {
+    return detail::reduce_with_init<keepdims, has_escape, mode>(
+        [] {}, std::forward<decltype(func)>(func), dims, ranks, flags,
+        std::forward<decltype(ios)>(ios)...);
+}
+
+template <bool keepdims = false, bool has_escape = false,
+          AliasMode mode = AliasMode::AUTO, std::integral axes_t,
           axes_t... axes, bool... is_input>
 [[nodiscard]] constexpr decltype(auto)
-reduce(auto &&func, std::integer_sequence<axes_t, axes...>,
-       std::integer_sequence<bool, is_input...>, auto &&...ios) {
-    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return reduce<keepdims, has_escape>(
-            std::forward<decltype(func)>(func),
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
-            std::integer_sequence<bool, is_input...>{},
-            std::forward<decltype(ios)>(ios)...);
-    }(std::make_index_sequence<sizeof...(ios)>{});
+reduce(auto &&func, std::integer_sequence<axes_t, axes...> dims,
+       std::integer_sequence<bool, is_input...> flags, auto &&...ios) {
+    using ranks_t = std::index_sequence<(static_cast<void>(is_input), 0)...>;
+    return reduce<keepdims, has_escape, mode>(
+        std::forward<decltype(func)>(func), dims, ranks_t{}, flags,
+        std::forward<decltype(ios)>(ios)...);
 }
 
 [[nodiscard]] constexpr bool initialize_ufunc(auto &&init, auto &&where) {

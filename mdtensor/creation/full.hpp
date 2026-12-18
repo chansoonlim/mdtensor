@@ -19,6 +19,7 @@ constexpr void full_ufunc(auto &&out, auto &&val) { out = val; }
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto full(auto &&shape, auto &&val,
                                   out_t &&out = out_t{std::nullopt}) {
@@ -28,10 +29,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using value_t = core::calc_type_t<dtype, decltype(val_mds)>;
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        core::forward_output<out_t>(out),
         core::to_extents(std::forward<decltype(shape)>(shape)));
 
-    core::batch<backend>(
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) {
             ufunc::full_ufunc(std::forward<decltype(elems)>(elems)...);
         },

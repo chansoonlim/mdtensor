@@ -30,7 +30,7 @@ template <std::floating_point calc_t>
 } // namespace detail
 
 template <typename dtype = void>
-constexpr void rand_ufunc(auto &&out, auto &&engine) {
+constexpr void rand_ufunc(core::arithmetic_c auto &&out, auto &&engine) {
     using base_t = typename std::remove_cvref_t<decltype(engine)>::base_t;
 
     static_assert(std::unsigned_integral<base_t>,
@@ -77,7 +77,7 @@ template <std::floating_point value_t = double,
                                   out_t &&out = out_t{std::nullopt},
                                   const seed_t seed = make_random_seed()) {
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        core::forward_output<out_t>(out),
         core::to_extents(std::forward<decltype(shape)>(shape)));
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};

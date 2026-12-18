@@ -15,17 +15,17 @@ namespace mdtensor::random {
 namespace ufunc {
 
 template <typename dtype = void>
-constexpr void uniform_ufunc(auto &&out, auto &&low, auto &&high,
-                             auto &&engine) {
+constexpr void uniform_ufunc(core::arithmetic_c auto &&out,
+                             core::arithmetic_c auto &&low,
+                             core::arithmetic_c auto &&high, auto &&engine) {
     using calc_t = core::floating_calc_type_t<dtype, decltype(out),
                                               decltype(low), decltype(high)>;
 
-    rand_ufunc<calc_t>(std::forward<decltype(out)>(out),
-                       std::forward<decltype(engine)>(engine));
-
+    // Either bound can be the output element itself.
+    calc_t sample{};
+    rand_ufunc<calc_t>(sample, std::forward<decltype(engine)>(engine));
     out = static_cast<calc_t>(low) +
-          (static_cast<calc_t>(high) - static_cast<calc_t>(low)) *
-              static_cast<calc_t>(out);
+          (static_cast<calc_t>(high) - static_cast<calc_t>(low)) * sample;
 }
 
 } // namespace ufunc
@@ -45,7 +45,7 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
     auto out_md = core::resolve_output<value_t>(
-        std::forward<decltype(out)>(out),
+        core::forward_output<out_t>(out),
         core::get_broadcast_extents(
             std::index_sequence<0, 0, 0>{},
             core::to_extents(std::forward<decltype(shape)>(shape)),
@@ -53,7 +53,8 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 
-    core::batch<core::Backend::NATIVE>(
+    core::elementwise_batch<core::Backend::NATIVE,
+                            core::alias_mode_v<out_t>>(
         [&](auto &&...elems) {
             ufunc::uniform_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);

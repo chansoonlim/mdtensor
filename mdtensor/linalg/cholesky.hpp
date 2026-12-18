@@ -119,6 +119,7 @@ template <bool upper>
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
                                       out_t &&out = out_t{std::nullopt}) {
@@ -127,12 +128,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_output_like<calc_t>(
-        std::forward<decltype(out)>(out), in_mds);
+        core::forward_output<out_t>(out), in_mds);
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
     const auto run_batch = [&]<bool upper_v>() {
-        core::batch<backend>(
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
             [](auto &&in, auto &&out, auto &&valid) {
                 valid = ufunc::cholesky_ufunc<upper_v>(
                     std::forward<decltype(in)>(in),
@@ -140,7 +141,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             },
             std::index_sequence<2, 2, 0>{},
             std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            valid);
+            core::detail::scratch_output{valid});
     };
 
     if (upper) {

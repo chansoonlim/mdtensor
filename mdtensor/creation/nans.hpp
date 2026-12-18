@@ -13,7 +13,7 @@
 
 namespace mdtensor {
 
-template <core::floating_point_c value_t = double,
+template <core::floating_c value_t = double,
           core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nans(auto &&shape,

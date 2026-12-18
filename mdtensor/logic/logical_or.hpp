@@ -9,44 +9,51 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <utility>
+
 #include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void logical_or_ufunc(auto &&in1, auto &&in2, auto &&out,
-                                auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+constexpr void
+logical_or_ufunc(const core::arithmetic_c auto &in1,
+                 const core::arithmetic_c auto &in2,
+                 core::arithmetic_c auto &out,
+                 const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = (static_cast<bool>(in1) || static_cast<bool>(in2));
+    out = static_cast<bool>(in1) || static_cast<bool>(in2);
 }
 
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-logical_or(auto &&in1, auto &&in2, out_t &&out = out_t{std::nullopt},
-           where_t &&where = where_t{std::nullopt}) {
-    const auto in1_mds =
-        core::to_const_mdspan(std::forward<decltype(in1)>(in1));
-    const auto in2_mds =
-        core::to_const_mdspan(std::forward<decltype(in2)>(in2));
+logical_or(const core::arithmetic_tensor_c auto &in1,
+           const core::arithmetic_tensor_c auto &in2,
+           out_t &&out = out_t{std::nullopt},
+           const where_t &where = std::nullopt) {
+    const auto in1_mds = core::ufunc_input(in1);
+    const auto in2_mds = core::ufunc_input(in2);
+    const auto where_mds = core::ufunc_input(where);
 
     auto out_md = core::resolve_broadcasted_output<bool>(
-        std::forward<decltype(out)>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds);
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::logical_or_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::logical_or_ufunc(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, std::forward<decltype(where)>(where));
+        in2_mds, out_md, where_mds);
 
     return out_md;
 }

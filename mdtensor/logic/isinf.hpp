@@ -9,40 +9,59 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
-#include "isneginf.hpp"
-#include "isposinf.hpp"
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+#include "../core/core.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-constexpr void isinf_ufunc(auto &&in, auto &&out, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
+constexpr void
+isinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
+            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
         if (!static_cast<bool>(where)) {
             return;
         }
     }
 
-    out = (isposinf(in) || isneginf(in));
+    using limits = std::numeric_limits<std::remove_cvref_t<decltype(in)>>;
+
+    if constexpr (!limits::has_infinity) {
+        out = false;
+
+    } else if (std::is_constant_evaluated()) {
+        out = in == limits::infinity() || in == -limits::infinity();
+
+    } else {
+        out = std::isinf(in);
+    }
 }
 
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto isinf(auto &&in, out_t &&out = out_t{std::nullopt},
-                                   where_t &&where = where_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+[[nodiscard]] constexpr auto isinf(const core::arithmetic_tensor_c auto &in,
+                                   out_t &&out = out_t{std::nullopt},
+                                   const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
 
-    auto out_md = core::resolve_output_like<bool>(
-        std::forward<decltype(out)>(out), in_mds);
+    auto out_md = core::resolve_broadcasted_output<bool>(
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
 
-    core::batch<backend>(
-        [](auto &&...elems) {
-            ufunc::isinf_ufunc(std::forward<decltype(elems)>(elems)...);
-        },
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::isinf_ufunc(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        std::forward<decltype(where)>(where));
+        where_mds);
 
     return out_md;
 }

@@ -32,7 +32,7 @@ constexpr void eye_ufunc(auto &&out, const int &k) {
 template <core::arithmetic value_t = std::int8_t,
           core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto eye(auto &&shape, const int &k = 0,
+[[nodiscard]] constexpr auto eye(auto &&shape, const int k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
     using shape_t = std::remove_cvref_t<decltype(shape)>;
 
@@ -42,9 +42,8 @@ template <core::arithmetic value_t = std::int8_t,
 
         static_assert(decltype(exts)::rank() >= 2, "eye requires rank >= 2");
 
-        auto out_md =
-            core::resolve_output<value_t>(std::forward<decltype(out)>(out),
-                                          std::forward<decltype(exts)>(exts));
+        auto out_md = core::resolve_output<value_t>(
+            core::forward_output<out_t>(out), exts);
 
         core::batch<backend>(
             [&](auto &&...elems) {
@@ -65,7 +64,7 @@ template <core::arithmetic value_t = std::int8_t,
         return eye<value_t, backend>(
             core::dextents<index_t, 2>{static_cast<index_t>(shape),
                                        static_cast<index_t>(shape)},
-            k);
+            k, std::forward<out_t>(out));
     }
 }
 

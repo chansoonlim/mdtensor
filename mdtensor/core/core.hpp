@@ -20,6 +20,24 @@ namespace mdtensor {
 constexpr auto dyn = core::dyn;
 
 template <typename T>
+concept bool_c = core::bool_c<T>;
+
+template <typename T>
+concept integral_c = core::integral_c<T>;
+
+template <typename T>
+concept floating_c = core::floating_c<T>;
+
+template <typename T>
+concept arithmetic_c = core::arithmetic_c<T>;
+
+template <typename T>
+concept nullopt_t_c = core::nullopt_t_c<T>;
+
+template <typename T>
+concept arithmetic_or_nullopt_t_c = core::arithmetic_or_nullopt_t_c<T>;
+
+template <typename T>
 concept extents_c = core::extents_c<T>;
 
 template <typename T>
@@ -27,6 +45,27 @@ concept mdspan_c = core::mdspan_c<T>;
 
 template <typename T>
 concept mdarray_c = core::mdarray_c<T>;
+
+template <typename T>
+concept md_c = core::md_c<T>;
+
+template <typename T>
+concept integral_md_c = core::integral_md_c<T>;
+
+template <typename T>
+concept floating_md_c = core::floating_md_c<T>;
+
+template <typename T>
+concept arithmetic_md_c = core::arithmetic_md_c<T>;
+
+template <typename T>
+concept integral_tensor_c = core::integral_tensor_c<T>;
+
+template <typename T>
+concept floating_tensor_c = core::floating_tensor_c<T>;
+
+template <typename T>
+concept arithmetic_tensor_c = core::arithmetic_tensor_c<T>;
 
 template <std::size_t start, std::size_t end>
 using slice = core::slice<start, end>;

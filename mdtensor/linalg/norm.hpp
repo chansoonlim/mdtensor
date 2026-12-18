@@ -49,6 +49,7 @@ namespace ufunc {
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto norm(auto &&in,
                                   out_t &&out = out_t{std::nullopt}) {
@@ -57,14 +58,15 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
-        std::forward<decltype(out)>(out), std::index_sequence<1>{},
+        core::forward_output<out_t>(out), std::index_sequence<1>{},
         core::extents<std::uint8_t>{}, in_mds);
 
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
     if constexpr (backend == core::Backend::SIMD) {
-        static_cast<void>(sum<void, false, backend>(
-            multiply<void, backend>(in_mds, in_mds),
+        static_cast<void>(sum<void, false, backend, policy>(
+            multiply<void, backend, policy>(in_mds, in_mds),
             std::integer_sequence<int, -1>{}, out_md));
-        static_cast<void>(sqrt<void, backend>(out_md, out_md));
+        static_cast<void>(sqrt<void, backend, policy>(out_md, out_md));
 
     } else if constexpr (
 #ifdef MDTENSOR_USE_EIGEN
@@ -74,7 +76,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #endif
     ) {
 #ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE>(
+        core::batch<core::Backend::NATIVE, policy>(
             [](auto &&in, auto &&out) {
                 out = ufunc::norm_ufunc_eigen(std::forward<decltype(in)>(in));
             },
@@ -84,7 +86,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #endif
 
     } else {
-        core::batch<backend>(
+        core::batch<backend, policy>(
             [](auto &&in, auto &&out) {
                 out = ufunc::norm_ufunc_native(std::forward<decltype(in)>(in));
             },
