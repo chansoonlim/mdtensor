@@ -1,6 +1,3 @@
-namespace std::experimental {
-    using namespace std; // NOTE: fix submdspan including error
-}
 #ifndef MDTENSOR_SINGLE_HEADER_INCLUDE_GUARD_
 #define MDTENSOR_SINGLE_HEADER_INCLUDE_GUARD_
 
@@ -125,6 +122,7 @@ namespace std::experimental {
 
 
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/base/type/bool_buffer.hpp
@@ -235,10 +233,9 @@ class bool_buffer {
 } // namespace mdtensor::core
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/base/type/bool_buffer.hpp
 
-// TODO: Remove when C++23 std::mdspan supports
-#ifndef _MDSPAN_SINGLE_HEADER_INCLUDE_GUARD_ // for godbolt test
-#include <experimental/mdarray>
-#include <experimental/mdspan>
+// The Kokkos single header may already provide mdarray and mdspan.
+#ifndef MDARRAY_HPP_
+#include <mdspan/mdarray.hpp>
 #endif
 
 namespace mdtensor {
@@ -255,7 +252,8 @@ namespace mdtensor {
 
 namespace core {
 
-namespace stdex = std::experimental;
+namespace stdex = ::MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace stdex_proposed = stdex::MDSPAN_IMPL_PROPOSED_NAMESPACE;
 
 constexpr auto dynamic_extent = stdex::dynamic_extent;
 constexpr auto dyn = dynamic_extent;
@@ -267,10 +265,8 @@ using extents = stdex::extents<IndexType, Extents...>;
 template <typename IndexType, std::size_t Rank>
 using dextents = stdex::dextents<IndexType, Rank>;
 
-// NOTE: dims will be included in C++23
-// (https://en.cppreference.com/w/cpp/container/mdspan/extents)
 template <std::size_t Rank, class IndexType = std::size_t>
-using dims = dextents<IndexType, Rank>;
+using dims = stdex::dims<Rank, IndexType>;
 
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = stdex::layout_right,
@@ -283,11 +279,11 @@ template <typename ElementType, typename Extents,
           typename Container =
               std::conditional_t<std::is_same_v<ElementType, bool>, bool_buffer,
                                  std::vector<ElementType>>>
-class mdarray
-    : public stdex::mdarray<ElementType, Extents, LayoutPolicy, Container> {
+class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
+                                               LayoutPolicy, Container> {
   public:
     using base_type =
-        stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+        stdex_proposed::mdarray<ElementType, Extents, LayoutPolicy, Container>;
 
     using container_type = typename base_type::container_type;
     using extents_type = typename base_type::extents_type;
@@ -313,27 +309,42 @@ class mdarray
         std::is_nothrow_constructible_v<base_type, Args &&...>)
         : base_type(std::forward<Args>(args)...) {}
 
-    template <typename... Args>
-        requires(std::is_constructible_v<base_type, const container_type &,
-                                         Args &&...>)
-    constexpr explicit mdarray(
-        const container_type &values,
-        Args &&...args) noexcept(std::
-                                     is_nothrow_constructible_v<
-                                         base_type, const container_type &,
-                                         Args &&...>)
-        : base_type(values, std::forward<Args>(args)...) {}
+    // Keep mdtensor's values-first syntax. mdspan 5.3 takes the shape
+    // before the container and no longer accepts trailing dimensions.
+    template <typename Shape, typename... Alloc>
+        requires(std::is_constructible_v<base_type, Shape &&,
+                                         const container_type &, Alloc &&...>)
+    constexpr explicit mdarray(const container_type &values, Shape &&shape,
+                               Alloc &&...alloc)
+        : base_type(std::forward<Shape>(shape), values,
+                    std::forward<Alloc>(alloc)...) {}
 
-    template <typename... Args>
+    template <typename Shape, typename... Alloc>
+        requires(std::is_constructible_v<base_type, Shape &&, container_type &&,
+                                         Alloc &&...>)
+    constexpr explicit mdarray(container_type &&values, Shape &&shape,
+                               Alloc &&...alloc)
+        : base_type(std::forward<Shape>(shape), std::move(values),
+                    std::forward<Alloc>(alloc)...) {}
+
+    template <typename... Sizes>
         requires(
-            std::is_constructible_v<base_type, container_type &&, Args &&...>)
-    constexpr explicit mdarray(
-        container_type &&values,
-        Args &&...args) noexcept(std::is_nothrow_constructible_v<base_type,
-                                                                 container_type
-                                                                     &&,
-                                                                 Args &&...>)
-        : base_type(std::move(values), std::forward<Args>(args)...) {}
+            (std::is_convertible_v<Sizes, typename base_type::index_type> &&
+             ...) &&
+            std::is_constructible_v<extents_type, Sizes...> &&
+            std::is_constructible_v<base_type, extents_type,
+                                    const container_type &>)
+    constexpr explicit mdarray(const container_type &values, Sizes... sizes)
+        : base_type(extents_type(sizes...), values) {}
+
+    template <typename... Sizes>
+        requires(
+            (std::is_convertible_v<Sizes, typename base_type::index_type> &&
+             ...) &&
+            std::is_constructible_v<extents_type, Sizes...> &&
+            std::is_constructible_v<base_type, extents_type, container_type &&>)
+    constexpr explicit mdarray(container_type &&values, Sizes... sizes)
+        : base_type(extents_type(sizes...), std::move(values)) {}
 };
 
 } // namespace core
@@ -658,10 +669,6 @@ enum class Backend {
     AUTO,   // Automatically select backend based on input types and sizes
     NATIVE, // Native mdtensor implementation
     SIMD,   // SIMD parallelization
-
-#ifdef MDTENSOR_USE_EIGEN
-    EIGEN, // Eigen backend
-#endif
 
 #ifdef MDTENSOR_USE_OPENMP
     OPENMP, // CPU multi-processing with OpenMP
@@ -1217,7 +1224,7 @@ namespace mdtensor::core {
 
 template <std::size_t start, std::size_t end>
 using slice =
-    stdex::strided_slice<std::integral_constant<std::size_t, start>,
+    stdex::extent_slice<std::integral_constant<std::size_t, start>,
                          std::integral_constant<std::size_t, end - start>,
                          std::integral_constant<std::size_t, 1>>;
 
@@ -1667,7 +1674,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
     if constexpr (View::rank() > 0) {
         static_assert(
             [] {
-                for (std::size_t i = 0; i < View::rank(); ++i) {
+                for (std::size_t i = 0; i < View::rank(); i++) {
                     const auto src = View::static_extent(i);
                     const auto dst = shape_t::static_extent(leading + i);
                     if (src != dyn && dst != dyn && src != dst && src != 1) {
@@ -1678,7 +1685,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
             }(),
             "Incompatible extents for broadcasting.");
 
-        for (std::size_t i = 0; i < View::rank(); ++i) {
+        for (std::size_t i = 0; i < View::rank(); i++) {
             if (cmp_equal(in.extent(i), shape.extent(leading + i))) {
                 strides[leading + i] = static_cast<index_t>(in.stride(i));
             } else if (in.extent(i) != 1) {
@@ -1688,11 +1695,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
         }
     }
 
-    // The converting extents constructor in mdspan 0.6 is not constexpr.
-    const auto target = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        return shape_t{static_cast<index_t>(shape.extent(I))...};
-    }(std::make_index_sequence<rank>{});
-    return stdex::layout_stride::mapping<shape_t>{target, strides};
+    return stdex::layout_stride::mapping<shape_t>{shape_t{shape}, strides};
 }
 
 // A custom strided mapping can start at a nonzero offset. Fold it into the
@@ -1705,7 +1708,7 @@ template <mdspan_c View, extents_c Shape>
     using handle_t = typename offset_t::data_handle_type;
 
     // An empty view has no valid all-zero coordinate.
-    for (std::size_t i = 0; i < Shape::rank(); ++i) {
+    for (std::size_t i = 0; i < Shape::rank(); i++) {
         if (shape.extent(i) == 0) {
             if constexpr (std::same_as<handle_t,
                                        typename View::data_handle_type>) {
@@ -2272,6 +2275,15 @@ template <typename dtype = void>
 
 namespace mdtensor::core::detail {
 
+// A contiguous range along the innermost axis can yield a padded submdspan.
+template <typename Layout> inline constexpr bool is_padded_layout_v = false;
+
+template <std::size_t P>
+inline constexpr bool is_padded_layout_v<stdex::layout_left_padded<P>> = true;
+
+template <std::size_t P>
+inline constexpr bool is_padded_layout_v<stdex::layout_right_padded<P>> = true;
+
 // Only standard strided layouts with ordinary accessors permit reasoning
 // about the addresses from the data handle alone.
 template <typename View>
@@ -2280,7 +2292,8 @@ concept direct_view =
                  stdex::default_accessor<typename View::element_type>> &&
     (std::same_as<typename View::layout_type, stdex::layout_right> ||
      std::same_as<typename View::layout_type, stdex::layout_left> ||
-     std::same_as<typename View::layout_type, stdex::layout_stride>);
+     std::same_as<typename View::layout_type, stdex::layout_stride> ||
+     is_padded_layout_v<typename View::layout_type>);
 
 enum class overlap_status { disjoint, overlap, unknown };
 
@@ -2673,7 +2686,8 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     }
 
     batch_impl_native<In::rank(), false>(
-        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in, tmp);
+        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in,
+        tmp);
 }
 
 template <auto Inputs, bool Elementwise, AliasMode Mode, bool Masked,
@@ -2720,7 +2734,8 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
                 snapshot_input<Masked && i != last>(in, tmp,
                                                     std::get<last>(views));
 
-                if constexpr (direct_view<in_t>) {
+                if constexpr (direct_view<in_t> &&
+                              !is_padded_layout_v<typename in_t::layout_type>) {
                     using mapping_t = typename in_t::mapping_type;
                     const in_t packed(data, mapping_t(tmp.mapping()));
                     with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
@@ -2797,9 +2812,9 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
 // Only library kernels with a read-before-write contract can omit that copy.
 template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
           bool Masked, std::size_t... uranks, bool... input>
-constexpr auto dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
-                              std::integer_sequence<bool, input...> flags,
-                              auto &&...ios) {
+constexpr auto
+dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
+               std::integer_sequence<bool, input...> flags, auto &&...ios) {
     static_assert(sizeof...(uranks) == sizeof...(ios));
     bool completed = true;
     const auto run = [&](auto &&...args) {
@@ -2829,9 +2844,9 @@ using scalar_ranks = std::index_sequence<(static_cast<void>(input), 0)...>;
 // Without role flags only const elements are known to be inputs. Reject
 // overlapping writable arguments rather than guessing which one to copy.
 template <typename... Ts>
-using inferred_roles = std::integer_sequence<
-    bool, std::is_const_v<typename decltype(to_mdspan(
-              std::declval<Ts>()))::element_type>...>;
+using inferred_roles =
+    std::integer_sequence<bool, std::is_const_v<typename decltype(to_mdspan(
+                                    std::declval<Ts>()))::element_type>...>;
 
 } // namespace detail
 
@@ -2889,14 +2904,16 @@ constexpr void batch(auto &&ufunc, auto &&...ios) {
 }
 
 template <AliasMode mode, bool... input>
-[[nodiscard]] constexpr bool masked_batch_while(
-    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+[[nodiscard]] constexpr bool
+masked_batch_while(auto &&ufunc, std::integer_sequence<bool, input...> flags,
+                   auto &&...ios) {
     return detail::dispatch_batch<Backend::NATIVE, mode, true, true, true>(
         std::forward<decltype(ufunc)>(ufunc), detail::scalar_ranks<input...>{},
         flags, std::forward<decltype(ios)>(ios)...);
 }
 
-template <AliasMode mode = AliasMode::AUTO, std::size_t... uranks, bool... input>
+template <AliasMode mode = AliasMode::AUTO, std::size_t... uranks,
+          bool... input>
 [[nodiscard]] constexpr bool
 batch_while(auto &&ufunc, std::index_sequence<uranks...> ranks,
             std::integer_sequence<bool, input...> flags, auto &&...ios) {
@@ -2906,8 +2923,9 @@ batch_while(auto &&ufunc, std::index_sequence<uranks...> ranks,
 }
 
 template <AliasMode mode = AliasMode::AUTO, bool... input>
-[[nodiscard]] constexpr bool batch_while(
-    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+[[nodiscard]] constexpr bool
+batch_while(auto &&ufunc, std::integer_sequence<bool, input...> flags,
+            auto &&...ios) {
     return batch_while<mode>(std::forward<decltype(ufunc)>(ufunc),
                              detail::scalar_ranks<input...>{}, flags,
                              std::forward<decltype(ios)>(ios)...);
@@ -6085,419 +6103,6 @@ template <std::int64_t... axes>
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/transpose.hpp
 
-#ifdef MDTENSOR_USE_EIGEN
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen.hpp
-/**
- * @file
- * @brief Eigen interop utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_extent.hpp
-/**
- * @file
- * @brief Eigen extent interop utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <Eigen/Dense>
-
-
-namespace mdtensor::core::eigen {
-
-template <std::size_t Extent>
-[[nodiscard]] consteval int to_eigen_static_extent() {
-    static_assert(
-        Extent == core::dyn ||
-            Extent <= static_cast<std::size_t>(std::numeric_limits<int>::max()),
-        "Static extent value exceeds maximum int value for Eigen mapping.");
-
-    if constexpr (Extent == core::dyn) {
-        return Eigen::Dynamic;
-
-    } else {
-        return static_cast<int>(Extent);
-    }
-}
-
-template <core::integral_c ext_t>
-[[nodiscard]] constexpr Eigen::Index to_eigen_extent(ext_t &&ext) {
-    if constexpr (std::signed_integral<ext_t>) {
-        if (ext < 0) {
-            throw std::invalid_argument(
-                "Negative extent value is invalid for Eigen mapping.");
-        }
-    }
-
-    if (!std::in_range<Eigen::Index>(ext)) {
-        throw std::invalid_argument(
-            "Extent value exceeds maximum int value for Eigen mapping.");
-    }
-
-    return static_cast<Eigen::Index>(ext);
-}
-
-} // namespace mdtensor::core::eigen
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_extent.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_matrix.hpp
-/**
- * @file
- * @brief Eigen matrix interop utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor::core::eigen {
-namespace detail {
-
-template <typename T> consteval bool is_eigen_matrix_mappable_impl() {
-    using mds_t = decltype(to_mdspan(std::declval<T>()));
-
-    using element_t = typename mds_t::element_type;
-    using layout_t = typename mds_t::layout_type;
-    using accessor_t = typename mds_t::accessor_type;
-
-    constexpr bool supported_layout =
-        std::same_as<layout_t, core::stdex::layout_right> ||
-        std::same_as<layout_t, core::stdex::layout_left>;
-
-    constexpr bool supported_accessor =
-        std::same_as<accessor_t, core::stdex::default_accessor<element_t>>;
-
-    return mds_t::rank() == 2 && supported_layout && supported_accessor &&
-           mds_t::is_always_unique() && mds_t::is_always_exhaustive() &&
-           mds_t::is_always_strided();
-}
-
-template <typename T>
-struct is_eigen_matrix_mappable
-    : std::bool_constant<is_eigen_matrix_mappable_impl<T>()> {};
-
-template <typename T>
-inline constexpr bool is_eigen_matrix_mappable_v =
-    is_eigen_matrix_mappable<T>::value;
-
-template <typename Layout, int Rows, int Cols>
-consteval int get_storage_option() {
-    if constexpr (Rows == 1 && Cols != 1) {
-        return Eigen::RowMajor;
-
-    } else if constexpr (Cols == 1 && Rows != 1) {
-        return Eigen::ColMajor;
-
-    } else if constexpr (std::same_as<Layout, core::stdex::layout_right>) {
-        return Eigen::RowMajor;
-
-    } else {
-        return Eigen::ColMajor;
-    }
-}
-
-} // namespace detail
-
-template <typename T>
-concept eigen_matrix_mappable_c =
-    detail::is_eigen_matrix_mappable_v<std::remove_cvref_t<T>>;
-
-namespace detail {
-
-template <typename in_t>
-    requires eigen_matrix_mappable_c<in_t>
-[[nodiscard]] auto make_eigen_matrix_view(in_t &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<in_t>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 2,
-                  "Input tensor must be rank-2 for Eigen matrix mapping.");
-
-    constexpr int static_rows =
-        to_eigen_static_extent<in_mds_t::static_extent(0)>();
-    constexpr int static_cols =
-        to_eigen_static_extent<in_mds_t::static_extent(1)>();
-    constexpr auto option =
-        detail::get_storage_option<typename in_mds_t::layout_type, static_rows,
-                                   static_cols>();
-
-    const Eigen::Index rows = to_eigen_extent(in_mds.extent(0));
-    const Eigen::Index cols = to_eigen_extent(in_mds.extent(1));
-
-    using matrix_t = Eigen::Matrix<typename in_mds_t::value_type, static_rows,
-                                   static_cols, option>;
-
-    using map_t = Eigen::Map<
-        std::conditional_t<std::is_const_v<typename in_mds_t::element_type>,
-                           const matrix_t, matrix_t>,
-        Eigen::Unaligned>;
-
-    if constexpr (static_rows == Eigen::Dynamic ||
-                  static_cols == Eigen::Dynamic) {
-        return map_t{in_mds.data_handle(), rows, cols};
-
-    } else {
-        return map_t{in_mds.data_handle()};
-    }
-}
-
-[[nodiscard]] auto make_eigen_matrix_copy(auto &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 2,
-                  "Input tensor must be rank-2 for Eigen matrix copy.");
-
-    constexpr int static_rows =
-        to_eigen_static_extent<in_mds_t::static_extent(0)>();
-    constexpr int static_cols =
-        to_eigen_static_extent<in_mds_t::static_extent(1)>();
-    constexpr auto option =
-        detail::get_storage_option<typename in_mds_t::layout_type, static_rows,
-                                   static_cols>();
-
-    using matrix_t = Eigen::Matrix<typename in_mds_t::value_type, static_rows,
-                                   static_cols, option>;
-
-    matrix_t out{};
-
-    if constexpr (static_rows == Eigen::Dynamic ||
-                  static_cols == Eigen::Dynamic) {
-        out.resize(to_eigen_extent(in_mds.extent(0)),
-                   to_eigen_extent(in_mds.extent(1)));
-    }
-
-    using index_t = typename in_mds_t::index_type;
-
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        for (index_t j = 0; j < in_mds.extent(1); j++) {
-            out.coeffRef(i, j) = in_mds(i, j);
-        }
-    }
-
-    return out;
-}
-
-} // namespace detail
-
-template <CopyMode copy = CopyMode::AUTO>
-[[nodiscard]] auto to_eigen_matrix(auto &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 2,
-                  "Input tensor must be rank-2 for Eigen matrix conversion.");
-
-    constexpr bool can_borrow =
-        std::is_lvalue_reference_v<decltype(in)> ||
-        core::mdspan_c<std::remove_cvref_t<decltype(in)>>;
-
-    constexpr bool can_map = eigen_matrix_mappable_c<decltype(in_mds)>;
-
-    if constexpr (copy == CopyMode::AUTO) {
-        if constexpr (can_borrow && can_map) {
-            return detail::make_eigen_matrix_view(in_mds);
-
-        } else {
-            return detail::make_eigen_matrix_copy(in_mds);
-        }
-
-    } else if constexpr (copy == CopyMode::TRUE) {
-        return detail::make_eigen_matrix_copy(in_mds);
-
-    } else if constexpr (copy == CopyMode::FALSE) {
-        static_assert(can_borrow,
-                      "Eigen matrix conversion error: zero-copy mapping cannot "
-                      "bind to a temporary owning tensor.");
-        static_assert(
-            can_map,
-            "Eigen matrix conversion error: zero-copy mapping requires a "
-            "rank-2, unique, strided mdspan with direct scalar storage.");
-
-        return detail::make_eigen_matrix_view(in_mds);
-    }
-}
-
-} // namespace mdtensor::core::eigen
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_matrix.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_vector.hpp
-/**
- * @file
- * @brief Eigen vector interop utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor::core::eigen {
-namespace detail {
-
-template <typename T>
-[[nodiscard]] consteval bool is_eigen_vector_mappable_impl() {
-    using mds_t = decltype(to_mdspan(std::declval<T>()));
-
-    using element_t = typename mds_t::element_type;
-    using layout_t = typename mds_t::layout_type;
-    using accessor_t = typename mds_t::accessor_type;
-
-    constexpr bool supported_layout =
-        std::same_as<layout_t, core::stdex::layout_right> ||
-        std::same_as<layout_t, core::stdex::layout_left> ||
-        std::same_as<layout_t, core::stdex::layout_stride>;
-
-    constexpr bool supported_accessor =
-        std::same_as<accessor_t, core::stdex::default_accessor<element_t>>;
-
-    return mds_t::rank() == 1 && supported_layout && supported_accessor &&
-           !std::is_volatile_v<element_t> && mds_t::is_always_unique() &&
-           mds_t::is_always_strided() &&
-           std::convertible_to<typename mds_t::data_handle_type, element_t *>;
-}
-
-template <typename T>
-struct is_eigen_vector_mappable
-    : std::bool_constant<is_eigen_vector_mappable_impl<T>()> {};
-
-template <typename T>
-inline constexpr bool is_eigen_vector_mappable_v =
-    is_eigen_vector_mappable<T>::value;
-
-} // namespace detail
-
-template <typename T>
-concept eigen_vector_mappable_c =
-    detail::is_eigen_vector_mappable_v<std::remove_cvref_t<T>>;
-
-namespace detail {
-
-template <bool col = true, typename in_t>
-    requires eigen_vector_mappable_c<in_t>
-[[nodiscard]] auto make_eigen_vector_view(in_t &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<in_t>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 1,
-                  "Input tensor must be rank-1 for Eigen vector mapping.");
-
-    constexpr int static_size =
-        to_eigen_static_extent<in_mds_t::static_extent(0)>();
-    constexpr int static_rows = col ? static_size : 1;
-    constexpr int static_cols = col ? 1 : static_size;
-    constexpr auto option = col ? Eigen::ColMajor : Eigen::RowMajor;
-
-    using vector_t = Eigen::Matrix<typename in_mds_t::value_type, static_rows,
-                                   static_cols, option>;
-
-    using stride_t = Eigen::InnerStride<Eigen::Dynamic>;
-
-    using map_t = Eigen::Map<
-        std::conditional_t<std::is_const_v<typename in_mds_t::element_type>,
-                           const vector_t, vector_t>,
-        Eigen::Unaligned, stride_t>;
-
-    const stride_t stride{to_eigen_extent(in_mds.stride(0))};
-
-    if constexpr (static_size == Eigen::Dynamic) {
-        return map_t{in_mds.data_handle(), to_eigen_extent(in_mds.extent(0)),
-                     stride};
-
-    } else {
-        return map_t{in_mds.data_handle(), stride};
-    }
-}
-
-template <bool col = true>
-[[nodiscard]] auto make_eigen_vector_copy(auto &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 1,
-                  "Input tensor must be rank-1 for Eigen vector copy.");
-
-    constexpr int static_size =
-        to_eigen_static_extent<in_mds_t::static_extent(0)>();
-    constexpr int static_rows = col ? static_size : 1;
-    constexpr int static_cols = col ? 1 : static_size;
-    constexpr auto option = col ? Eigen::ColMajor : Eigen::RowMajor;
-
-    using vector_t = Eigen::Matrix<typename in_mds_t::value_type, static_rows,
-                                   static_cols, option>;
-
-    auto out = [&]() {
-        if constexpr (static_size == Eigen::Dynamic) {
-            return vector_t{to_eigen_extent(in_mds.extent(0))};
-
-        } else {
-            return vector_t{};
-        }
-    }();
-
-    using index_t = typename in_mds_t::index_type;
-
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        out.coeffRef(i) = in_mds(i);
-    }
-
-    return out;
-}
-
-} // namespace detail
-
-template <bool col = true, CopyMode copy = CopyMode::AUTO>
-[[nodiscard]] auto to_eigen_vector(auto &&in) {
-    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
-    using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
-
-    static_assert(in_mds_t::rank() == 1,
-                  "Input tensor must be rank-1 for Eigen vector conversion.");
-
-    constexpr bool can_borrow =
-        std::is_lvalue_reference_v<decltype(in)> ||
-        core::mdspan_c<std::remove_cvref_t<decltype(in)>>;
-
-    constexpr bool can_map = eigen_vector_mappable_c<decltype(in_mds)>;
-
-    if constexpr (copy == CopyMode::AUTO) {
-        if constexpr (can_borrow && can_map) {
-            return detail::make_eigen_vector_view<col>(in_mds);
-
-        } else {
-            return detail::make_eigen_vector_copy<col>(in_mds);
-        }
-
-    } else if constexpr (copy == CopyMode::TRUE) {
-        return detail::make_eigen_vector_copy<col>(in_mds);
-
-    } else if constexpr (copy == CopyMode::FALSE) {
-        static_assert(can_borrow,
-                      "Eigen vector conversion error: zero-copy mapping cannot "
-                      "bind to a temporary owning tensor.");
-        static_assert(
-            can_map,
-            "Eigen vector conversion error: zero-copy mapping requires a "
-            "rank-1, unique, strided mdspan with direct scalar storage.");
-
-        return detail::make_eigen_vector_view<col>(in_mds);
-    }
-}
-
-} // namespace mdtensor::core::eigen
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen_vector.hpp
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/external/eigen/eigen.hpp
-#endif
-
 namespace mdtensor::linalg {
 namespace detail {
 
@@ -6519,7 +6124,7 @@ template <std::size_t extra, core::mdspan_c View>
         std::array<index_t, rank + extra> strides{};
         strides.fill(1);
 
-        for (std::size_t i = 0; i < rank - 1; ++i) {
+        for (std::size_t i = 0; i < rank - 1; i++) {
             strides[i] = a.stride(i);
         }
 
@@ -6551,27 +6156,11 @@ template <core::mdspan_c View>
 
 namespace ufunc {
 
-#ifdef MDTENSOR_USE_EIGEN
-template <core::floating_c calc_t>
-[[nodiscard]] inline calc_t dot_ufunc_eigen(const auto &x, const auto &y) {
-    const auto a = core::eigen::to_eigen_vector(x);
-    const auto b = core::eigen::to_eigen_vector(y);
-    return a.template cast<calc_t>().dot(b.template cast<calc_t>());
-}
-#endif
-
-template <core::arithmetic_c calc_t, core::Backend backend>
+template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr calc_t dot_ufunc(const auto &x, const auto &y) {
-#ifdef MDTENSOR_USE_EIGEN
-    if constexpr (backend == core::Backend::EIGEN && core::floating_c<calc_t>) {
-        if (!std::is_constant_evaluated() && x.stride(0) && y.stride(0)) {
-            return dot_ufunc_eigen<calc_t>(x, y);
-        }
-    }
-#endif
     using index_t = typename std::remove_cvref_t<decltype(x)>::index_type;
     calc_t acc{};
-    for (index_t i = 0; i < x.extent(0); ++i) {
+    for (index_t i = 0; i < x.extent(0); i++) {
         calc_t term{};
         mdtensor::ufunc::multiply_ufunc<calc_t>(x(i), y(i), term, std::nullopt);
         mdtensor::ufunc::add_ufunc<calc_t>(acc, term, acc, std::nullopt);
@@ -6643,7 +6232,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         core::batch<backend, staging>(
             [](const auto &x, const auto &y, auto &&dst) {
-                dst = ufunc::dot_ufunc<calc_t, backend>(x, y);
+                dst = ufunc::dot_ufunc<calc_t>(x, y);
             },
             std::index_sequence<1, 1, 0>{},
             std::integer_sequence<bool, true, true, false>{},
@@ -6766,9 +6355,9 @@ namespace mdtensor::linalg::detail {
 // As in divide(), integral dtypes request floating division. Even a matrix
 // with an exact integer inverse can require fractional elimination steps.
 template <typename dtype, typename... Ts>
-using factorization_type_t = std::conditional_t<
-    core::integral_c<core::calc_type_t<dtype, Ts...>>, double,
-    core::calc_type_t<dtype, Ts...>>;
+using factorization_type_t =
+    std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
+                       double, core::calc_type_t<dtype, Ts...>>;
 
 // Scale each matrix separately. Use the largest entry rather than a row
 // sum so scaling a well-conditioned matrix cannot overflow the norm.
@@ -6777,8 +6366,8 @@ template <core::floating_c T>
     using limits = std::numeric_limits<T>;
     using index_t = typename std::remove_cvref_t<decltype(a)>::index_type;
     T scale{};
-    for (index_t i = 0; i < a.extent(0); ++i) {
-        for (index_t j = 0; j < a.extent(1); ++j) {
+    for (index_t i = 0; i < a.extent(0); i++) {
+        for (index_t j = 0; j < a.extent(1); j++) {
             const T x = static_cast<T>(a(i, j));
             const T mag = x < 0 ? -x : x;
             if (!(mag <= limits::max())) {
@@ -6800,9 +6389,6 @@ template <core::floating_c T>
 
 } // namespace mdtensor::linalg::detail
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/detail/factorization.hpp
-
-#ifdef MDTENSOR_USE_EIGEN
-#endif
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -6884,28 +6470,6 @@ template <core::floating_c calc_t>
     return true;
 }
 
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::floating_c calc_t>
-[[nodiscard]] constexpr bool inv_ufunc_eigen(auto &&in, auto &&out) {
-    const auto ein =
-        core::eigen::to_eigen_matrix(std::forward<decltype(in)>(in));
-    auto eout = core::eigen::to_eigen_matrix<core::CopyMode::FALSE>(
-        std::forward<decltype(out)>(out));
-
-    if (ein.rows() == 0) {
-        return true;
-    }
-    const auto lu = ein.template cast<calc_t>().fullPivLu();
-    if (!lu.isInvertible()) {
-        return false;
-    }
-    eout = lu.inverse().template cast<typename decltype(eout)::Scalar>();
-    return eout.allFinite();
-}
-
-#endif
-
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -6921,36 +6485,15 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
-    if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::inv_ufunc_eigen<calc_t>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
-#endif
-
-    } else {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::inv_ufunc_native<calc_t>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
-    }
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+        [](auto &&in, auto &&out, auto &&valid) {
+            valid = ufunc::inv_ufunc_native<calc_t>(
+                std::forward<decltype(in)>(in),
+                std::forward<decltype(out)>(out));
+        },
+        std::index_sequence<2, 2, 0>{},
+        std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
+        core::detail::scratch_output{valid});
 
     return std::pair{out_md, valid};
 }
@@ -7441,9 +6984,6 @@ lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
 
 
-#ifdef MDTENSOR_USE_EIGEN
-#endif
-
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -7471,20 +7011,6 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     }
 }
 
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-inline void matvec_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
-    const auto ein1 = core::eigen::to_eigen_matrix(in1);
-    const auto ein2 = core::eigen::to_eigen_vector<true>(in2);
-    auto eout = core::eigen::to_eigen_vector<true, core::CopyMode::FALSE>(out);
-
-    eout = (ein1.template cast<calc_t>() * ein2.template cast<calc_t>())
-               .template cast<typename decltype(eout)::Scalar>();
-}
-
-#endif
-
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -7511,34 +7037,14 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), std::index_sequence<2, 1>{},
         uout_exts, in1_mds, in2_mds);
 
-    if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-            [](auto &&...elems) {
-                ufunc::matvec_ufunc_eigen<calc_t>(
-                    std::forward<decltype(elems)>(elems)...);
-            },
-            std::index_sequence<2, 1, 1>{},
-            std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
-            out_md);
-#endif
-
-    } else {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&...elems) {
-                ufunc::matvec_ufunc_native<calc_t>(
-                    std::forward<decltype(elems)>(elems)...);
-            },
-            std::index_sequence<2, 1, 1>{},
-            std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
-            out_md);
-    }
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+        [](auto &&...elems) {
+            ufunc::matvec_ufunc_native<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
+        },
+        std::index_sequence<2, 1, 1>{},
+        std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
+        out_md);
 
     return out_md;
 }
@@ -7556,9 +7062,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
-
-#ifdef MDTENSOR_USE_EIGEN
-#endif
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -7587,20 +7090,6 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     }
 }
 
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-inline void vecmat_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
-    const auto ein1 = core::eigen::to_eigen_vector<false>(in1);
-    const auto ein2 = core::eigen::to_eigen_matrix(in2);
-    auto eout = core::eigen::to_eigen_vector<false, core::CopyMode::FALSE>(out);
-
-    eout = (ein1.template cast<calc_t>() * ein2.template cast<calc_t>())
-               .template cast<typename decltype(eout)::Scalar>();
-}
-
-#endif
-
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -7627,43 +7116,20 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), std::index_sequence<1, 2>{},
         uout_exts, in1_mds, in2_mds);
 
-    if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-            [](auto &&...elems) {
-                ufunc::vecmat_ufunc_eigen<calc_t>(
-                    std::forward<decltype(elems)>(elems)...);
-            },
-            std::index_sequence<1, 2, 1>{},
-            std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
-            out_md);
-#endif
-
-    } else {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&...elems) {
-                ufunc::vecmat_ufunc_native<calc_t>(
-                    std::forward<decltype(elems)>(elems)...);
-            },
-            std::index_sequence<1, 2, 1>{},
-            std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
-            out_md);
-    }
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+        [](auto &&...elems) {
+            ufunc::vecmat_ufunc_native<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
+        },
+        std::index_sequence<1, 2, 1>{},
+        std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
+        out_md);
 
     return out_md;
 }
 
 } // namespace mdtensor::linalg
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/vecmat.hpp
-
-#ifdef MDTENSOR_USE_EIGEN
-#endif
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -7693,20 +7159,6 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         }
     }
 }
-
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-inline void matmul_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
-    const auto ein1 = core::eigen::to_eigen_matrix(in1);
-    const auto ein2 = core::eigen::to_eigen_matrix(in2);
-    auto eout = core::eigen::to_eigen_matrix<core::CopyMode::FALSE>(out);
-
-    eout = (ein1.template cast<calc_t>() * ein2.template cast<calc_t>())
-               .template cast<typename decltype(eout)::Scalar>();
-}
-
-#endif
 
 } // namespace ufunc
 
@@ -7755,34 +7207,14 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), std::index_sequence<2, 2>{},
             uout_exts, in1_mds, in2_mds);
 
-        if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-            backend == core::Backend::EIGEN
-#else
-            false
-#endif
-        ) {
-#ifdef MDTENSOR_USE_EIGEN
-            core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-                [](auto &&...elems) {
-                    ufunc::matmul_ufunc_eigen<calc_t>(
-                        std::forward<decltype(elems)>(elems)...);
-                },
-                std::index_sequence<2, 2, 2>{},
-                std::integer_sequence<bool, true, true, false>{}, in1_mds,
-                in2_mds, out_md);
-#endif
-
-        } else {
-            core::batch<backend, core::alias_mode_v<out_t, mode>>(
-                [](auto &&...elems) {
-                    ufunc::matmul_ufunc_native<calc_t>(
-                        std::forward<decltype(elems)>(elems)...);
-                },
-                std::index_sequence<2, 2, 2>{},
-                std::integer_sequence<bool, true, true, false>{}, in1_mds,
-                in2_mds, out_md);
-        }
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
+            [](auto &&...elems) {
+                ufunc::matmul_ufunc_native<calc_t>(
+                    std::forward<decltype(elems)>(elems)...);
+            },
+            std::index_sequence<2, 2, 2>{},
+            std::integer_sequence<bool, true, true, false>{}, in1_mds,
+            in2_mds, out_md);
 
         return out_md;
     }
@@ -7898,9 +7330,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sum.hpp
 
-#ifdef MDTENSOR_USE_EIGEN
-#endif
-
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -7919,18 +7348,6 @@ template <core::arithmetic_c calc_t>
 
     return sqrt(sum);
 }
-
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-[[nodiscard]] constexpr auto norm_ufunc_eigen(auto &&in) {
-    const auto ein =
-        core::eigen::to_eigen_vector(std::forward<decltype(in)>(in));
-
-    return ein.template cast<calc_t>().norm();
-}
-
-#endif
 
 } // namespace ufunc
 
@@ -7953,24 +7370,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             multiply<calc_t, backend, policy>(in_mds, in_mds),
             std::integer_sequence<int, -1>{}, out_md));
         static_cast<void>(sqrt<calc_t, backend, policy>(out_md, out_md));
-
-    } else if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, policy>(
-            [](auto &&in, auto &&out) {
-                out = ufunc::norm_ufunc_eigen<calc_t>(
-                    std::forward<decltype(in)>(in));
-            },
-            std::index_sequence<1, 0>{},
-            std::integer_sequence<bool, true, false>{}, in_mds, out_md);
-
-#endif
 
     } else {
         core::batch<backend, policy>(
@@ -9772,7 +9171,7 @@ template <std::int64_t axis = 0, typename dtype = void>
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
                  copyto(core::submdspan_from_left<baxis>(
-                            out, core::stdex::strided_slice{offset, extent, 1}),
+                            out, core::stdex::extent_slice{offset, extent, 1}),
                         in);
 
                  offset += extent;
