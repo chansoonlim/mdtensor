@@ -15,7 +15,7 @@ namespace mdtensor::core {
 
 template <std::size_t start, std::size_t end>
 using slice =
-    stdex::strided_slice<std::integral_constant<std::size_t, start>,
+    stdex::extent_slice<std::integral_constant<std::size_t, start>,
                          std::integral_constant<std::size_t, end - start>,
                          std::integral_constant<std::size_t, 1>>;
 

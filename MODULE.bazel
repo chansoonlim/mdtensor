@@ -74,6 +74,6 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 """,
-    commit = "9ceface91483775a6c74d06ebf717bbb2768452f",  # commit for mdspan-0.6.0
+    commit = "e632e5d1b5c312f2c2e4cb222591db6a4f75dc57",  # mdspan v5.3.0
     remote = "https://github.com/kokkos/mdspan.git",
 )

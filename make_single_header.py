@@ -75,9 +75,6 @@ if __name__ == "__main__":
             # We use an include guard instead of `#pragma once` because Godbolt will
             # cause complaints about `#pragma once` when they are used in URL includes.
             [
-                "namespace std::experimental {\n",
-                "    using namespace std; // NOTE: fix submdspan including error\n",
-                "}\n",
                 "#ifndef MDTENSOR_SINGLE_HEADER_INCLUDE_GUARD_\n",
                 "#define MDTENSOR_SINGLE_HEADER_INCLUDE_GUARD_\n",
             ],

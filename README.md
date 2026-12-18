@@ -31,7 +31,7 @@ mdtensor provides the following features:
 
 ---
 
-## Quick Example ([Run on Godbolt 😃](https://godbolt.org/z/4MWcj47Kv))
+## Quick Example ([Run on Godbolt 😃](https://godbolt.org/z/ndqco67GP))
 
 ### 1. Compile-time Addition with Broadcasting
 

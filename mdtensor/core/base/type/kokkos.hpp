@@ -10,14 +10,14 @@
 #pragma once
 
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "bool_buffer.hpp"
 
-// TODO: Remove when C++23 std::mdspan supports
-#ifndef _MDSPAN_SINGLE_HEADER_INCLUDE_GUARD_ // for godbolt test
-#include <experimental/mdarray>
-#include <experimental/mdspan>
+// The Kokkos single header may already provide mdarray and mdspan.
+#ifndef MDARRAY_HPP_
+#include <mdspan/mdarray.hpp>
 #endif
 
 namespace mdtensor {
@@ -34,7 +34,8 @@ namespace mdtensor {
 
 namespace core {
 
-namespace stdex = std::experimental;
+namespace stdex = ::MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace stdex_proposed = stdex::MDSPAN_IMPL_PROPOSED_NAMESPACE;
 
 constexpr auto dynamic_extent = stdex::dynamic_extent;
 constexpr auto dyn = dynamic_extent;
@@ -46,10 +47,8 @@ using extents = stdex::extents<IndexType, Extents...>;
 template <typename IndexType, std::size_t Rank>
 using dextents = stdex::dextents<IndexType, Rank>;
 
-// NOTE: dims will be included in C++23
-// (https://en.cppreference.com/w/cpp/container/mdspan/extents)
 template <std::size_t Rank, class IndexType = std::size_t>
-using dims = dextents<IndexType, Rank>;
+using dims = stdex::dims<Rank, IndexType>;
 
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = stdex::layout_right,
@@ -62,11 +61,11 @@ template <typename ElementType, typename Extents,
           typename Container =
               std::conditional_t<std::is_same_v<ElementType, bool>, bool_buffer,
                                  std::vector<ElementType>>>
-class mdarray
-    : public stdex::mdarray<ElementType, Extents, LayoutPolicy, Container> {
+class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
+                                               LayoutPolicy, Container> {
   public:
     using base_type =
-        stdex::mdarray<ElementType, Extents, LayoutPolicy, Container>;
+        stdex_proposed::mdarray<ElementType, Extents, LayoutPolicy, Container>;
 
     using container_type = typename base_type::container_type;
     using extents_type = typename base_type::extents_type;
@@ -92,27 +91,42 @@ class mdarray
         std::is_nothrow_constructible_v<base_type, Args &&...>)
         : base_type(std::forward<Args>(args)...) {}
 
-    template <typename... Args>
-        requires(std::is_constructible_v<base_type, const container_type &,
-                                         Args &&...>)
-    constexpr explicit mdarray(
-        const container_type &values,
-        Args &&...args) noexcept(std::
-                                     is_nothrow_constructible_v<
-                                         base_type, const container_type &,
-                                         Args &&...>)
-        : base_type(values, std::forward<Args>(args)...) {}
+    // Keep mdtensor's values-first syntax. mdspan 5.3 takes the shape
+    // before the container and no longer accepts trailing dimensions.
+    template <typename Shape, typename... Alloc>
+        requires(std::is_constructible_v<base_type, Shape &&,
+                                         const container_type &, Alloc &&...>)
+    constexpr explicit mdarray(const container_type &values, Shape &&shape,
+                               Alloc &&...alloc)
+        : base_type(std::forward<Shape>(shape), values,
+                    std::forward<Alloc>(alloc)...) {}
 
-    template <typename... Args>
+    template <typename Shape, typename... Alloc>
+        requires(std::is_constructible_v<base_type, Shape &&, container_type &&,
+                                         Alloc &&...>)
+    constexpr explicit mdarray(container_type &&values, Shape &&shape,
+                               Alloc &&...alloc)
+        : base_type(std::forward<Shape>(shape), std::move(values),
+                    std::forward<Alloc>(alloc)...) {}
+
+    template <typename... Sizes>
         requires(
-            std::is_constructible_v<base_type, container_type &&, Args &&...>)
-    constexpr explicit mdarray(
-        container_type &&values,
-        Args &&...args) noexcept(std::is_nothrow_constructible_v<base_type,
-                                                                 container_type
-                                                                     &&,
-                                                                 Args &&...>)
-        : base_type(std::move(values), std::forward<Args>(args)...) {}
+            (std::is_convertible_v<Sizes, typename base_type::index_type> &&
+             ...) &&
+            std::is_constructible_v<extents_type, Sizes...> &&
+            std::is_constructible_v<base_type, extents_type,
+                                    const container_type &>)
+    constexpr explicit mdarray(const container_type &values, Sizes... sizes)
+        : base_type(extents_type(sizes...), values) {}
+
+    template <typename... Sizes>
+        requires(
+            (std::is_convertible_v<Sizes, typename base_type::index_type> &&
+             ...) &&
+            std::is_constructible_v<extents_type, Sizes...> &&
+            std::is_constructible_v<base_type, extents_type, container_type &&>)
+    constexpr explicit mdarray(container_type &&values, Sizes... sizes)
+        : base_type(extents_type(sizes...), std::move(values)) {}
 };
 
 } // namespace core

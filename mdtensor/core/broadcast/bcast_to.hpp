@@ -52,11 +52,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
         }
     }
 
-    // The converting extents constructor in mdspan 0.6 is not constexpr.
-    const auto target = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        return shape_t{static_cast<index_t>(shape.extent(I))...};
-    }(std::make_index_sequence<rank>{});
-    return stdex::layout_stride::mapping<shape_t>{target, strides};
+    return stdex::layout_stride::mapping<shape_t>{shape_t{shape}, strides};
 }
 
 // A custom strided mapping can start at a nonzero offset. Fold it into the
