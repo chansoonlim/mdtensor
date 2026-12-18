@@ -122,7 +122,7 @@ struct OddLayout {
             requires(E::rank() == 1)
         {
             using scalar = ex::layout_right::mapping<md::extents<index_type>>;
-            return ex::mapping_offset<scalar>{scalar{}, m(i)};
+            return ex::submdspan_mapping_result<scalar>{scalar{}, m(i)};
         }
     };
 };
@@ -131,8 +131,8 @@ TEST(BroadcastTo, WherePreservesOriginAcrossAliasModes) {
     using E = md::dims<1>;
     const md::tensor<int, E> x{{1, 2, 4}, 3};
     bool data[]{false, true, false, false, false, true};
-    const md::mdspan<bool, E, OddLayout> mask{
-        data, OddLayout::mapping<E>{E{3}}};
+    const md::mdspan<bool, E, OddLayout> mask{data,
+                                              OddLayout::mapping<E>{E{3}}};
     const auto view = md::broadcast_to(mask, x.extents());
     EXPECT_EQ(&view(0), &data[1]);
     EXPECT_EQ(&view(2), &data[5]);

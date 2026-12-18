@@ -6,7 +6,6 @@
             "includePath": [
                 "${workspaceFolder}",
                 "${workspaceFolder}/bazel-mdtensor/external/+_repo_rules+mdspan/include",
-                "${workspaceFolder}/bazel-mdtensor/external/eigen+",
                 "${workspaceFolder}/bazel-mdtensor/external/googletest+/googletest/include",
                 "${workspaceFolder}/bazel-mdtensor/external/google_benchmark+/include"
             ],

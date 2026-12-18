@@ -17,10 +17,6 @@
 
 #include "detail/factorization.hpp"
 
-#ifdef MDTENSOR_USE_EIGEN
-#include "../core/external/eigen/eigen.hpp"
-#endif
-
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -101,28 +97,6 @@ template <core::floating_c calc_t>
     return true;
 }
 
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::floating_c calc_t>
-[[nodiscard]] constexpr bool inv_ufunc_eigen(auto &&in, auto &&out) {
-    const auto ein =
-        core::eigen::to_eigen_matrix(std::forward<decltype(in)>(in));
-    auto eout = core::eigen::to_eigen_matrix<core::CopyMode::FALSE>(
-        std::forward<decltype(out)>(out));
-
-    if (ein.rows() == 0) {
-        return true;
-    }
-    const auto lu = ein.template cast<calc_t>().fullPivLu();
-    if (!lu.isInvertible()) {
-        return false;
-    }
-    eout = lu.inverse().template cast<typename decltype(eout)::Scalar>();
-    return eout.allFinite();
-}
-
-#endif
-
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -138,36 +112,15 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
-    if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-        backend == core::Backend::EIGEN
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_EIGEN
-        core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::inv_ufunc_eigen<calc_t>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
-#endif
-
-    } else {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::inv_ufunc_native<calc_t>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
-    }
+    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+        [](auto &&in, auto &&out, auto &&valid) {
+            valid = ufunc::inv_ufunc_native<calc_t>(
+                std::forward<decltype(in)>(in),
+                std::forward<decltype(out)>(out));
+        },
+        std::index_sequence<2, 2, 0>{},
+        std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
+        core::detail::scratch_output{valid});
 
     return std::pair{out_md, valid};
 }

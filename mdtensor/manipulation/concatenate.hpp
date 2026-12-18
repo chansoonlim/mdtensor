@@ -141,7 +141,7 @@ template <std::int64_t axis = 0, typename dtype = void>
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
                  copyto(core::submdspan_from_left<baxis>(
-                            out, core::stdex::strided_slice{offset, extent, 1}),
+                            out, core::stdex::extent_slice{offset, extent, 1}),
                         in);
 
                  offset += extent;

@@ -13,10 +13,6 @@
 #include "matvec.hpp"
 #include "vecmat.hpp"
 
-#ifdef MDTENSOR_USE_EIGEN
-#include "../core/external/eigen/eigen.hpp"
-#endif
-
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -45,20 +41,6 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         }
     }
 }
-
-#ifdef MDTENSOR_USE_EIGEN
-
-template <core::arithmetic_c calc_t>
-inline void matmul_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
-    const auto ein1 = core::eigen::to_eigen_matrix(in1);
-    const auto ein2 = core::eigen::to_eigen_matrix(in2);
-    auto eout = core::eigen::to_eigen_matrix<core::CopyMode::FALSE>(out);
-
-    eout = (ein1.template cast<calc_t>() * ein2.template cast<calc_t>())
-               .template cast<typename decltype(eout)::Scalar>();
-}
-
-#endif
 
 } // namespace ufunc
 
@@ -107,34 +89,14 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), std::index_sequence<2, 2>{},
             uout_exts, in1_mds, in2_mds);
 
-        if constexpr (
-#ifdef MDTENSOR_USE_EIGEN
-            backend == core::Backend::EIGEN
-#else
-            false
-#endif
-        ) {
-#ifdef MDTENSOR_USE_EIGEN
-            core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t, mode>>(
-                [](auto &&...elems) {
-                    ufunc::matmul_ufunc_eigen<calc_t>(
-                        std::forward<decltype(elems)>(elems)...);
-                },
-                std::index_sequence<2, 2, 2>{},
-                std::integer_sequence<bool, true, true, false>{}, in1_mds,
-                in2_mds, out_md);
-#endif
-
-        } else {
-            core::batch<backend, core::alias_mode_v<out_t, mode>>(
-                [](auto &&...elems) {
-                    ufunc::matmul_ufunc_native<calc_t>(
-                        std::forward<decltype(elems)>(elems)...);
-                },
-                std::index_sequence<2, 2, 2>{},
-                std::integer_sequence<bool, true, true, false>{}, in1_mds,
-                in2_mds, out_md);
-        }
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
+            [](auto &&...elems) {
+                ufunc::matmul_ufunc_native<calc_t>(
+                    std::forward<decltype(elems)>(elems)...);
+            },
+            std::index_sequence<2, 2, 2>{},
+            std::integer_sequence<bool, true, true, false>{}, in1_mds,
+            in2_mds, out_md);
 
         return out_md;
     }

@@ -99,3 +99,23 @@ TEST(test, assigned) {
     static_assert(assigned<value_t, md::core::dextents<index_t, 2>>);
     static_assert(assigned<value_t, md::core::dims<3>>);
 }
+
+TEST(mdarray, values_first_initialization) {
+    using fixed_t = md::tensor<int, md::extents<std::size_t, 2, 2>>;
+    constexpr fixed_t fixed{{1, 2, 3, 4}};
+    static_assert(fixed(1, 0) == 3);
+
+    using matrix_t = md::tensor<int, md::dims<2>>;
+    std::vector<int> values{1, 2, 3, 4};
+    const auto *data = values.data();
+    const matrix_t copy{values, 2, 2};
+    values[1] = 9;
+    EXPECT_EQ(copy(0, 1), 2);
+
+    const matrix_t moved{std::move(values), md::dims<2>{2, 2}};
+    EXPECT_EQ(moved.data(), data);
+    EXPECT_EQ(moved(0, 1), 9);
+
+    const matrix_t mapped{{1, 2, 3, 4}, moved.mapping(), std::allocator<int>{}};
+    EXPECT_EQ(mapped(1, 1), 4);
+}

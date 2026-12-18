@@ -119,7 +119,7 @@ TEST(RandomEngine, Mt19937Uses32BitsPerDraw) {
     const auto scaled = md::random::uniform<double, std::mt19937>(
         16, -1., 1., std::nullopt, seed);
     std::mt19937 ref32{42}, ref53{42};
-    for (std::size_t i = 0; i < bits.size(); ++i) {
+    for (std::size_t i = 0; i < bits.size(); i++) {
         const auto raw = ref32();
         EXPECT_EQ(bits(i), static_cast<int>(raw & 1u));
         EXPECT_EQ(floats(i), static_cast<float>(raw >> 8) * 0x1p-24f);
@@ -150,9 +150,8 @@ TEST(RandomEngine, NonzeroMinimumAndIncompleteRange) {
     static_assert(Wrapper::bits_per_draw == 2);
     static_assert([] {
         Wrapper engine{11};
-        return engine.get<std::uint8_t>() == 0xe4 &&
-               !engine.get<bool>() && !engine.get<bool>() &&
-               engine.get<bool>() && engine.get<bool>();
+        return engine.get<std::uint8_t>() == 0xe4 && !engine.get<bool>() &&
+               !engine.get<bool>() && engine.get<bool>() && engine.get<bool>();
     }());
 }
 

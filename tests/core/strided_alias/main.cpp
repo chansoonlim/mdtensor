@@ -99,6 +99,35 @@ TEST(StridedAlias, PaddedRowsAndWraparound) {
                  std::invalid_argument);
 }
 
+TEST(StridedAlias, PaddedSubmatrices) {
+    md::tensor<int, md::extents<std::size_t, 2, 4>> a{{0, 1, 2, 3, 4, 5, 6, 7}};
+    const auto x = md::submdspan(a, md::full_extent, md::slice<0, 2>{});
+    const auto y = md::submdspan(a, md::full_extent, md::slice<2, 4>{});
+    const auto z = md::submdspan(a, md::full_extent, md::slice<1, 3>{});
+
+    // Disjoint columns share a backing array but need no temporary.
+    std::size_t i = 0;
+    md::core::batch(
+        [&](const int &in, int &out) {
+            EXPECT_EQ(&in, &x(i / 2, i % 2));
+            ++i;
+            out = in;
+        },
+        std::integer_sequence<bool, true, false>{}, x, y);
+    EXPECT_EQ(i, 4u);
+
+    // A one-column shift must read the original values of both rows.
+    md::copyto(z, x);
+    EXPECT_EQ(z(0, 1), 1);
+    EXPECT_EQ(z(1, 1), 5);
+
+    using Left = md::core::stdex::layout_left;
+    const md::mdspan<int, md::dims<2>, Left> b(a.data(), 4, 2);
+    const auto u = md::submdspan(b, std::pair{0, 2}, md::full_extent);
+    const auto v = md::submdspan(b, std::pair{2, 4}, md::full_extent);
+    EXPECT_EQ(span_relation(u, v), overlap_status::disjoint);
+}
+
 TEST(StridedAlias, IgnoreSingletonAxesAndEmptySpans) {
     using E = md::dims<3>;
     using Cube = md::mdspan<int, E, Layout>;

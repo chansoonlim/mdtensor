@@ -11,7 +11,7 @@
 
 ## 왜 또다시 연산 라이브러리를 만드는가?
 
-NumPy는 Python 레벨의 반복문과 함수 호출 오버헤드를 줄이기 위해 vectorized operation과 broadcasting을 적극적으로 활용하도록 발전해 왔습니다. 다차원 연산을 하나의 배열 연산으로 표현하면 반복문을 라이브러리 내부로 밀어 넣을 수 있고, 메모리 접근 패턴도 더 예측 가능해져 현대 CPU에서 높은 성능을 얻기 쉽습니다. 반면 C++에서는 함수 호출 오버헤드가 상대적으로 작고, 실무에서는 Eigen과 같은 행렬 중심 라이브러리가 널리 사용되어 왔기 때문에 NumPy 스타일의 일반적인 N차원 텐서 연산 라이브러리에 대한 수요가 비교적 작았습니다.
+NumPy는 Python 레벨의 반복문과 함수 호출 오버헤드를 줄이기 위해 vectorized operation과 broadcasting을 적극적으로 활용하도록 발전해 왔습니다. 다차원 연산을 하나의 배열 연산으로 표현하면 반복문을 라이브러리 내부로 밀어 넣을 수 있고, 메모리 접근 패턴도 더 예측 가능해져 현대 CPU에서 높은 성능을 얻기 쉽습니다. 반면 C++에서는 함수 호출 오버헤드가 상대적으로 작고, 실무에서는 행렬 중심 라이브러리가 널리 사용되어 왔기 때문에 NumPy 스타일의 일반적인 N차원 텐서 연산 라이브러리에 대한 수요가 비교적 작았습니다.
 
 C++23에 추가된 [`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan)은 C++에서도 다차원 view를 표준적인 방식으로 표현하려는 중요한 시도입니다. 또한 [`std::linalg`](https://en.cppreference.com/w/cpp/numeric/linalg)는 C++26에 추가될 예정입니다. `std::mdspan`은 rank가 compile-time에 결정되어야 한다는 제약이 있지만, zero-overhead abstraction을 목표로 설계되어 C++에서 다차원 연산을 효율적으로 표현하기에 적합합니다.
 
@@ -31,7 +31,7 @@ mdtensor는 다음을 제공합니다.
 
 ---
 
-## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/4MWcj47Kv))
+## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/ndqco67GP))
 
 ### 1. Compile-time addition with broadcast
 ```cpp
@@ -127,7 +127,7 @@ bazel run benchmarks/math/add:main
 - NumPy API coverage 확장.
 - General broadcasting rule 강화.
 - Lazy computation 도입.
-- Compile-time 및 run-time 계산량 분석을 통한 최적 backend 선택 (예: SIMD, Eigen, CPU/GPU multiprocessor 등).
+- Compile-time 및 run-time 계산량 분석을 통한 최적 backend 선택 (예: SIMD, CPU/GPU multiprocessor 등).
 
 ---
 

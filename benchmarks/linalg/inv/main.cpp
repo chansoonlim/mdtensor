@@ -7,10 +7,6 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#ifdef MDTENSOR_USE_EIGEN
-#define BENCHMARK_MPMODE_EIGEN
-#endif
-
 #define BENCHMARK_SKIP_INTEGER_TYPES
 
 #include "benchmarks/common/benchmarking.hpp"

@@ -31,3 +31,19 @@ TEST(test, 1) {
     std::cout << "a: " << md::to_string(a) << std::endl;
     std::cout << "b: " << md::to_string(b) << std::endl;
 }
+
+TEST(submdspan, static_range_and_strided_extent) {
+    md::tensor<int, md::extents<std::size_t, 6>> a{{0, 1, 2, 3, 4, 5}};
+
+    const auto range = md::core::submdspan(a, md::core::slice<1, 4>{});
+    static_assert(decltype(range)::static_extent(0) == 3);
+    EXPECT_EQ(range(2), 3);
+
+    const auto view =
+        md::core::submdspan(a, md::core::stdex::extent_slice{1, 3, 2});
+    ASSERT_EQ(view.extent(0), 3u);
+    EXPECT_EQ(view.stride(0), 2u);
+    EXPECT_EQ(view(2), 5);
+    view(1) = 42;
+    EXPECT_EQ(a(3), 42);
+}

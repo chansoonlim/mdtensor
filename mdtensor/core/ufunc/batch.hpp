@@ -231,7 +231,8 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     }
 
     batch_impl_native<In::rank(), false>(
-        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in, tmp);
+        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in,
+        tmp);
 }
 
 template <auto Inputs, bool Elementwise, AliasMode Mode, bool Masked,
@@ -278,7 +279,8 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
                 snapshot_input<Masked && i != last>(in, tmp,
                                                     std::get<last>(views));
 
-                if constexpr (direct_view<in_t>) {
+                if constexpr (direct_view<in_t> &&
+                              !is_padded_layout_v<typename in_t::layout_type>) {
                     using mapping_t = typename in_t::mapping_type;
                     const in_t packed(data, mapping_t(tmp.mapping()));
                     with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
@@ -355,9 +357,9 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
 // Only library kernels with a read-before-write contract can omit that copy.
 template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
           bool Masked, std::size_t... uranks, bool... input>
-constexpr auto dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
-                              std::integer_sequence<bool, input...> flags,
-                              auto &&...ios) {
+constexpr auto
+dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
+               std::integer_sequence<bool, input...> flags, auto &&...ios) {
     static_assert(sizeof...(uranks) == sizeof...(ios));
     bool completed = true;
     const auto run = [&](auto &&...args) {
@@ -387,9 +389,9 @@ using scalar_ranks = std::index_sequence<(static_cast<void>(input), 0)...>;
 // Without role flags only const elements are known to be inputs. Reject
 // overlapping writable arguments rather than guessing which one to copy.
 template <typename... Ts>
-using inferred_roles = std::integer_sequence<
-    bool, std::is_const_v<typename decltype(to_mdspan(
-              std::declval<Ts>()))::element_type>...>;
+using inferred_roles =
+    std::integer_sequence<bool, std::is_const_v<typename decltype(to_mdspan(
+                                    std::declval<Ts>()))::element_type>...>;
 
 } // namespace detail
 
@@ -447,14 +449,16 @@ constexpr void batch(auto &&ufunc, auto &&...ios) {
 }
 
 template <AliasMode mode, bool... input>
-[[nodiscard]] constexpr bool masked_batch_while(
-    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+[[nodiscard]] constexpr bool
+masked_batch_while(auto &&ufunc, std::integer_sequence<bool, input...> flags,
+                   auto &&...ios) {
     return detail::dispatch_batch<Backend::NATIVE, mode, true, true, true>(
         std::forward<decltype(ufunc)>(ufunc), detail::scalar_ranks<input...>{},
         flags, std::forward<decltype(ios)>(ios)...);
 }
 
-template <AliasMode mode = AliasMode::AUTO, std::size_t... uranks, bool... input>
+template <AliasMode mode = AliasMode::AUTO, std::size_t... uranks,
+          bool... input>
 [[nodiscard]] constexpr bool
 batch_while(auto &&ufunc, std::index_sequence<uranks...> ranks,
             std::integer_sequence<bool, input...> flags, auto &&...ios) {
@@ -464,8 +468,9 @@ batch_while(auto &&ufunc, std::index_sequence<uranks...> ranks,
 }
 
 template <AliasMode mode = AliasMode::AUTO, bool... input>
-[[nodiscard]] constexpr bool batch_while(
-    auto &&ufunc, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+[[nodiscard]] constexpr bool
+batch_while(auto &&ufunc, std::integer_sequence<bool, input...> flags,
+            auto &&...ios) {
     return batch_while<mode>(std::forward<decltype(ufunc)>(ufunc),
                              detail::scalar_ranks<input...>{}, flags,
                              std::forward<decltype(ios)>(ios)...);
