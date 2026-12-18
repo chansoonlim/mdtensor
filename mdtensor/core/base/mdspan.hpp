@@ -32,37 +32,58 @@ namespace mdtensor::core {
     }
 }
 
+namespace detail {
+
+// Accessors need not provide a const rebind. Delegate indexing and handle
+// offsets to the original policy, including its state on sliced views.
+template <typename Accessor> struct read_only_accessor {
+    using element_type = const typename Accessor::element_type;
+    using data_handle_type = typename Accessor::data_handle_type;
+    using offset_policy = read_only_accessor<typename Accessor::offset_policy>;
+    // Materialize proxy results instead of returning a dangling reference.
+    using reference = std::conditional_t<
+        std::same_as<typename Accessor::reference,
+                     typename Accessor::element_type &>,
+        element_type &, std::remove_cv_t<element_type>>;
+
+    [[no_unique_address]] Accessor base;
+
+    constexpr explicit read_only_accessor(const Accessor &a) : base(a) {}
+
+    template <typename Other>
+        requires std::constructible_from<Accessor, const Other &>
+    constexpr read_only_accessor(const read_only_accessor<Other> &a)
+        : base(a.base) {}
+
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return base.access(p, i);
+    }
+
+    constexpr auto offset(data_handle_type p, std::size_t i) const {
+        return base.offset(p, i);
+    }
+};
+
+} // namespace detail
+
 [[nodiscard]] constexpr auto to_const_mdspan(auto &&in) {
-    if constexpr (mdspan_c<decltype(in)>) {
-        if constexpr (std::is_const_v<typename std::remove_reference_t<
-                          decltype(in)>::element_type>) {
-            // If the input is already a const mdspan, just return it as-is
-            return std::forward<decltype(in)>(in);
+    const auto view = to_mdspan(std::forward<decltype(in)>(in));
+    using view_t = std::remove_cvref_t<decltype(view)>;
+    using element_t = typename view_t::element_type;
+    using accessor_t = typename view_t::accessor_type;
 
-        } else {
-            // If the input is a non-const mdspan,
-            // create a new const mdspan with the same data handle and mapping
-            using in_t = std::remove_cvref_t<decltype(in)>;
-
-            return mdspan<
-                const typename in_t::value_type, typename in_t::extents_type,
-                typename in_t::layout_type,
-                stdex::default_accessor<const typename in_t::value_type>>(
-                in.data_handle(), in.mapping(), {});
-        }
+    if constexpr (std::is_const_v<element_t>) {
+        return view;
 
     } else {
-        // If the input is not an mdspan,
-        // create a new const mdspan with the same data handle and mapping
-        auto mds = to_mdspan(std::forward<decltype(in)>(in));
+        using const_accessor_t = std::conditional_t<
+            std::same_as<accessor_t, stdex::default_accessor<element_t>>,
+            stdex::default_accessor<const element_t>,
+            detail::read_only_accessor<accessor_t>>;
 
-        using mds_t = std::remove_cvref_t<decltype(mds)>;
-
-        return mdspan<
-            const typename mds_t::value_type, typename mds_t::extents_type,
-            typename mds_t::layout_type,
-            stdex::default_accessor<const typename mds_t::value_type>>(
-            mds.data_handle(), mds.mapping(), {});
+        return mdspan<const element_t, typename view_t::extents_type,
+                      typename view_t::layout_type, const_accessor_t>{
+            view.data_handle(), view.mapping(), const_accessor_t{view.accessor()}};
     }
 }
 

@@ -41,7 +41,8 @@ namespace mdtensor::core {
         return mdspan<typename in_mds_t::element_type, exts_t,
                       stdex::layout_stride, typename in_mds_t::accessor_type>{
             in_mds.data_handle(),
-            stdex::layout_stride::mapping{exts, new_strides}};
+            stdex::layout_stride::mapping{exts, new_strides},
+            in_mds.accessor()};
 
     } else {
         using index_t = typename exts_t::index_type;
@@ -97,7 +98,8 @@ namespace mdtensor::core {
         return mdspan<typename in_mds_t::element_type, exts_t,
                       stdex::layout_stride, typename in_mds_t::accessor_type>{
             in_mds.data_handle(),
-            stdex::layout_stride::mapping{exts, new_strides}};
+            stdex::layout_stride::mapping{exts, new_strides},
+            in_mds.accessor()};
     }
 }
 

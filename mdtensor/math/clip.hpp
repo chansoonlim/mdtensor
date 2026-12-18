@@ -65,7 +65,7 @@ clip(const core::arithmetic_tensor_c auto &in, const min_t &min = std::nullopt,
         core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
         min_mds, max_mds, where_mds, out);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
         [](auto &&...elems) { ufunc::clip_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, true, false, true>{}, in_mds,
         min_mds, max_mds, out_md, where_mds);

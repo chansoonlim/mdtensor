@@ -68,7 +68,8 @@ template <std::integral axes_t, axes_t... axes>
                             core::stdex::layout_stride,
                             typename in_mds_t::accessor_type>{
             in_mds.data_handle(),
-            core::stdex::layout_stride::mapping{new_extents, new_strides}};
+            core::stdex::layout_stride::mapping{new_extents, new_strides},
+            in_mds.accessor()};
     }
 }
 

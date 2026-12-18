@@ -89,7 +89,8 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 
-    core::batch<core::Backend::NATIVE, core::alias_mode_v<out_t>>(
+    core::elementwise_batch<core::Backend::NATIVE,
+                            core::alias_mode_v<out_t>>(
         [&](auto &&...elems) {
             ufunc::randint_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);

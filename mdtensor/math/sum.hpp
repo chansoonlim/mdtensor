@@ -47,7 +47,7 @@ template <typename dtype = void, bool keepdims = false,
     auto init = full_like<bool, backend>(out_md, false);
 
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
-    core::detail::reduce_with_init<keepdims, false, policy>(
+    core::detail::reduce_masked<keepdims, backend, policy>(
         [&] {
             if constexpr (!core::nullopt_t_c<initial_t>) {
                 static_cast<void>(full<calc_t, backend, policy>(
@@ -55,27 +55,21 @@ template <typename dtype = void, bool keepdims = false,
                 fill<backend>(init, true);
             }
         },
-        [&](auto &&...elems) {
-            core::batch<backend, core::AliasMode::NO_ALIAS>(
-                [](const auto &in_u, auto &out_u, auto &init_u,
-                   const auto &where_u) {
-                    if (core::initialize_ufunc(init_u, where_u)) {
-                        out_u = static_cast<calc_t>(in_u);
-                    } else {
-                        ufunc::add_ufunc<calc_t>(in_u, out_u, out_u, where_u);
-                    }
-                },
-                std::integer_sequence<bool, true, false, false, true>{},
-                std::forward<decltype(elems)>(elems)...);
+        [](const auto &in_u, auto &out_u, auto &init_u,
+           const auto &where_u) {
+            if (core::initialize_ufunc(init_u, where_u)) {
+                out_u = static_cast<calc_t>(in_u);
+            } else {
+                ufunc::add_ufunc<calc_t>(in_u, out_u, out_u, where_u);
+            }
         },
         std::integer_sequence<axes_t, axes...>{},
-        std::index_sequence<0, 0, 0, 0>{},
         std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
         core::detail::scratch_output{init}, mask);
 
     // Empty and fully masked slices have the additive identity.
     if constexpr (core::nullopt_t_c<initial_t>) {
-        core::batch<backend>(
+        core::detail::batch_slice<backend>(
             [](auto &value, const auto &initialized) {
                 if (!initialized) {
                     value = calc_t{0};

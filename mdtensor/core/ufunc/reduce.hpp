@@ -204,8 +204,8 @@ reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
     }(std::make_index_sequence<sizeof...(ios)>{});
 }
 
-template <bool keepdims, bool has_escape, AliasMode mode, typename Axes,
-          typename Ranks, bool... input>
+template <bool keepdims, bool has_escape, AliasMode mode, bool masked = false,
+          typename Axes, typename Ranks, bool... input>
 constexpr auto
 reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
                  std::integer_sequence<bool, input...> flags, auto &&...ios) {
@@ -222,10 +222,31 @@ reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
         }
     };
 
-    with_safe_ios<false, mode>(flags, run, std::forward<decltype(ios)>(ios)...);
+    with_safe_ios<false, mode, masked>(
+        flags, run, std::forward<decltype(ios)>(ios)...);
     if constexpr (has_escape) {
         return completed;
     }
+}
+
+// Built-in reductions have already protected the inputs and broadcast the
+// mask. Each remaining slice and the output have the same shape.
+template <Backend backend>
+constexpr void batch_slice(auto &&func, auto &&first, auto &&...rest) {
+    constexpr auto rank = decltype(to_mdspan(first))::rank();
+    batch_impl<backend, rank>(std::forward<decltype(func)>(func), first,
+                              rest...);
+}
+
+template <bool keepdims, Backend backend, AliasMode mode, typename Axes,
+          bool... input>
+constexpr void reduce_masked(auto &&prepare, auto &&func, Axes axes,
+                             std::integer_sequence<bool, input...> flags,
+                             auto &&...ios) {
+    reduce_with_init<keepdims, false, mode, true>(
+        std::forward<decltype(prepare)>(prepare),
+        [&](auto &&...elems) { batch_slice<backend>(func, elems...); }, axes,
+        scalar_ranks<input...>{}, flags, std::forward<decltype(ios)>(ios)...);
 }
 
 } // namespace detail

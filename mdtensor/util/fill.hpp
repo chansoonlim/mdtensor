@@ -22,7 +22,7 @@ constexpr void fill_ufunc(core::arithmetic_c auto &out,
 } // namespace ufunc
 
 template <core::Backend backend = core::Backend::AUTO>
-constexpr void fill(auto &&out, const core::arithmetic_c auto &val) {
+constexpr void fill(auto &&out, const core::arithmetic_c auto val) {
     const auto out_mds =
         core::to_output_mdspan(core::forward_output<decltype(out)>(out));
 

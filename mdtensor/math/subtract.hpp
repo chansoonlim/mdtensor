@@ -68,7 +68,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
         in1_mds, in2_mds, where_mds, out);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
         [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
         in2_mds, out_md, where_mds);

@@ -44,15 +44,9 @@ constexpr void copyto(auto &&dst, auto &&src,
     using calc_t =
         core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
 
-    if constexpr (core::alias_output_c<decltype(dst)> ||
-                  mode != core::AliasMode::AUTO) {
-        core::assert_same_extents(
-            dst_mds.extents(),
-            core::get_broadcast_extents(std::index_sequence<0, 0, 0>{}, dst_mds,
-                                        src_mds, core::to_mdspan(where)));
-    }
-
-    core::batch<backend, core::alias_mode_v<decltype(dst), mode>>(
+    // The common batch path checks the destination shape in every mode.
+    constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
+    core::elementwise_batch<backend, policy, true>(
         [](auto &&...elems) {
             ufunc::copyto_ufunc<calc_t>(
                 std::forward<decltype(elems)>(elems)...);

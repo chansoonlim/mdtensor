@@ -12,8 +12,8 @@
 #include <optional>
 #include <utility>
 
+#include "../creation/full_like.hpp"
 #include "../logic/isnan.hpp"
-#include "../logic/logical_and.hpp"
 #include "../logic/logical_not.hpp"
 #include "max.hpp"
 
@@ -32,11 +32,13 @@ template <typename dtype = void, bool keepdims = false,
                                     const where_t &where = std::nullopt) {
     const auto in_mds = core::ufunc_input(in);
     const auto mask = [&]() {
-        const auto valid = logical_not(isnan(in_mds));
         if constexpr (core::nullopt_t_c<where_t>) {
-            return valid;
+            return logical_not(isnan(in_mds));
         } else {
-            return logical_and(valid, where);
+            // Excluded elements may be uninitialized, including in constexpr.
+            auto invalid = full_like<bool>(in_mds, true);
+            static_cast<void>(isnan(in_mds, invalid, where));
+            return logical_not(invalid);
         }
     }();
 

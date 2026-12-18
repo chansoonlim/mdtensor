@@ -33,11 +33,10 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
     if constexpr (sizeof...(axes) == 0 && !keepdims &&
-                  core::nullopt_t_c<out_t> &&
-                  policy != core::AliasMode::ALWAYS_COPY) {
+                  core::nullopt_t_c<out_t>) {
         bool init = false;
 
-        const bool is_all_false = core::batch_while(
+        const bool is_all_false = core::masked_batch_while<policy>(
             [&](auto &&in_u, auto &&where_u) {
                 static_cast<void>(core::initialize_ufunc(init, where_u));
 
@@ -66,28 +65,24 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 
         auto init = full_like<bool>(out_md, false);
 
-        core::reduce<keepdims, false, policy>(
-            [&](auto &&...elems) {
-                core::batch<backend, core::AliasMode::NO_ALIAS>(
-                    [](auto &&in_u, auto &&out_u, auto &&init_u,
-                       auto &&where_u) {
-                        if (core::initialize_ufunc(
-                                std::forward<decltype(init_u)>(init_u),
-                                std::forward<decltype(where_u)>(where_u))) {
-                            ufunc::copy_ufunc<bool>(
-                                std::forward<decltype(in_u)>(in_u),
-                                std::forward<decltype(out_u)>(out_u));
+        core::detail::reduce_masked<keepdims, backend, policy>(
+            [] {},
+            [](auto &&in_u, auto &&out_u, auto &&init_u,
+               auto &&where_u) {
+                if (core::initialize_ufunc(
+                        std::forward<decltype(init_u)>(init_u),
+                        std::forward<decltype(where_u)>(where_u))) {
+                    ufunc::copy_ufunc<bool>(
+                        std::forward<decltype(in_u)>(in_u),
+                        std::forward<decltype(out_u)>(out_u));
 
-                        } else {
-                            ufunc::logical_or_ufunc(
-                                std::forward<decltype(in_u)>(in_u),
-                                std::forward<decltype(out_u)>(out_u),
-                                std::forward<decltype(out_u)>(out_u),
-                                std::forward<decltype(where_u)>(where_u));
-                        }
-                    },
-                    std::integer_sequence<bool, true, false, false, true>{},
-                    std::forward<decltype(elems)>(elems)...);
+                } else {
+                    ufunc::logical_or_ufunc(
+                        std::forward<decltype(in_u)>(in_u),
+                        std::forward<decltype(out_u)>(out_u),
+                        std::forward<decltype(out_u)>(out_u),
+                        std::forward<decltype(where_u)>(where_u));
+                }
             },
             std::integer_sequence<axes_t, axes...>{},
             std::integer_sequence<bool, true, false, false, true>{}, in_mds,

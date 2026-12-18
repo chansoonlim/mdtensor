@@ -57,7 +57,7 @@ template <typename dtype = std::int8_t,
         core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
         where_mds, out);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
         [](auto &&...elems) { ufunc::sign_ufunc<calc_t>(elems...); },
         std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
         where_mds);

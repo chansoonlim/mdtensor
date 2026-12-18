@@ -94,8 +94,14 @@ template <std::size_t... uranks, bool... bcast>
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             const auto get_broadcasted = [&]<std::size_t I>() {
                 if constexpr (!bc[I]) {
-                    // change to mdspan without broadcasting
-                    return std::get<I>(ios_mds);
+                    // A writable view cannot expand to the batch shape.
+                    // Its trailing kernel dimensions do not participate.
+                    const auto &out = std::get<I>(ios_mds);
+                    constexpr auto rank = std::remove_cvref_t<
+                        decltype(out)>::rank() - ur[I];
+                    assert_same_extents(
+                        bexts, slice_extents_from_left<rank>(out.extents()));
+                    return out;
 
                 } else if constexpr (bexts_t::rank() == 0) {
                     // change to const mdspan without broadcasting
