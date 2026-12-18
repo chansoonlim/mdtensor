@@ -156,4 +156,69 @@ TEST(BooleanLinalg, EigenReportsSingularityPerMatrix) {
 }
 #endif
 
+TEST(BooleanLinalg, RejectsNumericallyZeroFinalPivot) {
+    // The third and fourth columns sum to the fifth plus the sixth.
+    // In double precision the last pivot is about -1.11e-16.
+    const Matrix a{{1, 1, 0, 1, 0, 1,
+                    0, 1, 1, 0, 0, 1,
+                    1, 0, 1, 0, 0, 1,
+                    1, 0, 0, 0, 0, 0,
+                    1, 0, 1, 1, 1, 1,
+                    0, 0, 1, 1, 1, 1}, 6, 6};
+    const auto b = md::ones<bool>(6);
+    EXPECT_FALSE(md::linalg::inv(a).second);
+    EXPECT_FALSE(md::linalg::solve(a, b).second);
+    EXPECT_FALSE(md::linalg::solve(a, md::eye<double>(6)).second);
+    EXPECT_FALSE(md::linalg::inv<float>(a).second);
+    EXPECT_FALSE(md::linalg::solve<float>(a, b).second);
+#ifdef MDTENSOR_USE_EIGEN
+    EXPECT_FALSE((md::linalg::inv<void, md::Backend::EIGEN>(a).second));
+#endif
+}
+
+TEST(BooleanLinalg, PivotCheckIsRelativeToEachBatchMember) {
+    using Shape = md::extents<std::size_t, md::dyn, 2, 2>;
+    const md::tensor<double, Shape> a{
+        {1e-120, 0., 0., 1e-120, 1., 1., 1., 1., 1e120, 0., 0., 1e120},
+        Shape{3}};
+    const Vector b{{1., 2.}, 2};
+    const auto [x, solved] = md::linalg::solve(a, b);
+    const auto [inv, valid] = md::linalg::inv(a);
+    ASSERT_TRUE(valid(0) && !valid(1) && valid(2));
+    ASSERT_TRUE(md::array_equal(valid, solved));
+    for (const std::size_t i : {0u, 2u}) {
+        EXPECT_NEAR(x(i, 1) * a(i, 1, 1), 2., 1e-12);
+        EXPECT_NEAR(inv(i, 0, 0) * a(i, 0, 0), 1., 1e-12);
+    }
+}
+
+TEST(BooleanLinalg, IntegralDtypePreservesFractionalEliminationSteps) {
+    const Matrix a{{1, 0, 1, 1, 0, 1, 1, 0,
+                    1, 1, 0, 0, 1, 0, 0, 0}, 4, 4};
+    const auto id = md::eye<int>(4);
+    const auto [inv, valid] = md::linalg::inv<int>(a);
+    const auto [x, solved] = md::linalg::solve<int>(a, id);
+    static_assert(std::is_same_v<typename decltype(inv)::value_type, double>);
+    static_assert(std::is_same_v<typename decltype(x)::value_type, double>);
+    ASSERT_TRUE(valid && solved);
+    EXPECT_TRUE(md::array_equal(md::linalg::matmul(a, inv), id));
+    EXPECT_TRUE(md::array_equal(md::linalg::matmul(a, x), id));
+
+    const auto [p, l, u] = md::linalg::lu<false, false, int>(a);
+    static_assert(std::is_same_v<typename decltype(l)::value_type, double>);
+    EXPECT_TRUE(md::array_equal(md::linalg::matmul(
+                                    p, md::linalg::matmul(l, u)), a));
+}
+
+TEST(BooleanLinalg, InferredIntegerInputPreservesFractionalAnswer) {
+    constexpr md::tensor<int, md::extents<std::size_t, 2, 2>> a{{2, 0, 0, 4}};
+    constexpr auto inverse = md::linalg::inv(a);
+    static_assert(inverse.second && inverse.first(0, 0) == 0.5 &&
+                  inverse.first(1, 1) == 0.25);
+    constexpr md::tensor<int, md::extents<std::size_t, 2>> b{{1, 1}};
+    constexpr auto result = md::linalg::solve<int>(a, b);
+    static_assert(result.second && result.first(0) == 0.5 &&
+                  result.first(1) == 0.25);
+}
+
 } // namespace

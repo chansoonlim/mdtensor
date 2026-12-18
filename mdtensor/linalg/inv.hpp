@@ -15,6 +15,8 @@
 #include "../manipulation/copyto.hpp"
 #include "../math/absolute.hpp"
 
+#include "detail/factorization.hpp"
+
 #ifdef MDTENSOR_USE_EIGEN
 #include "../core/external/eigen/eigen.hpp"
 #endif
@@ -22,7 +24,7 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 [[nodiscard]] constexpr bool inv_ufunc_native(auto &&in, auto &&out) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto out_mds =
@@ -44,6 +46,7 @@ template <core::arithmetic_c calc_t>
     using index_t = typename decltype(in_mds)::index_type;
 
     auto in_copy = copy<calc_t>(in_mds);
+    const auto tolerance = detail::pivot_tolerance<calc_t>(in_copy);
     static_cast<void>(eye<calc_t>(out_mds.extents(), 0, out_mds));
 
     for (index_t i = 0; i < in_mds.extent(0); i++) {
@@ -59,8 +62,7 @@ template <core::arithmetic_c calc_t>
             }
         }
 
-        if (max_abs == 0) {
-            // Handle error: singular matrix (no inverse)
+        if (!detail::usable_pivot(max_abs, tolerance)) {
             return false;
         }
 
@@ -101,7 +103,7 @@ template <core::arithmetic_c calc_t>
 
 #ifdef MDTENSOR_USE_EIGEN
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 [[nodiscard]] constexpr bool inv_ufunc_eigen(auto &&in, auto &&out) {
     const auto ein =
         core::eigen::to_eigen_matrix(std::forward<decltype(in)>(in));
@@ -129,7 +131,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_output_like<calc_t>(
         core::forward_output<out_t>(out), in_mds);

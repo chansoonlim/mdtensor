@@ -9,8 +9,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <type_traits>
+
 #include "../core/core.hpp"
-#include "../manipulation/expand_dims.hpp"
+#include "../math/add.hpp"
+#include "../math/multiply.hpp"
 
 #include "matvec.hpp"
 #include "vecmat.hpp"
@@ -50,6 +54,13 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
 #ifdef MDTENSOR_USE_EIGEN
 
+template <core::floating_c calc_t>
+[[nodiscard]] inline calc_t dot_ufunc_eigen(const auto &x, const auto &y) {
+    const auto a = core::eigen::to_eigen_vector(x);
+    const auto b = core::eigen::to_eigen_vector(y);
+    return a.template cast<calc_t>().dot(b.template cast<calc_t>());
+}
+
 template <core::arithmetic_c calc_t>
 inline void matmul_ufunc_eigen(auto &&in1, auto &&in2, auto &&out) {
     const auto ein1 = core::eigen::to_eigen_matrix(in1);
@@ -78,8 +89,47 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr bool is_in2_mds_1d = (decltype(in2_mds)::rank() == 1);
 
     if constexpr (is_in1_mds_1d && is_in2_mds_1d) {
-        return matvec<dtype, backend, mode>(expand_dims<-1>(in1_mds), in2_mds,
-                                            std::forward<decltype(out)>(out));
+        core::assert_same_extents(in1_mds.extents(), in2_mds.extents());
+        using calc_t =
+            core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
+
+        auto out_md = core::resolve_output<calc_t>(
+            core::forward_output<out_t>(out), core::extents<std::uint8_t>{});
+
+        // A single scalar is written only after both vectors have been read.
+        // Only an explicit ALWAYS_COPY policy needs to stage the inputs.
+        constexpr auto policy = core::alias_mode_v<out_t, mode>;
+        constexpr auto staging = policy == core::AliasMode::AUTO
+                                     ? core::AliasMode::NO_ALIAS
+                                     : policy;
+        core::batch<backend, staging>(
+            [](const auto &x, const auto &y, auto &&result) {
+#ifdef MDTENSOR_USE_EIGEN
+                if constexpr (backend == core::Backend::EIGEN &&
+                              core::floating_c<calc_t>) {
+                    if (!std::is_constant_evaluated() && x.extent(0) != 0) {
+                        result = ufunc::dot_ufunc_eigen<calc_t>(x, y);
+                        return;
+                    }
+                }
+#endif
+                using index_t =
+                    typename std::remove_cvref_t<decltype(x)>::index_type;
+                calc_t acc{};
+                for (index_t i = 0; i < x.extent(0); ++i) {
+                    calc_t term{};
+                    mdtensor::ufunc::multiply_ufunc<calc_t>(x(i), y(i), term,
+                                                            std::nullopt);
+                    mdtensor::ufunc::add_ufunc<calc_t>(acc, term, acc,
+                                                       std::nullopt);
+                }
+                result = acc;
+            },
+            std::index_sequence<1, 1, 0>{},
+            std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
+            out_md);
+
+        return out_md;
 
     } else if constexpr (is_in1_mds_1d && !is_in2_mds_1d) {
         return vecmat<dtype, backend, mode>(in1_mds, in2_mds,

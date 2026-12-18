@@ -12,12 +12,13 @@
 #include "../creation/empty_like.hpp"
 #include "../manipulation/copyto.hpp"
 
+#include "detail/factorization.hpp"
 #include "lu.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 [[nodiscard]] constexpr bool solve_ufunc(auto &&a, auto &&b, auto &&x) {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
@@ -45,9 +46,10 @@ template <core::arithmetic_c calc_t>
     // LU decomposition of A
     const auto [p_indices, l, u] = lu_p_indices<calc_t>(a_mds);
 
-    // check singularity
+    // Check the diagonal once, before substitution for any right-hand side.
+    const auto tolerance = detail::pivot_tolerance<calc_t>(a_mds);
     for (index_t idx = 0; idx < n; idx++) {
-        if (u(idx, idx) == 0) {
+        if (!detail::usable_pivot(u(idx, idx), tolerance)) {
             return false;
         }
     }
@@ -71,10 +73,6 @@ template <core::arithmetic_c calc_t>
 
             for (index_t jdx = i; jdx < n; jdx++) {
                 x_mds(idx) -= u(idx, jdx) * x_mds(jdx);
-            }
-
-            if (u(idx, idx) == 0) {
-                return false;
             }
 
             x_mds(idx) /= u(idx, idx);
@@ -106,10 +104,6 @@ template <core::arithmetic_c calc_t>
                     x_mds(idx, rhs) -= u(idx, jdx) * x_mds(jdx, rhs);
                 }
 
-                if (u(idx, idx) == 0) {
-                    return false;
-                }
-
                 x_mds(idx, rhs) /= u(idx, idx);
             }
         }
@@ -129,7 +123,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
 
     using calc_t =
-        core::linalg_calc_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
+        detail::factorization_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
 
     constexpr std::size_t rhs_rank = decltype(b_mds)::rank() == 1 ? 1 : 2;
 

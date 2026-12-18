@@ -17,10 +17,12 @@
 #include "../creation/empty.hpp"
 #include "../math/absolute.hpp"
 
+#include "detail/factorization.hpp"
+
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
                                   auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -75,7 +77,6 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
             std::swap(row_order(i), row_order(pivot_row));
         }
 
-        // no multiplier can be formed
         if (max_abs == 0) {
             continue;
         }
@@ -126,7 +127,7 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     }
 }
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto p_mds = core::to_output_mdspan(std::forward<decltype(p)>(p));
@@ -151,7 +152,7 @@ constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
     }
 }
 
-template <core::arithmetic_c calc_t>
+template <core::floating_c calc_t>
 constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto pl_mds = core::to_output_mdspan(std::forward<decltype(pl)>(pl));
@@ -197,8 +198,7 @@ namespace detail {
 
 // Preserve the value category of each output so a temporary tuple of
 // owning tensors cannot leave dangling views in the result.
-template <typename T>
-[[nodiscard]] constexpr auto lu_output(T &&out) {
+template <typename T> [[nodiscard]] constexpr auto lu_output(T &&out) {
     if constexpr (core::nullopt_t_c<T>) {
         return std::nullopt;
 
@@ -210,7 +210,8 @@ template <typename T>
 // Row numbers are independent of the scalar type used for L and U.
 // Retain caller-supplied numeric buffers if every row index fits exactly.
 template <typename index_t>
-[[nodiscard]] constexpr auto lu_indices(auto &out, const auto &exts, index_t m) {
+[[nodiscard]] constexpr auto lu_indices(auto &out, const auto &exts,
+                                        index_t m) {
     if constexpr (core::nullopt_t_c<decltype(out)>) {
         return core::make_tensor<index_t>(exts);
     } else {
@@ -227,7 +228,8 @@ template <typename index_t>
                 }
             }();
             if (m > 0 && m - 1 > last) {
-                throw std::invalid_argument("LU permutation index out of range.");
+                throw std::invalid_argument(
+                    "LU permutation index out of range.");
             }
         }
         return core::resolve_output<value_t>(out, exts);
@@ -247,16 +249,18 @@ template <typename calc_t, core::extents_c p_exts_t>
             return outputs;
         }
     }();
-    auto perm = [&] {
+
+    auto perm = [&](auto &dst) {
         const auto exts = core::compose_extents(batch, p);
         if constexpr (p_exts_t::rank() == 1) {
-            return lu_indices(p_out, exts, p.extent(0));
-        } else if constexpr (core::nullopt_t_c<decltype(p_out)>) {
+            return lu_indices(dst, exts, p.extent(0));
+        } else if constexpr (core::nullopt_t_c<decltype(dst)>) {
             return core::make_tensor<calc_t>(exts);
         } else {
-            return core::resolve_output<bool>(p_out, exts);
+            return core::resolve_output<bool>(dst, exts);
         }
-    }();
+    }(p_out);
+
     return std::tuple{
         std::move(perm),
         core::resolve_output<calc_t>(l_out, core::compose_extents(batch, l)),
@@ -313,7 +317,7 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
@@ -362,7 +366,7 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
@@ -411,7 +415,7 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     const index_t n = in_mds.extent(rank - 1);
     const index_t k = m < n ? m : n;
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
         detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
