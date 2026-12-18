@@ -31,7 +31,7 @@ mdtensor는 다음을 제공합니다.
 
 ---
 
-## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/hr77doW34))
+## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/4MWcj47Kv))
 
 ### 1. Compile-time addition with broadcast
 ```cpp
@@ -40,16 +40,16 @@ mdtensor는 다음을 제공합니다.
 #include "mdtensor/mdtensor.hpp"
 
 namespace md = mdtensor;
+using namespace md::operators;
 
 int main() {
     constexpr auto a = md::full<int>(md::extents<std::size_t, 3, 1, 2>{}, 1);
     constexpr auto b = md::full<int>(md::extents<std::size_t, 2, 1>{}, 2);
-    constexpr auto c = md::add(a, b);
+    constexpr auto c = a + b;
 
-    constexpr auto c_expect =
-        md::full<int>(md::extents<std::size_t, 3, 2, 2>{}, 3);
+    constexpr auto c_expect = md::full<int>(md::extents<std::size_t, 3, 2, 2>{}, 3);
 
-    constexpr bool is_allclose = md::allclose(c, c_expect);
+    constexpr bool is_allclose = md::all(c == c_expect);
 
     std::cout << "a extents: " << md::to_string(a.extents()) << std::endl;
     std::cout << "a: " << md::to_string(a) << std::endl << std::endl;
