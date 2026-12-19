@@ -13,6 +13,7 @@ def mdtensor_cc_test(name = "main", srcs = ["main.cpp"], deps = [], copts = []):
         deps = [
             "@googletest//:gtest_main",
             "//:mdtensor",
+            "//tests/common:gtest",
         ] + deps,
     )
 

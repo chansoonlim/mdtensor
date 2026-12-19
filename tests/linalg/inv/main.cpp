@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -16,7 +16,6 @@
 #include "mdtensor/creation/eye.hpp"
 #include "mdtensor/linalg/inv.hpp"
 #include "mdtensor/linalg/matmul.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -29,15 +28,13 @@ TEST(run_time, 1) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 3, 4}};
     const auto [a_inv, valid] = md::linalg::inv(a);
 
-    EXPECT_TRUE(md::allclose(
-        a_inv,
-        md::tensor<value_t, md::extents<index_t, 2, 2>>{{-2, 1, 1.5, -0.5}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {-2, 1, 1.5, -0.5}};
+    EXPECT_MD_ALLCLOSE(a_inv, expected);
 
-    EXPECT_TRUE(
-        md::allclose(md::linalg::matmul(a, a_inv), md::eye<value_t>(2)));
+    EXPECT_MD_ALLCLOSE(md::linalg::matmul(a, a_inv), md::eye<value_t>(2));
 
-    EXPECT_TRUE(
-        md::allclose(md::linalg::matmul(a_inv, a), md::eye<value_t>(2)));
+    EXPECT_MD_ALLCLOSE(md::linalg::matmul(a_inv, a), md::eye<value_t>(2));
 }
 
 TEST(run_time, 2) {
@@ -48,9 +45,9 @@ TEST(run_time, 2) {
         {1, 2, 3, 4, 1, 3, 3, 5}};
     const auto [a_inv, valid] = md::linalg::inv(a);
 
-    EXPECT_TRUE(
-        md::allclose(a_inv, md::tensor<value_t, md::extents<index_t, 2, 2, 2>>{
-                                {-2, 1, 1.5, -0.5, -1.25, 0.75, 0.75, -0.25}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2, 2>> expected{
+        {-2, 1, 1.5, -0.5, -1.25, 0.75, 0.75, -0.25}};
+    EXPECT_MD_ALLCLOSE(a_inv, expected);
 }
 
 TEST(run_time, 3) {
@@ -71,15 +68,15 @@ TEST(compile_time, 1) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 3, 4}};
     constexpr auto a_inv = std::get<0>(md::linalg::inv(a));
 
-    static_assert(md::allclose(
-        a_inv,
-        md::tensor<value_t, md::extents<index_t, 2, 2>>{{-2, 1, 1.5, -0.5}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {-2, 1, 1.5, -0.5}};
+    STATIC_ASSERT_MD_ALLCLOSE(a_inv, expected);
 
-    static_assert(
-        md::allclose(md::linalg::matmul(a, a_inv), md::eye<2, value_t>()));
+    STATIC_ASSERT_MD_ALLCLOSE(
+        md::linalg::matmul(a, a_inv), (md::eye<2, value_t>()));
 
-    static_assert(
-        md::allclose(md::linalg::matmul(a_inv, a), md::eye<2, value_t>()));
+    STATIC_ASSERT_MD_ALLCLOSE(
+        md::linalg::matmul(a_inv, a), (md::eye<2, value_t>()));
 }
 
 TEST(compile_time, 2) {
@@ -90,9 +87,9 @@ TEST(compile_time, 2) {
         {1, 2, 3, 4, 1, 3, 3, 5}};
     constexpr auto a_inv = std::get<0>(md::linalg::inv(a));
 
-    static_assert(
-        md::allclose(a_inv, md::tensor<value_t, md::extents<index_t, 2, 2, 2>>{
-                                {-2, 1, 1.5, -0.5, -1.25, 0.75, 0.75, -0.25}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2, 2>> expected{
+        {-2, 1, 1.5, -0.5, -1.25, 0.75, 0.75, -0.25}};
+    STATIC_ASSERT_MD_ALLCLOSE(a_inv, expected);
 }
 
 TEST(compile_time, 3) {

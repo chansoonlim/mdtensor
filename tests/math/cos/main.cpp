@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/cos.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -31,9 +30,9 @@ TEST(run_time, 1) {
 
     std::cout << "x_cos: " << md::to_string(x_cos) << std::endl;
 
-    ASSERT_TRUE(md::allclose(
-        x_cos,
-        md::tensor<value_t, md::extents<index_t, 3>>{{1, 6.12303177e-17, -1}}));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {1, 6.12303177e-17, -1}};
+    ASSERT_MD_ALLCLOSE(x_cos, expected);
 }
 
 #ifdef REAL_GCC // NOTE: std::cos is not constexpr in clang 16.
@@ -48,9 +47,9 @@ TEST(compile_time, 1) {
 
     std::cout << "x_cos: " << md::to_string(x_cos) << std::endl;
 
-    static_assert(md::allclose(
-        x_cos,
-        md::tensor<value_t, md::extents<index_t, 3>>{{1, 6.12303177e-17, -1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {1, 6.12303177e-17, -1}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_cos, expected);
 }
 
 #endif

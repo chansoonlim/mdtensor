@@ -1,0 +1,153 @@
+/**
+ * @file
+ * @brief Regression tests for tensor assertions and failure diagnostics.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+#include "tests/common/gtest.hpp"
+
+#include <gtest/gtest-spi.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+#ifdef MDTENSOR_USE_SINGLE_HEADER
+#include "mdtensor.hpp"
+#else
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/logic/less.hpp"
+#endif
+
+namespace {
+namespace md = mdtensor;
+using Shape = md::extents<std::size_t, 3>;
+using Vector = md::tensor<int, Shape>;
+constexpr Vector a{{1, 2, 3}}, b{{1, 4, 3}};
+
+TEST(TensorAssertions, ElementwiseOrderingAndWholeInequality) {
+    STATIC_ASSERT_MD_NE(a, b);
+    STATIC_ASSERT_MD_LE(a, b);
+    STATIC_ASSERT_MD_GE(b, a);
+    STATIC_ASSERT_MD_GT(a, 0u);
+    STATIC_ASSERT_MD_LT(-1, a);
+    EXPECT_MD_NE(a, b);
+    EXPECT_MD_GE(b, a);
+    EXPECT_MD_GT(a, 0);
+    ASSERT_MD_LE(a, b);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NE(a, a), "");
+    EXPECT_FATAL_FAILURE(ASSERT_MD_LT(a, b), "index=(0,)");
+
+    // The first element passes, but the remaining two fail.
+    constexpr Vector crossing{{2, 1, 0}};
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_LT(a, crossing), "index=(1,)");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_LT(a, crossing), "a < crossing");
+}
+
+TEST(TensorAssertions, StrictShapeAndScalarExpansion) {
+    constexpr md::tensor<int, md::extents<std::size_t, 1, 3>> row{{1, 2, 3}};
+    STATIC_ASSERT_MD_NE(a, row);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_EQ(a, row), "shape");
+    const md::tensor<int, md::dims<1>> x{{1, 2, 3}, 3}, limit{{4}, 1};
+    EXPECT_MD_LT(x, 4);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_LT(x, limit), "shape");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(x, limit, 10.0), "shape");
+}
+
+TEST(TensorAssertions, LogicalIndicesAndSingleEvaluation) {
+    using Layout = md::core::stdex::layout_stride;
+    const int data[]{1, -1, 2, -1, 3};
+    const md::mdspan<const int, Shape, Layout> view{
+        data, Layout::mapping{Shape{}, std::array<std::size_t, 1>{2}}};
+    ASSERT_MD_EQ(view, a);
+    int calls = 0;
+    const auto expected = [&] {
+        ++calls;
+        return b;
+    };
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_EQ(view, expected()), "index=(1,)");
+    EXPECT_EQ(calls, 1);
+    int tolerance = 0;
+    EXPECT_MD_NEAR(view, a, ++tolerance);
+    EXPECT_EQ(tolerance, 1);
+}
+
+TEST(TensorAssertions, ComparisonExpressionsRemainMasks) {
+    using namespace md::operators;
+    constexpr Vector limit{{2, 1, 3}};
+    static_assert(md::md_c<decltype(a < limit)>);
+    STATIC_ASSERT_MD_ANY(a < limit);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NONE(a < limit), "index=(0,)");
+
+    using Matrix = md::tensor<int, md::extents<std::size_t, 2, 2>>;
+    constexpr Matrix m{{1, 2, 3, 4}};
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_LT(m, 3), "index=(1, 0)");
+}
+
+TEST(TensorAssertions, SignedAndUnsignedBounds) {
+    constexpr auto n = std::int64_t{1} << 53;
+    constexpr md::tensor<std::int64_t, Shape> x{{-1, n, n + 1}};
+    constexpr md::tensor<std::uint64_t, Shape> y{{0, n + 1, n + 2}};
+    STATIC_ASSERT_MD_LT(x, y);
+    EXPECT_MD_LT(x, y);
+    EXPECT_MD_GT(y, x);
+}
+
+TEST(TensorAssertions, PrecisionAndTolerances) {
+    constexpr md::tensor<double, Shape> x{{1., 1.000000001, 1.}};
+    STATIC_ASSERT_MD_NEAR(x, 1., 1e-8);
+    STATIC_ASSERT_MD_ALLCLOSE(x, 1.);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_EQ(x, 1.), "1.000000001");
+    EXPECT_MD_ALLCLOSE(x, 1., 1e-8, 0.);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(x, 1., 0., 0.), "index=(1,)");
+
+    // In float the difference rounds down to 1. GoogleTest uses double.
+    constexpr md::tensor<float, Shape> f{{0.f, 1.f, 0.f}};
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(f, -0x1p-25f, 1.), "index=(1,)");
+}
+
+TEST(TensorAssertions, NonfiniteValues) {
+    constexpr auto inf = std::numeric_limits<double>::infinity();
+    constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr md::tensor<double, Shape> x{{inf, -inf, 0.}}, y{{inf, nan, 0.}};
+    STATIC_ASSERT_MD_EQ(x, x);
+    EXPECT_MD_NEAR(x, x, 0.);
+    EXPECT_MD_NE(y, y);
+    STATIC_ASSERT_MD_EQ_NAN(y, y);
+    EXPECT_MD_ALLCLOSE(y, y, 0., 0., true);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_GE(y, x), "index=(1,)");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(y, y), "index=(1,)");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(x, inf, 0.), "index=(1,)");
+}
+
+TEST(TensorAssertions, ExtremeAndInvalidTolerances) {
+    constexpr double max = std::numeric_limits<double>::max();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    STATIC_ASSERT_MD_NEAR(max, -max, inf);
+    static_assert(!md_test::compare<md_test::op::close>(
+                       max, -max, {1e-20, max}).passed());
+    static_assert(!md_test::compare<md_test::op::close>(
+                       1., 0., {inf, 0.}).passed());
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(a, a, -1.), "nonnegative");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(max, -max, 1e-20, max),
+                            "index=()");
+}
+
+TEST(TensorAssertions, MaskReductions) {
+    constexpr md::tensor<bool, Shape> mask{{true, false, true}};
+    constexpr md::tensor<bool, md::extents<std::size_t, 0>> empty{};
+    STATIC_ASSERT_MD_ANY(mask);
+    STATIC_ASSERT_MD_ALL(empty);
+    STATIC_ASSERT_MD_NONE(empty);
+    ASSERT_MD_ANY(mask);
+    EXPECT_MD_ALL(empty);
+    EXPECT_MD_NONE(empty);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ANY(empty), "no true element");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALL(mask), "index=(1,)");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NONE(mask), "index=(0,)");
+}
+} // namespace

@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +22,6 @@
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/creation/zeros.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/math/sum.hpp"
 #endif
 
@@ -87,7 +86,7 @@ TEST(BoolCount, InitialUsesAccumulatorTypeBeforeWidening) {
     auto out = md::full<double>(2, -9.);
     const auto ref = md::sum(x, axis, std::nullopt, 0.75, where);
     static_cast<void>(md::sum(x, axis, out, 0.75, where));
-    EXPECT_TRUE(md::array_equal(ref, out));
+    EXPECT_MD_EQ(ref, out);
     EXPECT_EQ(out(0), 0.);
     EXPECT_EQ(out(1), 1.);
 

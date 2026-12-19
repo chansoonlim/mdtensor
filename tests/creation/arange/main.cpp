@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -20,7 +20,6 @@
 #include "mdtensor/creation/arange.hpp"
 #include "mdtensor/creation/copy.hpp"
 #include "mdtensor/creation/zeros.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -29,9 +28,9 @@ namespace md = mdtensor;
 TEST(run_time, 1) {
     const auto out = md::arange<int>(0, 5, 0.5);
 
-    EXPECT_TRUE(
-        md::array_equal(out, md::tensor<int, md::extents<std::size_t, 10>>{
-                                 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}));
+    const md::tensor<int, md::extents<std::size_t, 10>> expected{
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -39,9 +38,9 @@ TEST(run_time, 1) {
 TEST(run_time, 2) {
     const auto out = md::arange<int>(-3, 3, 0.5);
 
-    EXPECT_TRUE(
-        md::array_equal(out, md::tensor<int, md::extents<std::size_t, 12>>{
-                                 {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8}}));
+    const md::tensor<int, md::extents<std::size_t, 12>> expected{
+        {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -51,8 +50,8 @@ TEST(run_time, 3) {
 
     static_assert(std::integral<typename decltype(out)::value_type>);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 3>>{{0, 1, 2}}));
+    const md::tensor<int, md::extents<std::uint8_t, 3>> expected{{0, 1, 2}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -62,8 +61,8 @@ TEST(run_time, 4) {
 
     static_assert(std::floating_point<typename decltype(out)::value_type>);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<float, md::extents<std::uint8_t, 3>>{{0, 1, 2}}));
+    const md::tensor<float, md::extents<std::uint8_t, 3>> expected{{0, 1, 2}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -71,8 +70,8 @@ TEST(run_time, 4) {
 TEST(run_time, 5) {
     const auto out = md::arange(3, 7);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 4>>{{3, 4, 5, 6}}));
+    const md::tensor<int, md::extents<std::uint8_t, 4>> expected{{3, 4, 5, 6}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -80,8 +79,8 @@ TEST(run_time, 5) {
 TEST(run_time, 6) {
     const auto out = md::arange(3, 7, 2);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 2>>{{3, 5}}));
+    const md::tensor<int, md::extents<std::uint8_t, 2>> expected{{3, 5}};
+    EXPECT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -89,9 +88,9 @@ TEST(run_time, 6) {
 TEST(compile_time, 1) {
     constexpr auto out = md::arange<10, int>(0, 0.5);
 
-    static_assert(
-        md::array_equal(out, md::tensor<int, md::extents<std::size_t, 10>>{
-                                 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}));
+    constexpr md::tensor<int, md::extents<std::size_t, 10>> expected{
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -99,9 +98,9 @@ TEST(compile_time, 1) {
 TEST(compile_time, 2) {
     constexpr auto out = md::arange<12, int>(-3, 0.5);
 
-    static_assert(
-        md::array_equal(out, md::tensor<int, md::extents<std::size_t, 12>>{
-                                 {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8}}));
+    constexpr md::tensor<int, md::extents<std::size_t, 12>> expected{
+        {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -111,8 +110,8 @@ TEST(compile_time, 3) {
 
     static_assert(std::integral<typename decltype(out)::value_type>);
 
-    static_assert(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 3>>{{0, 1, 2}}));
+    constexpr md::tensor<int, md::extents<std::uint8_t, 3>> expected{{0, 1, 2}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -122,8 +121,9 @@ TEST(compile_time, 4) {
 
     static_assert(std::floating_point<typename decltype(out)::value_type>);
 
-    static_assert(md::array_equal(
-        out, md::tensor<float, md::extents<std::uint8_t, 3>>{{0, 1, 2}}));
+    constexpr md::tensor<float, md::extents<std::uint8_t, 3>> expected{
+        {0, 1, 2}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -131,8 +131,9 @@ TEST(compile_time, 4) {
 TEST(compile_time, 5) {
     constexpr auto out = md::arange<4>(3);
 
-    static_assert(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 4>>{{3, 4, 5, 6}}));
+    constexpr md::tensor<int, md::extents<std::uint8_t, 4>> expected{
+        {3, 4, 5, 6}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -140,8 +141,8 @@ TEST(compile_time, 5) {
 TEST(compile_time, 6) {
     constexpr auto out = md::arange<2>(3, 2);
 
-    static_assert(md::array_equal(
-        out, md::tensor<int, md::extents<std::uint8_t, 2>>{{3, 5}}));
+    constexpr md::tensor<int, md::extents<std::uint8_t, 2>> expected{{3, 5}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -151,7 +152,7 @@ TEST(ArangeLength, FloatingBoundsKeepTheInputPrecision) {
     const auto values = md::arange(0., 0.9, 0.3);
     const auto flags = md::arange<bool>(0., 0.9, 0.3, out);
     EXPECT_EQ(flags.size(), 3u);
-    EXPECT_TRUE(md::array_equal(flags, md::copy<bool>(values)));
+    EXPECT_MD_EQ(flags, md::copy<bool>(values));
     EXPECT_EQ(md::arange<bool>(0., 1., 1. / 3.).size(), 3u);
     EXPECT_EQ(md::arange<bool>(0.f, 0.9f, 0.3f).size(), 3u);
     const auto zero = md::arange<bool>(-1., 1., 0.1);
@@ -160,10 +161,10 @@ TEST(ArangeLength, FloatingBoundsKeepTheInputPrecision) {
 
 TEST(ArangeLength, IntegerCeilingAndMixedDirections) {
     const auto x = md::arange(0, 5, 2);
-    EXPECT_TRUE(md::array_equal(x, md::arange<3>(0, 2)));
-    EXPECT_TRUE(md::array_equal(md::arange<bool>(0, 5, 2), md::copy<bool>(x)));
+    EXPECT_MD_EQ(x, md::arange<3>(0, 2));
+    EXPECT_MD_EQ(md::arange<bool>(0, 5, 2), md::copy<bool>(x));
     const auto down = md::arange(5u, 0u, -2);
-    EXPECT_TRUE(md::array_equal(down, md::arange<3>(5, -2)));
+    EXPECT_MD_EQ(down, md::arange<3>(5, -2));
     EXPECT_EQ(md::arange<bool>(5u, 0u, -2).size(), down.size());
     EXPECT_EQ(md::arange(2, 2, -1).size(), 0u);
 }

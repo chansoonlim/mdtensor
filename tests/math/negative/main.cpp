@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/math/negative.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -29,8 +28,8 @@ TEST(run_time, 1) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2>>{{-1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{-1, 1}};
+    ASSERT_MD_EQ(out, expected);
 }
 
 TEST(run_time, 2) {
@@ -42,6 +41,6 @@ TEST(run_time, 2) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2>>{{-1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{-1, 1}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 }

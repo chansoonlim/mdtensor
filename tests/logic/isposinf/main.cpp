@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isposinf.hpp"
 #endif
 
@@ -40,9 +39,9 @@ TEST(run_time, 3) {
          std::numeric_limits<value_t>::infinity()},
         md::dims<1>{3}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::isposinf(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{false, false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {false, false, true}};
+    EXPECT_MD_EQ(md::isposinf(a), expected);
 }
 
 TEST(compile_time, 1) {
@@ -65,7 +64,7 @@ TEST(compile_time, 3) {
         {-std::numeric_limits<value_t>::infinity(), 0.0,
          std::numeric_limits<value_t>::infinity()}};
 
-    static_assert(md::array_equal(
-        md::isposinf(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{false, false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {false, false, true}};
+    STATIC_ASSERT_MD_EQ(md::isposinf(a), expected);
 }

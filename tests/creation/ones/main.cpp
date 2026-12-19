@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/ones.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -27,8 +26,9 @@ TEST(run_time, 1) {
 
     static_assert(std::is_same_v<typename decltype(out)::value_type, value_t>);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 5>>{{1, 1, 1, 1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {1, 1, 1, 1, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(run_time, 2) {
@@ -39,8 +39,9 @@ TEST(run_time, 2) {
 
     static_assert(std::is_same_v<typename decltype(out)::value_type, value_t>);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 5>>{{1, 1, 1, 1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {1, 1, 1, 1, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(run_time, 3) {
@@ -49,8 +50,8 @@ TEST(run_time, 3) {
 
     const auto out = md::ones(md::dims<2>{2, 1});
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 1>>{{1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 1>> expected{{1, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(run_time, 4) {
@@ -59,8 +60,9 @@ TEST(run_time, 4) {
 
     const auto out = md::ones(md::dims<2>{2, 2});
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 1, 1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 1, 1, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 1) {
@@ -71,8 +73,9 @@ TEST(compile_time, 1) {
 
     static_assert(std::is_same_v<typename decltype(out)::value_type, value_t>);
 
-    static_assert(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 5>>{{1, 1, 1, 1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {1, 1, 1, 1, 1}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 2) {
@@ -83,8 +86,9 @@ TEST(compile_time, 2) {
 
     static_assert(std::is_same_v<typename decltype(out)::value_type, value_t>);
 
-    static_assert(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 5>>{{1, 1, 1, 1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {1, 1, 1, 1, 1}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 3) {
@@ -93,8 +97,8 @@ TEST(compile_time, 3) {
 
     constexpr auto out = md::ones(md::extents<index_t, 2, 1>{});
 
-    static_assert(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 1>>{{1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 1>> expected{{1, 1}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 4) {
@@ -103,6 +107,7 @@ TEST(compile_time, 4) {
 
     constexpr auto out = md::ones(md::extents<index_t, 2, 2>{2, 2});
 
-    static_assert(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 1, 1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 1, 1, 1}};
+    STATIC_ASSERT_MD_EQ(out, expected);
 }

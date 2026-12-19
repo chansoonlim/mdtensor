@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <stdexcept>
@@ -21,8 +21,6 @@
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/creation/zeros.hpp"
 #include "mdtensor/linalg/linalg.hpp"
-#include "mdtensor/logic/array_equal.hpp"
-#include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/manipulation/transpose.hpp"
 #endif
 
@@ -38,7 +36,7 @@ TEST(Dot, ScalarMultiplication) {
     constexpr auto left = md::linalg::dot(2, a);
     static_assert(left(0) == 6 && left(1) == -2);
     const Matrix b{{2, 4, 6, 8}, 2, 2};
-    EXPECT_TRUE(md::array_equal(md::dot(b, 0.5), Matrix{{1, 2, 3, 4}, 2, 2}));
+    EXPECT_MD_EQ(md::dot(b, 0.5), (Matrix{{1, 2, 3, 4}, 2, 2}));
 }
 
 TEST(Dot, ScalarOutputCannotExpandTheOperand) {
@@ -48,7 +46,7 @@ TEST(Dot, ScalarOutputCannotExpandTheOperand) {
                  std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::dot(row, 2, out)),
                  std::invalid_argument);
-    EXPECT_TRUE(md::array_equiv(out, 9));
+    EXPECT_MD_EQ(out, 9);
 }
 
 TEST(Dot, VectorsReturnAScalar) {
@@ -66,10 +64,10 @@ TEST(Dot, OneVectorContractsDifferentAxesOnEitherSide) {
         {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
     constexpr md::tensor<int, Shape<3>> x{{1, 0, 2}};
     constexpr md::tensor<int, Shape<2>> y{{2, -1}};
-    static_assert(md::array_equal(
-        md::dot(a, x), md::tensor<int, Shape<2, 2>>{{7, 16, 25, 34}}));
-    static_assert(md::array_equal(
-        md::dot(y, a), md::tensor<int, Shape<2, 3>>{{-2, -1, 0, 4, 5, 6}}));
+    constexpr md::tensor<int, Shape<2, 2>> expected_ax{{7, 16, 25, 34}};
+    STATIC_ASSERT_MD_EQ(md::dot(a, x), expected_ax);
+    constexpr md::tensor<int, Shape<2, 3>> expected_ya{{-2, -1, 0, 4, 5, 6}};
+    STATIC_ASSERT_MD_EQ(md::dot(y, a), expected_ya);
 }
 
 TEST(Dot, MatrixProductWithStridedInputAndOutput) {
@@ -79,7 +77,7 @@ TEST(Dot, MatrixProductWithStridedInputAndOutput) {
     auto out = md::transpose(storage);
     const auto result = md::dot(a, md::transpose(b), md::noalias(out));
     EXPECT_EQ(result.data_handle(), storage.data());
-    EXPECT_TRUE(md::array_equal(storage, Matrix{{4, 13, 4, 10}, 2, 2}));
+    EXPECT_MD_EQ(storage, (Matrix{{4, 13, 4, 10}, 2, 2}));
 }
 
 TEST(Dot, IndependentLeadingAxes) {
@@ -148,7 +146,7 @@ TEST(Dot, EmptyContractionOverwritesOutputWithZeros) {
     const auto b = md::zeros<int>(md::dims<3>{3, 0, 4});
     auto out = md::full<int>(md::dims<3>{2, 3, 4}, -7);
     static_cast<void>(md::dot(a, b, md::always_copy(out)));
-    EXPECT_TRUE(md::array_equiv(out, 0));
+    EXPECT_MD_EQ(out, 0);
 
     const auto no_rows = md::zeros<int>(md::dims<2>{0, 2});
     const auto rhs = md::ones<int>(md::dims<3>{3, 2, 4});
@@ -159,7 +157,8 @@ TEST(Dot, EmptyContractionOverwritesOutputWithZeros) {
 TEST(Dot, ScalarCanAliasItsDestination) {
     md::tensor<int, Shape<3>> out{{2, 3, 4}};
     static_cast<void>(md::dot(out(0), out, out));
-    EXPECT_TRUE(md::array_equal(out, md::tensor<int, Shape<3>>{{4, 6, 8}}));
+    const md::tensor<int, Shape<3>> expected{{4, 6, 8}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
@@ -167,8 +166,8 @@ TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
         md::tensor<double, Shape<2, 2>> a{{1., 2., 3., 4.}};
         const auto result = md::dot<void, backend>(a, a, md::always_copy(a));
         EXPECT_EQ(result.data_handle(), a.data());
-        EXPECT_TRUE(md::array_equal(
-            a, md::tensor<double, Shape<2, 2>>{{7., 10., 15., 22.}}));
+        const md::tensor<double, Shape<2, 2>> expected{{7., 10., 15., 22.}};
+        EXPECT_MD_EQ(a, expected);
     };
     check.template operator()<md::Backend::NATIVE>();
 #ifdef MDTENSOR_USE_OPENMP
@@ -184,6 +183,6 @@ TEST(Dot, InvalidShapesLeaveOutputUntouched) {
                  std::invalid_argument);
     const auto b = md::ones<int>(md::dims<3>{4, 3, 1});
     EXPECT_THROW(static_cast<void>(md::dot(a, b, out)), std::invalid_argument);
-    EXPECT_TRUE(md::array_equiv(out, 9));
+    EXPECT_MD_EQ(out, 9);
 }
 } // namespace

@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/matvec.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -30,8 +29,9 @@ TEST(run_time, 1) {
 
     const auto c = md::linalg::matvec(a, v);
 
-    EXPECT_TRUE(md::allclose(c, md::tensor<value_t, md::extents<index_t, 4, 3>>{
-                                    {0, -1, 0, 1, 0, 0, 0, 0, 1, 6, 0, 8}}));
+    const md::tensor<value_t, md::extents<index_t, 4, 3>> expected{
+        {0, -1, 0, 1, 0, 0, 0, 0, 1, 6, 0, 8}};
+    EXPECT_MD_ALLCLOSE(c, expected);
 }
 
 TEST(compile_time, 1) {
@@ -45,7 +45,7 @@ TEST(compile_time, 1) {
 
     constexpr auto c = md::linalg::matvec(a, v);
 
-    static_assert(
-        md::allclose(c, md::tensor<value_t, md::extents<index_t, 4, 3>>{
-                            {0, -1, 0, 1, 0, 0, 0, 0, 1, 6, 0, 8}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 4, 3>> expected{
+        {0, -1, 0, 1, 0, 0, 0, 0, 1, 6, 0, 8}};
+    STATIC_ASSERT_MD_ALLCLOSE(c, expected);
 }

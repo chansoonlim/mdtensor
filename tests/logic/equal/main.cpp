@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstdint>
 
@@ -33,8 +33,9 @@ TEST(run_time, 1) {
     const auto b = md::arange<value_t>(3);
     const auto c = md::equal(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 3>>{{true, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {true, true, false}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 2) {
@@ -45,8 +46,9 @@ TEST(run_time, 2) {
     const auto b = md::ones<value_t>(1);
     const auto c = md::equal(a, b);
 
-    EXPECT_TRUE(
-        md::array_equal(c, md::tensor<bool, md::extents<index_t, 1>>{{true}}));
+    static_assert(md::md_c<decltype(c)>);
+    constexpr md::tensor<bool, md::extents<index_t, 1>> expected{{true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 1) {
@@ -57,8 +59,9 @@ TEST(compile_time, 1) {
     constexpr auto b = md::arange<3, value_t>();
     constexpr auto c = md::equal(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 3>>{{true, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {true, true, false}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 2) {
@@ -69,8 +72,9 @@ TEST(compile_time, 2) {
     constexpr auto b = md::ones<value_t>(md::extents<index_t, 1>{});
     constexpr auto c = md::equal(a, b);
 
-    static_assert(
-        md::array_equal(c, md::tensor<bool, md::extents<index_t, 1>>{{true}}));
+    static_assert(md::md_c<decltype(c)>);
+    constexpr md::tensor<bool, md::extents<index_t, 1>> expected{{true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(run_time, mixed_tensor_comparisons) {
@@ -80,12 +84,15 @@ TEST(run_time, mixed_tensor_comparisons) {
     const md::tensor<float, shape> b{{0x1p24f, 0x1p24f}};
     const md::tensor<bool, shape> expected{{true, false}};
 
-    EXPECT_TRUE(md::array_equal(md::equal(a, b), expected));
-    EXPECT_TRUE(md::array_equal(a == b, expected));
+    static_assert(md::md_c<decltype(a == b)>);
+    EXPECT_MD_EQ(md::equal(a, b), expected);
+    EXPECT_MD_EQ(a == b, expected);
     EXPECT_FALSE(md::array_equal(a, b));
     EXPECT_FALSE(md::array_equiv(b, a));
-    EXPECT_TRUE(md::greater(a, b)(1));
-    EXPECT_TRUE((a > b)(1));
+
+    const md::tensor<bool, shape> expected_greater{{false, true}};
+    EXPECT_MD_EQ(md::greater(a, b), expected_greater);
+    EXPECT_MD_EQ(a > b, expected_greater);
 }
 
 TEST(run_time, numpy_float64_rounding) {
@@ -96,10 +103,14 @@ TEST(run_time, numpy_float64_rounding) {
     const md::tensor<double, shape> b{{0x1p53, 0x1p53}};
     const md::tensor<bool, shape> expected{{true, true}};
 
-    EXPECT_TRUE(md::array_equal(md::equal(a, b), expected));
-    EXPECT_TRUE(md::array_equal(b == a, expected));
+    static_assert(md::md_c<decltype(b == a)>);
+    EXPECT_MD_EQ(md::equal(a, b), expected);
+    EXPECT_MD_EQ(b == a, expected);
     EXPECT_TRUE(md::array_equal(a, b));
     EXPECT_TRUE(md::array_equiv(0x1p53, a));
-    EXPECT_FALSE(md::greater(a, b)(1));
-    EXPECT_FALSE((a > 0x1p53)(1));
+
+    const md::tensor<bool, shape> expected_greater{{false, false}};
+    static_assert(md::md_c<decltype(a > 0x1p53)>);
+    EXPECT_MD_EQ(md::greater(a, b), expected_greater);
+    EXPECT_MD_EQ(a > 0x1p53, expected_greater);
 }

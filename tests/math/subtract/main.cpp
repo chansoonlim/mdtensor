@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/arange.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
 #include "mdtensor/math/subtract.hpp"
 #include "mdtensor/util/to_string.hpp"
@@ -41,9 +40,9 @@ TEST(run_time, 2) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                              {0, 0, 0, 3, 3, 3, 6, 6, 6}}));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 0, 0, 3, 3, 3, 6, 6, 6}};
+    ASSERT_MD_ALLCLOSE(out, expected);
 }
 
 TEST(run_time, 3) {
@@ -56,9 +55,9 @@ TEST(run_time, 3) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                              {0, 0, 0, 3, 3, 3, 6, 6, 6}}));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 0, 0, 3, 3, 3, 6, 6, 6}};
+    ASSERT_MD_ALLCLOSE(out, expected);
 }
 
 TEST(compile_time, 1) {
@@ -80,9 +79,9 @@ TEST(compile_time, 2) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(
-        md::allclose(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                              {0, 0, 0, 3, 3, 3, 6, 6, 6}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 0, 0, 3, 3, 3, 6, 6, 6}};
+    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
 }
 
 TEST(compile_time, 3) {
@@ -96,7 +95,7 @@ TEST(compile_time, 3) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    static_assert(
-        md::allclose(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                              {0, 0, 0, 3, 3, 3, 6, 6, 6}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 0, 0, 3, 3, 3, 6, 6, 6}};
+    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
 }

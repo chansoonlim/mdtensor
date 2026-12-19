@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <type_traits>
 
@@ -15,7 +15,6 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/manipulation/concatenate.hpp"
 #include "mdtensor/manipulation/flatten.hpp"
 #include "mdtensor/manipulation/transpose.hpp"
@@ -32,17 +31,16 @@ TEST(run_time, 1) {
         md::tensor<value_t, md::dims<2>>{{1, 2, 3, 4}, md::dims<2>{2, 2}};
     const auto b = md::tensor<value_t, md::dims<2>>{{5, 6}, md::dims<2>{1, 2}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::concatenate<0>(a, b),
-        md::tensor<value_t, md::extents<index_t, 3, 2>>{{1, 2, 3, 4, 5, 6}}));
+    const md::tensor<value_t, md::extents<index_t, 3, 2>> rows{
+        {1, 2, 3, 4, 5, 6}};
+    EXPECT_MD_EQ(md::concatenate<0>(a, b), rows);
 
-    EXPECT_TRUE(md::array_equal(
-        md::concatenate<1>(a, md::transpose(b)),
-        md::tensor<value_t, md::extents<index_t, 2, 3>>{{1, 2, 5, 3, 4, 6}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 3>> columns{
+        {1, 2, 5, 3, 4, 6}};
+    EXPECT_MD_EQ(md::concatenate<1>(a, md::transpose(b)), columns);
 
-    EXPECT_TRUE(md::array_equal(
-        md::concatenate(md::flatten(a), md::flatten(b)),
-        md::tensor<value_t, md::extents<index_t, 6>>{{1, 2, 3, 4, 5, 6}}));
+    const md::tensor<value_t, md::extents<index_t, 6>> flat{{1, 2, 3, 4, 5, 6}};
+    EXPECT_MD_EQ(md::concatenate(md::flatten(a), md::flatten(b)), flat);
 }
 
 TEST(compile_time, 1) {
@@ -53,17 +51,17 @@ TEST(compile_time, 1) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 3, 4}};
     constexpr auto b = md::tensor<value_t, md::extents<index_t, 1, 2>>{{5, 6}};
 
-    static_assert(md::array_equal(
-        md::concatenate<0>(a, b),
-        md::tensor<value_t, md::extents<index_t, 3, 2>>{{1, 2, 3, 4, 5, 6}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3, 2>> rows{
+        {1, 2, 3, 4, 5, 6}};
+    STATIC_ASSERT_MD_EQ(md::concatenate<0>(a, b), rows);
 
-    static_assert(md::array_equal(
-        md::concatenate<1>(a, md::transpose(b)),
-        md::tensor<value_t, md::extents<index_t, 2, 3>>{{1, 2, 5, 3, 4, 6}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 3>> columns{
+        {1, 2, 5, 3, 4, 6}};
+    STATIC_ASSERT_MD_EQ(md::concatenate<1>(a, md::transpose(b)), columns);
 
-    static_assert(md::array_equal(
-        md::concatenate(md::flatten(a), md::flatten(b)),
-        md::tensor<value_t, md::extents<index_t, 6>>{{1, 2, 3, 4, 5, 6}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 6>> flat{
+        {1, 2, 3, 4, 5, 6}};
+    STATIC_ASSERT_MD_EQ(md::concatenate(md::flatten(a), md::flatten(b)), flat);
 }
 
 TEST(ConcatenateDtype, AcceptsOwnedTensorsAndMixedViews) {
@@ -74,8 +72,8 @@ TEST(ConcatenateDtype, AcceptsOwnedTensorsAndMixedViews) {
     const auto views = md::concatenate<0, bool>(view, view);
     static_assert(std::is_same_v<typename decltype(owned)::value_type, bool>);
     static_assert(std::is_same_v<typename decltype(mixed)::value_type, bool>);
-    EXPECT_TRUE(md::array_equal(owned, views));
-    EXPECT_TRUE(md::array_equal(mixed, views));
+    EXPECT_MD_EQ(owned, views);
+    EXPECT_MD_EQ(mixed, views);
     EXPECT_FALSE(owned(0));
     EXPECT_TRUE(owned(1));
     EXPECT_EQ(md::sum(owned), 2);

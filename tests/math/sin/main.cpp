@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/deg2rad.hpp"
 #include "mdtensor/math/sin.hpp"
 #include "mdtensor/util/to_string.hpp"
@@ -37,9 +36,9 @@ TEST(run_time, 2) {
 
     std::cout << "x_sin: " << md::to_string(x_sin) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(x_sin, md::tensor<value_t, md::extents<index_t, 5>>{
-                                {0, 0.5, 0.70710678, 0.8660254, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {0, 0.5, 0.70710678, 0.8660254, 1}};
+    ASSERT_MD_ALLCLOSE(x_sin, expected);
 }
 
 #ifdef REAL_GCC
@@ -60,9 +59,9 @@ TEST(compile_time, 2) {
 
     std::cout << "x_sin: " << md::to_string(x_sin) << std::endl;
 
-    static_assert(
-        md::allclose(x_sin, md::tensor<value_t, md::extents<index_t, 5>>{
-                                {0, 0.5, 0.70710678, 0.8660254, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 5>> expected{
+        {0, 0.5, 0.70710678, 0.8660254, 1}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_sin, expected);
 }
 
 #endif

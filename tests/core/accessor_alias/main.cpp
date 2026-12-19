@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <array>
 #include <concepts>
@@ -20,7 +20,6 @@
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/linalg.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/manipulation/broadcast_to.hpp"
 #include "mdtensor/manipulation/transpose.hpp"
 #include "mdtensor/math/sum.hpp"
@@ -104,7 +103,8 @@ TEST(AccessorAlias, MatrixProductSnapshotsLogicalValues) {
     const md::tensor<double, E> id{{1, 0, 0, 1}};
     md::mdspan<double, E> out(data + 1, E{});
     static_cast<void>(md::matmul(in, id, md::always_copy(out)));
-    EXPECT_TRUE(md::array_equal(out, md::tensor<double, E>{{1, 2, 3, 4}}));
+    const md::tensor<double, E> expected{{1, 2, 3, 4}};
+    EXPECT_MD_EQ(out, expected);
 }
 using Row3 = md::extents<std::size_t, 3>;
 constexpr auto split = [](int x, int &plus, int &minus) {

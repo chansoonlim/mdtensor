@@ -1,0 +1,29 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//:macro.bzl", "mdtensor_cc_test")
+
+package(
+    default_testonly = True,
+    default_visibility = ["//tests:__subpackages__"],
+)
+
+cc_library(
+    name = "compare",
+    hdrs = [
+        "compare.hpp",
+        "static_assert.hpp",
+    ],
+)
+
+cc_library(
+    name = "gtest",
+    hdrs = ["gtest.hpp"],
+    deps = [
+        ":compare",
+        "@googletest//:gtest",
+    ],
+)
+
+mdtensor_cc_test(
+    name = "main",
+    deps = ["@googletest//:gtest"],
+)

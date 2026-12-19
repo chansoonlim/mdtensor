@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isnan.hpp"
 #include "mdtensor/math/log.hpp"
 #endif
@@ -39,9 +38,9 @@ TEST(run_time, 3) {
     const auto a = md::tensor<value_t, md::dims<1>>{
         {md::log(-1.0), 1.0, md::log(0.0)}, md::dims<1>{3}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::isnan(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {true, false, false}};
+    EXPECT_MD_EQ(md::isnan(a), expected);
 }
 
 TEST(compile_time, 1) {
@@ -63,7 +62,7 @@ TEST(compile_time, 3) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 3>>{
         {md::log(-1.0), 1.0, md::log(0.0)}};
 
-    static_assert(md::array_equal(
-        md::isnan(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {true, false, false}};
+    STATIC_ASSERT_MD_EQ(md::isnan(a), expected);
 }

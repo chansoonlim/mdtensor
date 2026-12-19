@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -15,7 +15,6 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/creation/zeros.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -30,12 +29,12 @@ TEST(run_time, 1) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    EXPECT_TRUE(
-        md::array_equal(x, md::tensor<value_t, md::extents<index_t, 2, 2>>{
-                               {std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity()}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity()}};
+    EXPECT_MD_EQ(x, expected);
 }
 
 TEST(run_time, 2) {
@@ -46,8 +45,9 @@ TEST(run_time, 2) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    EXPECT_TRUE(md::array_equal(
-        x, md::tensor<value_t, md::extents<index_t, 2, 2>>{{10, 10, 10, 10}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {10, 10, 10, 10}};
+    EXPECT_MD_EQ(x, expected);
 }
 
 TEST(run_time, 3) {
@@ -60,8 +60,9 @@ TEST(run_time, 3) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    EXPECT_TRUE(md::array_equal(
-        x, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 1, 2}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 2, 1, 2}};
+    EXPECT_MD_EQ(x, expected);
 }
 
 TEST(compile_time, 1) {
@@ -73,12 +74,12 @@ TEST(compile_time, 1) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    static_assert(
-        md::array_equal(x, md::tensor<value_t, md::extents<index_t, 2, 2>>{
-                               {std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity(),
-                                std::numeric_limits<value_t>::infinity()}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity(),
+         std::numeric_limits<value_t>::infinity()}};
+    STATIC_ASSERT_MD_EQ(x, expected);
 }
 
 TEST(compile_time, 2) {
@@ -89,8 +90,9 @@ TEST(compile_time, 2) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    static_assert(md::array_equal(
-        x, md::tensor<value_t, md::extents<index_t, 2, 2>>{{10, 10, 10, 10}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {10, 10, 10, 10}};
+    STATIC_ASSERT_MD_EQ(x, expected);
 }
 
 TEST(compile_time, 3) {
@@ -103,8 +105,9 @@ TEST(compile_time, 3) {
 
     std::cout << "x: " << md::to_string(x) << std::endl;
 
-    static_assert(md::array_equal(
-        x, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 1, 2}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 2, 1, 2}};
+    STATIC_ASSERT_MD_EQ(x, expected);
 }
 
 TEST(FullDtype, CastsToRequestedTypeBeforeWiderOutput) {

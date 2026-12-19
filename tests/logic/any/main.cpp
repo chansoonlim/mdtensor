@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/logic/any.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -36,9 +35,9 @@ TEST(run_time, 2) {
     const auto a = md::tensor<value_t, md::dims<2>>{
         {true, false, true, false, false, false}, md::dims<2>{2, 3}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::any(a, std::index_sequence<0>{}),
-        md::tensor<value_t, md::extents<index_t, 3>>{{true, false, true}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {true, false, true}};
+    EXPECT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected);
 }
 
 TEST(run_time, 3) {
@@ -57,9 +56,9 @@ TEST(run_time, 4) {
          std::numeric_limits<value_t>::infinity()},
         md::dims<2>{2, 1}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::any<true>(a, std::index_sequence<1>{}),
-        md::tensor<bool, md::dims<2>>{{true, true}, md::dims<2>{2, 1}}));
+    const md::tensor<bool, md::dims<2>> expected{
+        {true, true}, md::dims<2>{2, 1}};
+    EXPECT_MD_EQ(md::any<true>(a, std::index_sequence<1>{}), expected);
 }
 
 TEST(run_time, 5) {
@@ -81,12 +80,12 @@ TEST(run_time, 6) {
     const auto a = md::tensor<value_t, md::dims<2>>{{1, 0, 0, 0, 0, 1, 0, 0, 0},
                                                     md::dims<2>{3, 3}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::any(a, std::index_sequence<0>{}),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, false, true}}));
-    EXPECT_TRUE(md::array_equal(
-        md::any(a, std::index_sequence<1>{}),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis0{
+        {true, false, true}};
+    EXPECT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected_axis0);
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis1{
+        {true, true, false}};
+    EXPECT_MD_EQ(md::any(a, std::index_sequence<1>{}), expected_axis1);
 }
 
 TEST(compile_time, 1) {
@@ -106,9 +105,9 @@ TEST(compile_time, 2) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 2, 3>>{
         {true, false, true, false, false, false}};
 
-    static_assert(md::array_equal(
-        md::any(a, std::index_sequence<0>{}),
-        md::tensor<value_t, md::extents<index_t, 3>>{{true, false, true}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {true, false, true}};
+    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected);
 }
 
 TEST(compile_time, 3) {
@@ -133,9 +132,9 @@ TEST(compile_time, 4) {
               << md::to_string(md::any<true>(a, std::index_sequence<0>{}))
               << std::endl;
 
-    static_assert(md::array_equal(
-        md::any<true>(a, std::index_sequence<1>{}),
-        md::tensor<bool, md::extents<index_t, 2, 1>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2, 1>> expected{
+        {true, true}};
+    STATIC_ASSERT_MD_EQ(md::any<true>(a, std::index_sequence<1>{}), expected);
 }
 
 TEST(compile_time, 5) {
@@ -158,10 +157,10 @@ TEST(compile_time, 6) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 3, 3>>{
         {1, 0, 0, 0, 0, 1, 0, 0, 0}};
 
-    static_assert(md::array_equal(
-        md::any(a, std::index_sequence<0>{}),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, false, true}}));
-    static_assert(md::array_equal(
-        md::any(a, std::index_sequence<1>{}),
-        md::tensor<bool, md::extents<index_t, 3>>{{true, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis0{
+        {true, false, true}};
+    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected_axis0);
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis1{
+        {true, true, false}};
+    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<1>{}), expected_axis1);
 }

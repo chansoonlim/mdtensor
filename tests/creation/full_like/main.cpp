@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -16,7 +16,6 @@
 #include "mdtensor/creation/arange.hpp"
 #include "mdtensor/creation/full_like.hpp"
 #include "mdtensor/creation/zeros.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -24,28 +23,27 @@ namespace md = mdtensor;
 TEST(run_time, 1) {
     const auto x = md::arange<int>(6);
 
-    EXPECT_TRUE(md::array_equal(
-        md::full_like(x, 1),
-        md::tensor<int, md::extents<std::size_t, 6>>{{1, 1, 1, 1, 1, 1}}));
+    const md::tensor<int, md::extents<std::size_t, 6>> ones{{1, 1, 1, 1, 1, 1}};
+    EXPECT_MD_EQ(md::full_like(x, 1), ones);
 
-    EXPECT_TRUE(md::array_equal(
-        md::full_like(x, 0.1),
-        md::tensor<int, md::extents<std::size_t, 6>>{{0, 0, 0, 0, 0, 0}}));
+    const md::tensor<int, md::extents<std::size_t, 6>> zeros{
+        {0, 0, 0, 0, 0, 0}};
+    EXPECT_MD_EQ(md::full_like(x, 0.1), zeros);
 
-    EXPECT_TRUE(md::array_equal(md::full_like<double>(x, 0.1),
-                                md::tensor<double, md::extents<std::size_t, 6>>{
-                                    {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}}));
+    const md::tensor<double, md::extents<std::size_t, 6>> fractional{
+        {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}};
+    EXPECT_MD_EQ(md::full_like<double>(x, 0.1), fractional);
 
-    EXPECT_TRUE(md::array_equal(
+    const md::tensor<double, md::extents<std::size_t, 6>> nans{
+        {std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN()}};
+    EXPECT_MD_EQ_NAN(
         md::full_like<double>(x, std::numeric_limits<double>::quiet_NaN()),
-        md::tensor<double, md::extents<std::size_t, 6>>{
-            {std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN()}},
-        true));
+        nans);
 }
 
 TEST(run_time, 2) {
@@ -54,9 +52,9 @@ TEST(run_time, 2) {
     const auto y = md::arange<value_t>(6);
     const auto z = md::full_like(y, 0.1);
 
-    EXPECT_TRUE(
-        md::array_equal(z, md::tensor<value_t, md::extents<std::size_t, 6>>{
-                               {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}}));
+    const md::tensor<value_t, md::extents<std::size_t, 6>> expected{
+        {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}};
+    EXPECT_MD_EQ(z, expected);
 }
 
 TEST(run_time, 3) {
@@ -67,37 +65,36 @@ TEST(run_time, 3) {
     const auto z = md::full_like(
         y, md::tensor<value_t, md::extents<index_t, 3>>{{0, 0, 255}});
 
-    EXPECT_TRUE(
-        md::array_equal(z, md::tensor<value_t, md::extents<index_t, 2, 2, 3>>{
-                               {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2, 3>> expected{
+        {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255}};
+    EXPECT_MD_EQ(z, expected);
 }
 
 TEST(compile_time, 1) {
     constexpr auto x = md::arange<6, int>();
 
-    static_assert(md::array_equal(
-        md::full_like(x, 1),
-        md::tensor<int, md::extents<std::size_t, 6>>{{1, 1, 1, 1, 1, 1}}));
+    constexpr md::tensor<int, md::extents<std::size_t, 6>> ones{
+        {1, 1, 1, 1, 1, 1}};
+    STATIC_ASSERT_MD_EQ(md::full_like(x, 1), ones);
 
-    static_assert(md::array_equal(
-        md::full_like(x, 0.1),
-        md::tensor<int, md::extents<std::size_t, 6>>{{0, 0, 0, 0, 0, 0}}));
+    constexpr md::tensor<int, md::extents<std::size_t, 6>> zeros{
+        {0, 0, 0, 0, 0, 0}};
+    STATIC_ASSERT_MD_EQ(md::full_like(x, 0.1), zeros);
 
-    static_assert(
-        md::array_equal(md::full_like<double>(x, 0.1),
-                        md::tensor<double, md::extents<std::size_t, 6>>{
-                            {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}}));
+    constexpr md::tensor<double, md::extents<std::size_t, 6>> fractional{
+        {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}};
+    STATIC_ASSERT_MD_EQ(md::full_like<double>(x, 0.1), fractional);
 
-    static_assert(md::array_equal(
+    constexpr md::tensor<double, md::extents<std::size_t, 6>> nans{
+        {std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN(),
+         std::numeric_limits<double>::quiet_NaN()}};
+    STATIC_ASSERT_MD_EQ_NAN(
         md::full_like<double>(x, std::numeric_limits<double>::quiet_NaN()),
-        md::tensor<double, md::extents<std::size_t, 6>>{
-            {std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN(),
-             std::numeric_limits<double>::quiet_NaN()}},
-        true));
+        nans);
 }
 
 TEST(compile_time, 2) {
@@ -106,9 +103,9 @@ TEST(compile_time, 2) {
     constexpr auto y = md::arange<6, value_t>();
     constexpr auto z = md::full_like(y, 0.1);
 
-    static_assert(
-        md::array_equal(z, md::tensor<value_t, md::extents<std::size_t, 6>>{
-                               {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}}));
+    constexpr md::tensor<value_t, md::extents<std::size_t, 6>> expected{
+        {0.1, 0.1, 0.1, 0.1, 0.1, 0.1}};
+    STATIC_ASSERT_MD_EQ(z, expected);
 }
 
 TEST(compile_time, 3) {
@@ -119,7 +116,7 @@ TEST(compile_time, 3) {
     constexpr auto z = md::full_like(
         y, md::tensor<value_t, md::extents<index_t, 3>>{{0, 0, 255}});
 
-    static_assert(
-        md::array_equal(z, md::tensor<value_t, md::extents<index_t, 2, 2, 3>>{
-                               {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2, 3>> expected{
+        {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255}};
+    STATIC_ASSERT_MD_EQ(z, expected);
 }

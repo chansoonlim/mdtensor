@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstdint>
 #include <random>
@@ -16,8 +16,6 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
-#include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/random/generator/splitmix64.hpp"
 #include "mdtensor/random/generator/wrapper.hpp"
 #include "mdtensor/random/rand.hpp"
@@ -37,7 +35,7 @@ TEST(run_time, 1) {
 
     EXPECT_TRUE(
         md::is_same_extents(out.extents(), md::extents<index_t, 3, 2>{}));
-    EXPECT_TRUE(!md::array_equiv(out, out(0, 0)));
+    EXPECT_MD_NE(out, out(0, 0));
 
     // NOTE: out changes every runtime.
     std::cout << "out: " << md::to_string(out) << std::endl;
@@ -52,7 +50,7 @@ TEST(run_time, 2) {
     std::cout << "out1: " << md::to_string(out1) << std::endl;
     std::cout << "out2: " << md::to_string(out2) << std::endl;
 
-    EXPECT_TRUE(!md::array_equal(out1, out2));
+    EXPECT_MD_NE(out1, out2);
 }
 
 TEST(run_time, 3) {
@@ -74,7 +72,7 @@ TEST(compile_time, 1) {
 
     static_assert(
         md::is_same_extents(out.extents(), md::extents<index_t, 3, 2>{}));
-    static_assert(!md::array_equiv(out, out(0, 0)));
+    STATIC_ASSERT_MD_NE(out, out(0, 0));
 
     // NOTE: out looks like random, but is deterministic due to the fixed seed.
     std::cout << "out: " << md::to_string(out) << std::endl;
@@ -98,8 +96,8 @@ TEST(compile_time, 2) {
     std::cout << "out2: " << md::to_string(out2) << std::endl;
     std::cout << "out3: " << md::to_string(out3) << std::endl;
 
-    static_assert(md::array_equal(out1, out2));
-    static_assert(!md::array_equal(out1, out3));
+    STATIC_ASSERT_MD_EQ(out1, out2);
+    STATIC_ASSERT_MD_NE(out1, out3);
 }
 
 TEST(compile_time, 3) {

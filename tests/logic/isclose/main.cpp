@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -35,8 +35,8 @@ TEST(run_time, 1) {
         md::tensor<value_t, md::dims<1>>{{1.00001e10, 1e-8}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 2) {
@@ -49,8 +49,8 @@ TEST(run_time, 2) {
         md::tensor<value_t, md::dims<1>>{{1.00001e10, 1e-9}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 3) {
@@ -63,8 +63,8 @@ TEST(run_time, 3) {
         md::tensor<value_t, md::dims<1>>{{1.0001e10, 1e-9}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{false, true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 4) {
@@ -77,8 +77,8 @@ TEST(run_time, 4) {
         {1, std::numeric_limits<value_t>::quiet_NaN()}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 5) {
@@ -91,8 +91,8 @@ TEST(run_time, 5) {
         {1, std::numeric_limits<value_t>::quiet_NaN()}, md::dims<1>{2}};
     const auto c = md::isclose(a, b, 1e-05, 1e-08, std::nullopt, true);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 6) {
@@ -104,8 +104,8 @@ TEST(run_time, 6) {
     const auto b = md::tensor<value_t, md::dims<1>>{{0, 0}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 7) {
@@ -117,8 +117,9 @@ TEST(run_time, 7) {
     const auto b = md::tensor<value_t, md::dims<1>>{{0, 0}, md::dims<1>{2}};
     const auto c = md::isclose(a, b, 1e-05, 0);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{
+        {false, false}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 8) {
@@ -130,8 +131,8 @@ TEST(run_time, 8) {
     const auto b = md::tensor<value_t, md::dims<1>>{{1e-20, 0}, md::dims<1>{2}};
     const auto c = md::isclose(a, b);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 9) {
@@ -144,8 +145,8 @@ TEST(run_time, 9) {
         md::tensor<value_t, md::dims<1>>{{1e-20, 0.999999e-10}, md::dims<1>{2}};
     const auto c = md::isclose(a, b, 1e-05, 0);
 
-    EXPECT_TRUE(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{false, true}};
+    EXPECT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 1) {
@@ -158,8 +159,8 @@ TEST(compile_time, 1) {
         md::tensor<value_t, md::extents<index_t, 2>>{{1.00001e10, 1e-8}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 2) {
@@ -172,8 +173,8 @@ TEST(compile_time, 2) {
         md::tensor<value_t, md::extents<index_t, 2>>{{1.00001e10, 1e-9}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 3) {
@@ -186,8 +187,8 @@ TEST(compile_time, 3) {
         md::tensor<value_t, md::extents<index_t, 2>>{{1.0001e10, 1e-9}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{false, true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 4) {
@@ -200,8 +201,8 @@ TEST(compile_time, 4) {
         {1, std::numeric_limits<value_t>::quiet_NaN()}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 5) {
@@ -214,8 +215,8 @@ TEST(compile_time, 5) {
         {1, std::numeric_limits<value_t>::quiet_NaN()}};
     constexpr auto c = md::isclose(a, b, 1e-05, 1e-08, std::nullopt, true);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 6) {
@@ -227,8 +228,8 @@ TEST(compile_time, 6) {
     constexpr auto b = md::tensor<value_t, md::extents<index_t, 2>>{{0, 0}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, false}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 7) {
@@ -240,8 +241,9 @@ TEST(compile_time, 7) {
     constexpr auto b = md::tensor<value_t, md::extents<index_t, 2>>{{0, 0}};
     constexpr auto c = md::isclose(a, b, 1e-05, 0);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{
+        {false, false}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 8) {
@@ -253,8 +255,8 @@ TEST(compile_time, 8) {
     constexpr auto b = md::tensor<value_t, md::extents<index_t, 2>>{{1e-20, 0}};
     constexpr auto c = md::isclose(a, b);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{true, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{true, true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 9) {
@@ -267,8 +269,8 @@ TEST(compile_time, 9) {
         md::tensor<value_t, md::extents<index_t, 2>>{{1e-20, 0.999999e-10}};
     constexpr auto c = md::isclose(a, b, 1e-05, 0);
 
-    static_assert(md::array_equal(
-        c, md::tensor<bool, md::extents<index_t, 2>>{{false, true}}));
+    constexpr md::tensor<bool, md::extents<index_t, 2>> expected{{false, true}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(IsCloseInteger, BooleanToleranceAndOverlappingOutput) {
@@ -279,7 +281,7 @@ TEST(IsCloseInteger, BooleanToleranceAndOverlappingOutput) {
     auto x = md::zeros<bool>(2);
     const auto y = md::ones<bool>(2);
     static_cast<void>(md::isclose(x, y, 0u, 1u, x));
-    EXPECT_TRUE(md::array_equal(x, y));
+    EXPECT_MD_EQ(x, y);
 }
 
 TEST(IsCloseInteger, MixedSignsAndExtremeValues) {
@@ -413,9 +415,9 @@ TEST(IsClose, MdspanAdapters) {
     adapter r{{1e-5f, 0.f}};
     adapter t{{1e-8f, 1.f}};
     constexpr float x = 25.176252f;
-    EXPECT_TRUE(md::array_equal(md::isclose(x, b), mask{{true, true}}));
-    EXPECT_TRUE(md::array_equal(md::isclose(x, b, r), mask{{true, false}}));
-    EXPECT_TRUE(md::array_equal(md::isclose(x, b, r, t), mask{{true, true}}));
+    EXPECT_MD_EQ(md::isclose(x, b), (mask{{true, true}}));
+    EXPECT_MD_EQ(md::isclose(x, b, r), (mask{{true, false}}));
+    EXPECT_MD_EQ(md::isclose(x, b, r, t), (mask{{true, true}}));
 }
 
 TEST(IsClose, BroadcastToleranceDtypes) {
@@ -427,10 +429,10 @@ TEST(IsClose, BroadcastToleranceDtypes) {
     const auto t = md::tensor<double, row>{{0., 2.}};
     const auto r64 = md::tensor<double, column>{{0.7f, 0.5f}};
     const auto t32 = md::tensor<float, row>{{0.f, 2.f}};
-    EXPECT_TRUE(md::array_equal(md::isclose(3.f, 10.f, r, t),
-                                result{{true, true, false, true}}));
-    EXPECT_TRUE(md::array_equal(md::isclose(3.f, 10.f, r64, t32),
-                                result{{false, true, false, true}}));
+    EXPECT_MD_EQ(md::isclose(3.f, 10.f, r, t),
+                 (result{{true, true, false, true}}));
+    EXPECT_MD_EQ(md::isclose(3.f, 10.f, r64, t32),
+                 (result{{false, true, false, true}}));
 }
 
 TEST(IsClose, BroadcastInputsToOutput) {

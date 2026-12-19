@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <stdexcept>
@@ -19,7 +19,6 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/creation/ones.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace {
@@ -67,12 +66,12 @@ TEST(BatchWhileAlias, InferOnlyConstElementsAsInputs) {
     EXPECT_EQ(calls, 0);
 
     md::core::batch(copy, input, out);
-    EXPECT_TRUE(md::array_equal(out, Row{{1, 2, 3}}));
+    EXPECT_MD_EQ(out, (Row{{1, 2, 3}}));
     for (int i = 0; i < 4; i++) {
         data[i] = i + 1;
     }
     EXPECT_TRUE(md::core::batch_while(copy, input, out));
-    EXPECT_TRUE(md::array_equal(out, Row{{1, 2, 3}}));
+    EXPECT_MD_EQ(out, (Row{{1, 2, 3}}));
 }
 
 TEST(BatchWhileAlias, OutputBatchShapeIsCheckedBeforeCallingKernel) {
@@ -102,7 +101,7 @@ TEST(BatchWhileAlias, BroadcastInputPreservedAcrossRows) {
         },
         flags, src, a);
     ASSERT_TRUE(complete);
-    EXPECT_TRUE(md::array_equal(a, Matrix{{11, 12, 13, 11, 12, 13}}));
+    EXPECT_MD_EQ(a, (Matrix{{11, 12, 13, 11, 12, 13}}));
 }
 
 TEST(BatchWhileAlias, PreserveLaterBatchesForRankedKernel) {
@@ -118,7 +117,8 @@ TEST(BatchWhileAlias, PreserveLaterBatchesForRankedKernel) {
         },
         std::index_sequence<1, 1>{}, flags, src, dst);
     ASSERT_TRUE(complete);
-    EXPECT_TRUE(md::array_equal(dst, md::tensor<int, Shape>{{2, 1, 4, 3}}));
+    const md::tensor<int, Shape> expected{{2, 1, 4, 3}};
+    EXPECT_MD_EQ(dst, expected);
 }
 
 TEST(BatchWhileAlias, CheckEveryOutputBeforeFirstWrite) {
@@ -150,8 +150,8 @@ TEST(BatchWhileAlias, OverlapWithLastOutput) {
         },
         split, View(data, E{}), first, View(data + 1, E{}));
     ASSERT_TRUE(complete);
-    EXPECT_TRUE(md::array_equal(first, Row{{1, 2, 3}}));
-    EXPECT_TRUE(md::array_equal(View(data + 1, E{}), Row{{-1, -2, -3}}));
+    EXPECT_MD_EQ(first, (Row{{1, 2, 3}}));
+    EXPECT_MD_EQ(View(data + 1, E{}), (Row{{-1, -2, -3}}));
 }
 
 TEST(BatchWhileAlias, InPlaceKernelReadsAfterWriting) {
@@ -165,8 +165,8 @@ TEST(BatchWhileAlias, InPlaceKernelReadsAfterWriting) {
 
     md::core::batch(update, flags, x, x);
     EXPECT_TRUE(md::core::batch_while(update, flags, y, y));
-    EXPECT_TRUE(md::array_equal(x, expected));
-    EXPECT_TRUE(md::array_equal(y, expected));
+    EXPECT_MD_EQ(x, expected);
+    EXPECT_MD_EQ(y, expected);
 }
 
 template <AliasMode mode> void check_policy() {
@@ -181,7 +181,7 @@ template <AliasMode mode> void check_policy() {
     };
     EXPECT_TRUE(md::core::batch_while<mode>(copy, flags, x, dst));
     EXPECT_EQ(i, 3u);
-    EXPECT_TRUE(md::array_equal(dst, x));
+    EXPECT_MD_EQ(dst, x);
 
     i = 0;
     EXPECT_TRUE(md::core::batch_while(copy, std::index_sequence<0, 0>{}, flags,

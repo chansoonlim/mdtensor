@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/norm.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -27,9 +26,8 @@ TEST(stack, norm) {
 
     constexpr auto x_norm_expect = 5;
 
-    constexpr bool allclose = md::allclose(x_norm, x_norm_expect);
-
-    EXPECT_TRUE(allclose);
+    STATIC_ASSERT_MD_ALLCLOSE(x_norm, x_norm_expect);
+    EXPECT_MD_ALLCLOSE(x_norm, x_norm_expect);
 }
 
 TEST(heap, norm) {
@@ -40,9 +38,7 @@ TEST(heap, norm) {
 
     const auto x_norm_expect = 5;
 
-    const bool allclose = md::allclose(x_norm, x_norm_expect);
-
-    EXPECT_TRUE(allclose);
+    EXPECT_MD_ALLCLOSE(x_norm, x_norm_expect);
 }
 
 TEST(stack, zero) {
@@ -53,9 +49,8 @@ TEST(stack, zero) {
 
     constexpr auto x_norm_expect = 0;
 
-    constexpr bool allclose = md::allclose(x_norm, x_norm_expect);
-
-    EXPECT_TRUE(allclose);
+    STATIC_ASSERT_MD_ALLCLOSE(x_norm, x_norm_expect);
+    EXPECT_MD_ALLCLOSE(x_norm, x_norm_expect);
 }
 
 TEST(heap, zero) {
@@ -66,7 +61,5 @@ TEST(heap, zero) {
 
     const auto x_norm_expect = 0;
 
-    const bool allclose = md::allclose(x_norm, x_norm_expect);
-
-    EXPECT_TRUE(allclose);
+    EXPECT_MD_ALLCLOSE(x_norm, x_norm_expect);
 }

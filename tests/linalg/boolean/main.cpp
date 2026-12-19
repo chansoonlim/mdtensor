@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,7 +32,6 @@
 #include "mdtensor/linalg/norm.hpp"
 #include "mdtensor/linalg/solve.hpp"
 #include "mdtensor/logic/array_equal.hpp"
-#include "mdtensor/logic/array_equiv.hpp"
 #endif
 
 namespace {
@@ -47,14 +46,14 @@ TEST(BooleanLinalg, PermutationIndicesPreserveEveryRow) {
     static_assert(std::is_same_v<typename decltype(p)::value_type,
                                  typename decltype(id)::index_type>);
     static_assert(std::is_same_v<typename decltype(l)::value_type, double>);
-    EXPECT_TRUE(md::array_equal(p, md::arange<int>(3)));
-    EXPECT_TRUE(md::array_equal(l, id));
-    EXPECT_TRUE(md::array_equal(u, id));
+    EXPECT_MD_EQ(p, md::arange<int>(3));
+    EXPECT_MD_EQ(l, id);
+    EXPECT_MD_EQ(u, id);
 
     const Vector rhs{{1., 2., 3.}, md::dims<1>{3}};
     const auto [x, valid] = md::linalg::solve<double>(id, rhs);
     ASSERT_TRUE(valid);
-    EXPECT_TRUE(md::array_equal(x, rhs));
+    EXPECT_MD_EQ(x, rhs);
 }
 
 TEST(BooleanLinalg, BatchedPermutationsAndPartialOutputs) {
@@ -68,9 +67,13 @@ TEST(BooleanLinalg, BatchedPermutationsAndPartialOutputs) {
         a, std::tuple{md::always_copy(p), std::nullopt, std::nullopt});
     EXPECT_EQ(indices.data_handle(), p.data());
     const md::tensor<int, md::dims<2>> expected{{1, 2, 0, 0, 1, 2}, 2, 3};
-    EXPECT_TRUE(md::array_equal(p, expected));
-    EXPECT_TRUE(md::array_equiv(l, md::eye<double>(3)));
-    EXPECT_TRUE(md::array_equal(l, u));
+    EXPECT_MD_EQ(p, expected);
+    const auto id = md::eye<double>(3);
+    ASSERT_EQ(l.extent(0), 2u);
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_MD_EQ(md::submdspan(l, i, md::full_extent, md::full_extent), id);
+    }
+    EXPECT_MD_EQ(l, u);
 }
 
 TEST(BooleanLinalg, RejectsUnrepresentablePermutationBeforeWriting) {
@@ -86,11 +89,10 @@ TEST(BooleanLinalg, RejectsUnrepresentablePermutationBeforeWriting) {
 TEST(BooleanLinalg, PivotingAndNegativeFactors) {
     const Matrix a{{false, true, true, true}, md::dims<2>{2, 2}};
     const auto [p, l, u] = md::linalg::lu(a);
-    EXPECT_TRUE(md::array_equal(
-        md::linalg::matmul(p, md::linalg::matmul(l, u)), a));
+    EXPECT_MD_EQ(md::linalg::matmul(p, md::linalg::matmul(l, u)), a);
     const auto [pl, upper] = md::linalg::lu<true, false, float>(a);
     static_assert(std::is_same_v<typename decltype(pl)::value_type, float>);
-    EXPECT_TRUE(md::array_equal(md::linalg::matmul(pl, upper), a));
+    EXPECT_MD_EQ(md::linalg::matmul(pl, upper), a);
 
     const Matrix b{{true, true, true, false}, md::dims<2>{2, 2}};
     const auto factors = md::linalg::lu_p_indices(b);
@@ -106,13 +108,13 @@ TEST(BooleanLinalg, InverseAndSolvePreserveFractionalResults) {
     const auto [inv, valid] = md::linalg::inv(a);
     static_assert(std::is_same_v<typename decltype(inv)::value_type, double>);
     ASSERT_TRUE(valid);
-    EXPECT_TRUE(md::array_equal(md::linalg::matmul(a, inv), md::eye<double>(3)));
+    EXPECT_MD_EQ(md::linalg::matmul(a, inv), md::eye<double>(3));
     const auto [x, ok] = md::linalg::solve(a, md::ones<bool>(md::dims<1>{3}));
     ASSERT_TRUE(ok);
-    EXPECT_TRUE(md::array_equal(x, md::full<double>(md::dims<1>{3}, 0.5)));
+    EXPECT_MD_EQ(x, md::full<double>(md::dims<1>{3}, 0.5));
     const auto [y, solved] = md::linalg::solve(a, md::eye<int>(3));
     ASSERT_TRUE(solved);
-    EXPECT_TRUE(md::array_equal(y, inv));
+    EXPECT_MD_EQ(y, inv);
 }
 
 TEST(BooleanLinalg, BooleanPermutationMatrixIsStillSupported) {
@@ -121,9 +123,9 @@ TEST(BooleanLinalg, BooleanPermutationMatrixIsStillSupported) {
     auto l = md::zeros<double>(a.extents());
     auto u = md::zeros<double>(a.extents());
     static_cast<void>(md::linalg::lu(a, std::tie(p, l, u)));
-    EXPECT_TRUE(md::array_equal(p, a));
-    EXPECT_TRUE(md::array_equal(l, md::eye<double>(2)));
-    EXPECT_TRUE(md::array_equal(u, md::eye<double>(2)));
+    EXPECT_MD_EQ(p, a);
+    EXPECT_MD_EQ(l, md::eye<double>(2));
+    EXPECT_MD_EQ(u, md::eye<double>(2));
 }
 
 TEST(BooleanLinalg, WiderOutputsRespectTheCalculationType) {
@@ -189,7 +191,7 @@ TEST(BooleanLinalg, PivotCheckIsRelativeToEachBatchMember) {
     const auto [x, solved] = md::linalg::solve(a, b);
     const auto [inv, valid] = md::linalg::inv(a);
     ASSERT_TRUE(valid(0) && !valid(1) && valid(2));
-    ASSERT_TRUE(md::array_equal(valid, solved));
+    ASSERT_MD_EQ(valid, solved);
     for (const std::size_t i : {0u, 2u}) {
         EXPECT_NEAR(x(i, 1) * a(i, 1, 1), 2., 1e-12);
         EXPECT_NEAR(inv(i, 0, 0) * a(i, 0, 0), 1., 1e-12);
@@ -205,13 +207,12 @@ TEST(BooleanLinalg, IntegralDtypePreservesFractionalEliminationSteps) {
     static_assert(std::is_same_v<typename decltype(inv)::value_type, double>);
     static_assert(std::is_same_v<typename decltype(x)::value_type, double>);
     ASSERT_TRUE(valid && solved);
-    EXPECT_TRUE(md::array_equal(md::linalg::matmul(a, inv), id));
-    EXPECT_TRUE(md::array_equal(md::linalg::matmul(a, x), id));
+    EXPECT_MD_EQ(md::linalg::matmul(a, inv), id);
+    EXPECT_MD_EQ(md::linalg::matmul(a, x), id);
 
     const auto [p, l, u] = md::linalg::lu<false, false, int>(a);
     static_assert(std::is_same_v<typename decltype(l)::value_type, double>);
-    EXPECT_TRUE(md::array_equal(md::linalg::matmul(
-                                    p, md::linalg::matmul(l, u)), a));
+    EXPECT_MD_EQ(md::linalg::matmul(p, md::linalg::matmul(l, u)), a);
 }
 
 TEST(BooleanLinalg, InferredIntegerInputPreservesFractionalAnswer) {

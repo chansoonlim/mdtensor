@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isfinite.hpp"
 #include "mdtensor/math/log.hpp"
 #endif
@@ -49,9 +48,9 @@ TEST(run_time, 6) {
     const auto a = md::tensor<value_t, md::dims<1>>{
         {md::log(-1.0), 1.0, md::log(0.0)}, md::dims<1>{3}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::isfinite(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{false, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {false, true, false}};
+    EXPECT_MD_EQ(md::isfinite(a), expected);
 }
 
 TEST(compile_time, 1) { static_assert(md::isfinite(1)); }
@@ -83,7 +82,7 @@ TEST(compile_time, 6) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 3>>{
         {md::log(-1.0), 1.0, md::log(0.0)}};
 
-    static_assert(md::array_equal(
-        md::isfinite(a),
-        md::tensor<bool, md::extents<index_t, 3>>{{false, true, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 3>> expected{
+        {false, true, false}};
+    STATIC_ASSERT_MD_EQ(md::isfinite(a), expected);
 }

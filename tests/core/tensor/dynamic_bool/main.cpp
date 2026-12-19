@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -84,31 +84,31 @@ TEST(DynamicBool, ConvertsInputValuesToBool) {
     const Mask expected{{true, false, true}, Shape{3}};
     const Mask bytes{std::vector<std::int8_t>{-1, 0, 2}, Shape{3}};
     const Mask bits{std::vector<bool>{true, false, true}, Shape{3}};
-    EXPECT_TRUE(md::array_equal(bytes, expected));
-    EXPECT_TRUE(md::array_equal(bits, expected));
-    EXPECT_TRUE(md::array_equal(md::full<bool>(Shape{3}, 2),
-                                Mask{{true, true, true}, Shape{3}}));
+    EXPECT_MD_EQ(bytes, expected);
+    EXPECT_MD_EQ(bits, expected);
+    EXPECT_MD_EQ(
+        md::full<bool>(Shape{3}, 2), (Mask{{true, true, true}, Shape{3}}));
 }
 
 TEST(DynamicBool, InvertedComparisonSelectsOnlyFalseElements) {
     const md::tensor<int, Shape> x{{1, 0, 2}, Shape{3}};
     const auto mask = x > 0;
     static_assert(std::is_same_v<typename decltype(mask)::value_type, bool>);
-    EXPECT_TRUE(md::array_equal(~mask, !mask));
+    EXPECT_MD_EQ(~mask, !mask);
     auto dst = md::zeros<int>(Shape{3});
     md::copyto(dst, 9, ~mask);
-    EXPECT_TRUE(
-        md::array_equal(dst, md::tensor<int, Shape>{{0, 9, 0}, Shape{3}}));
+    const md::tensor<int, Shape> expected{{0, 9, 0}, Shape{3}};
+    EXPECT_MD_EQ(dst, expected);
 }
 
 TEST(DynamicBool, AdditionAndInPlaceAdditionPreserveBooleanValues) {
     const Mask expected{{true, false, true}, Shape{3}};
     auto m = expected;
-    EXPECT_TRUE(md::array_equal(m + m, expected));
+    EXPECT_MD_EQ(m + m, expected);
     m += m;
-    EXPECT_TRUE(md::array_equal(m, expected));
+    EXPECT_MD_EQ(m, expected);
     static_cast<void>(md::invert(m, m));
-    EXPECT_TRUE(md::array_equal(m, !expected));
+    EXPECT_MD_EQ(m, !expected);
 
     const auto bytes = md::ones<std::int8_t>(Shape{3});
     EXPECT_EQ((bytes + bytes)(0), 2);
@@ -126,7 +126,7 @@ TEST(DynamicBool, ReductionMatchesStaticStorage) {
     const Mixed rows{{true, true, true, false}, 2};
     const auto valid = md::all(rows, std::index_sequence<1>{});
     static_assert(std::is_same_v<typename decltype(valid)::value_type, bool>);
-    EXPECT_TRUE(md::array_equal(~valid, Mask{{false, true}, Shape{2}}));
+    EXPECT_MD_EQ(~valid, (Mask{{false, true}, Shape{2}}));
 }
 
 TEST(DynamicBool, MixedIntegerPromotionUsesBooleanInputType) {
@@ -143,7 +143,7 @@ TEST(DynamicBool, InverseValidityCanBeInverted) {
     const md::tensor<double, Batch> matrices{{1.0, 0.0}, Batch{2}};
     const auto valid = md::linalg::inv(matrices).second;
     static_assert(std::is_same_v<typename decltype(valid)::value_type, bool>);
-    EXPECT_TRUE(md::array_equal(~valid, Mask{{false, true}, Shape{2}}));
+    EXPECT_MD_EQ(~valid, (Mask{{false, true}, Shape{2}}));
     EXPECT_FALSE(md::all(~valid));
 }
 
@@ -152,6 +152,6 @@ TEST(DynamicBool, OverlapPreservesOriginalMask) {
     auto src = md::submdspan(m, md::slice<0, 3>{});
     auto dst = md::submdspan(m, md::slice<1, 4>{});
     static_cast<void>(md::invert(src, dst));
-    EXPECT_TRUE(md::array_equal(m, Mask{{true, false, false, true}, Shape{4}}));
+    EXPECT_MD_EQ(m, (Mask{{true, false, false, true}, Shape{4}}));
 }
 } // namespace

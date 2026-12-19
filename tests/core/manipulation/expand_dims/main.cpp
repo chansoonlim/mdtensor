@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/manipulation/expand_dims.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -26,9 +25,9 @@ TEST(run_time, 1) {
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
     const auto y = md::core::expand_dims<0>(x);
 
-    EXPECT_TRUE(md::array_equal(
-        y,
-        md::core::tensor<value_t, md::core::extents<index_t, 1, 2>>{{1, 2}}));
+    const md::core::tensor<value_t, md::core::extents<index_t, 1, 2>> expected{
+        {1, 2}};
+    EXPECT_MD_EQ(y, expected);
 }
 
 TEST(run_time, 2) {
@@ -39,9 +38,9 @@ TEST(run_time, 2) {
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
     const auto y = md::core::expand_dims<1>(x);
 
-    EXPECT_TRUE(md::array_equal(
-        y,
-        md::core::tensor<value_t, md::core::extents<index_t, 2, 1>>{{1, 2}}));
+    const md::core::tensor<value_t, md::core::extents<index_t, 2, 1>> expected{
+        {1, 2}};
+    EXPECT_MD_EQ(y, expected);
 }
 
 TEST(run_time, 3) {
@@ -52,9 +51,9 @@ TEST(run_time, 3) {
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
     const auto y = md::core::expand_dims<0, 1>(x);
 
-    EXPECT_TRUE(md::array_equal(
-        y, md::core::tensor<value_t, md::core::extents<index_t, 1, 1, 2>>{
-               {1, 2}}));
+    const auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1, 1, 2>>{{1, 2}};
+    EXPECT_MD_EQ(y, expected);
 }
 
 TEST(run_time, 4) {
@@ -65,9 +64,9 @@ TEST(run_time, 4) {
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
     const auto y = md::core::expand_dims<2, 0>(x);
 
-    EXPECT_TRUE(md::array_equal(
-        y, md::core::tensor<value_t, md::core::extents<index_t, 1, 2, 1>>{
-               {1, 2}}));
+    const auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1, 2, 1>>{{1, 2}};
+    EXPECT_MD_EQ(y, expected);
 }
 
 TEST(run_time, 5) {
@@ -77,15 +76,13 @@ TEST(run_time, 5) {
     const auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    EXPECT_TRUE(md::array_equal(md::core::expand_dims<1>(x),
-                                md::core::expand_dims<-1>(x)));
-    EXPECT_TRUE(md::array_equal(md::core::expand_dims<0>(x),
-                                md::core::expand_dims<-2>(x)));
+    EXPECT_MD_EQ(md::core::expand_dims<1>(x), md::core::expand_dims<-1>(x));
+    EXPECT_MD_EQ(md::core::expand_dims<0>(x), md::core::expand_dims<-2>(x));
 
-    EXPECT_TRUE(md::array_equal(md::core::expand_dims<0, 2>(x),
-                                md::core::expand_dims<2, 0>(x)));
-    EXPECT_TRUE(md::array_equal(md::core::expand_dims<0, 2>(x),
-                                md::core::expand_dims<0, -1>(x)));
+    EXPECT_MD_EQ(
+        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<2, 0>(x)));
+    EXPECT_MD_EQ(
+        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<0, -1>(x)));
 }
 
 TEST(run_time, 6) {
@@ -94,9 +91,9 @@ TEST(run_time, 6) {
 
     const value_t x = 1;
 
-    EXPECT_TRUE(md::array_equal(
-        md::core::expand_dims<0>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 1>>{{1}}));
+    const md::core::tensor<value_t, md::core::extents<index_t, 1>> expected{
+        {1}};
+    EXPECT_MD_EQ(md::core::expand_dims<0>(x), expected);
 }
 
 TEST(compile_time, 1) {
@@ -106,9 +103,9 @@ TEST(compile_time, 1) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(md::array_equal(
-        md::core::expand_dims<0>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 1, 2>>{{1, 2}}));
+    constexpr auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1, 2>>{{1, 2}};
+    STATIC_ASSERT_MD_EQ(md::core::expand_dims<0>(x), expected);
 }
 
 TEST(compile_time, 2) {
@@ -118,9 +115,9 @@ TEST(compile_time, 2) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(md::array_equal(
-        md::core::expand_dims<1>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 2, 1>>{{1, 2}}));
+    constexpr auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 2, 1>>{{1, 2}};
+    STATIC_ASSERT_MD_EQ(md::core::expand_dims<1>(x), expected);
 }
 
 TEST(compile_time, 3) {
@@ -130,10 +127,9 @@ TEST(compile_time, 3) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(md::array_equal(
-        md::core::expand_dims<0, 1>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 1, 1, 2>>{
-            {1, 2}}));
+    constexpr auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1, 1, 2>>{{1, 2}};
+    STATIC_ASSERT_MD_EQ((md::core::expand_dims<0, 1>(x)), expected);
 }
 
 TEST(compile_time, 4) {
@@ -143,10 +139,9 @@ TEST(compile_time, 4) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(md::array_equal(
-        md::core::expand_dims<2, 0>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 1, 2, 1>>{
-            {1, 2}}));
+    constexpr auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1, 2, 1>>{{1, 2}};
+    STATIC_ASSERT_MD_EQ((md::core::expand_dims<2, 0>(x)), expected);
 }
 
 TEST(compile_time, 5) {
@@ -156,15 +151,15 @@ TEST(compile_time, 5) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(md::array_equal(md::core::expand_dims<1>(x),
-                                  md::core::expand_dims<-1>(x)));
-    static_assert(md::array_equal(md::core::expand_dims<0>(x),
-                                  md::core::expand_dims<-2>(x)));
+    STATIC_ASSERT_MD_EQ(
+        md::core::expand_dims<1>(x), md::core::expand_dims<-1>(x));
+    STATIC_ASSERT_MD_EQ(
+        md::core::expand_dims<0>(x), md::core::expand_dims<-2>(x));
 
-    static_assert(md::array_equal(md::core::expand_dims<0, 2>(x),
-                                  md::core::expand_dims<2, 0>(x)));
-    static_assert(md::array_equal(md::core::expand_dims<0, 2>(x),
-                                  md::core::expand_dims<0, -1>(x)));
+    STATIC_ASSERT_MD_EQ(
+        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<2, 0>(x)));
+    STATIC_ASSERT_MD_EQ(
+        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<0, -1>(x)));
 }
 
 TEST(compile_time, 6) {
@@ -173,7 +168,7 @@ TEST(compile_time, 6) {
 
     constexpr value_t x = 1;
 
-    static_assert(md::array_equal(
-        md::core::expand_dims<0>(x),
-        md::core::tensor<value_t, md::core::extents<index_t, 1>>{{1}}));
+    constexpr auto expected =
+        md::core::tensor<value_t, md::core::extents<index_t, 1>>{{1}};
+    STATIC_ASSERT_MD_EQ(md::core::expand_dims<0>(x), expected);
 }

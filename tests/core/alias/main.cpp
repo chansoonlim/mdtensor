@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,8 +25,6 @@
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/creation/linspace.hpp"
 #include "mdtensor/creation/ones.hpp"
-#include "mdtensor/logic/array_equal.hpp"
-#include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/manipulation/copyto.hpp"
 #include "mdtensor/random/rand.hpp"
 #include "mdtensor/random/randint.hpp"
@@ -72,15 +70,15 @@ TEST(CoreAlias, SnapshotBothInputsBeforeFirstWrite) {
         std::integer_sequence<bool, false, true, false, true>{},
         View(a + 1, Shape{}), View(b, Shape{}), View(b + 1, Shape{}),
         View(a, Shape{}));
-    EXPECT_TRUE(md::array_equal(View(a + 1, Shape{}), Row{{6, 8, 10}}));
-    EXPECT_TRUE(md::array_equal(View(b + 1, Shape{}), Row{{4, 4, 4}}));
+    EXPECT_MD_EQ(View(a + 1, Shape{}), (Row{{6, 8, 10}}));
+    EXPECT_MD_EQ(View(b + 1, Shape{}), (Row{{4, 4, 4}}));
 }
 
 TEST(CoreAlias, SharedElementCanBeReadAfterFirstOutputWrite) {
     Row x{{1, 2, 3}}, b{};
     md::core::batch(split, flags, x, x, b);
-    EXPECT_TRUE(md::array_equal(x, Row{{11, 12, 13}}));
-    EXPECT_TRUE(md::array_equal(b, Row{{-1, -2, -3}}));
+    EXPECT_MD_EQ(x, (Row{{11, 12, 13}}));
+    EXPECT_MD_EQ(b, (Row{{-1, -2, -3}}));
 }
 
 TEST(CoreAlias, RejectPartialOutputCollisionBeforeKernel) {
@@ -170,8 +168,8 @@ TEST(CoreAlias, ReduceWithNonzeroKernelRank) {
         },
         std::index_sequence<0>{}, std::index_sequence<1, 1, 1>{}, flags, x, dst,
         md::always_copy(other));
-    EXPECT_TRUE(md::array_equal(dst, Row{{4, 5, 6}}));
-    EXPECT_TRUE(md::array_equal(other, Row{{5, 7, 9}}));
+    EXPECT_MD_EQ(dst, (Row{{4, 5, 6}}));
+    EXPECT_MD_EQ(other, (Row{{5, 7, 9}}));
 }
 
 TEST(CoreAlias, CreationForwardsOutputTags) {
@@ -181,17 +179,17 @@ TEST(CoreAlias, CreationForwardsOutputTags) {
     EXPECT_EQ(a(2), 4);
 
     static_cast<void>(md::full(Shape{}, a(1), md::always_copy(a)));
-    EXPECT_TRUE(md::array_equiv(a, 3.0));
+    EXPECT_MD_EQ(a, 3.0);
     Row b{};
     static_cast<void>(md::arange<3>(1, 2, md::noalias(b)));
-    EXPECT_TRUE(md::array_equal(b, Row{{1, 3, 5}}));
+    EXPECT_MD_EQ(b, (Row{{1, 3, 5}}));
 
     using E = md::extents<std::size_t, 2, 2>;
     md::tensor<int, E> eye{};
     static_cast<void>(md::eye<int>(2, eye(0, 0), md::always_copy(eye)));
-    EXPECT_TRUE(md::array_equal(eye, md::eye<2, int>()));
+    EXPECT_MD_EQ(eye, (md::eye<2, int>()));
     md::fill(md::always_copy(eye), eye(0, 0));
-    EXPECT_TRUE(md::array_equiv(eye, 1));
+    EXPECT_MD_EQ(eye, 1);
 }
 
 TEST(CoreAlias, RandomForwardsOutputTags) {
@@ -200,15 +198,14 @@ TEST(CoreAlias, RandomForwardsOutputTags) {
     Row b{{4, 0, 2}};
     static_cast<void>(
         md::random::uniform(Shape{}, a(0), 10.0, md::always_copy(a), seed));
-    EXPECT_TRUE(md::array_equal(
-        a, md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed)));
+    EXPECT_MD_EQ(
+        a, md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed));
     static_cast<void>(
         md::random::randint<int>(Shape{}, b(0), 10, md::always_copy(b), seed));
-    EXPECT_TRUE(md::array_equal(
-        b, md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed)));
+    EXPECT_MD_EQ(
+        b, md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed));
     static_cast<void>(md::random::rand(Shape{}, md::noalias(a), seed));
-    EXPECT_TRUE(
-        md::array_equal(a, md::random::rand(Shape{}, std::nullopt, seed)));
+    EXPECT_MD_EQ(a, md::random::rand(Shape{}, std::nullopt, seed));
 }
 
 TEST(CoreAlias, CopytoRejectsExpansionOfDestinationBeforeWriting) {
@@ -233,9 +230,9 @@ TEST(CoreAlias, CopytoBroadcastsInputsToFixedDestination) {
     Matrix dst{};
     md::copyto(dst, 7);
     md::copyto(md::noalias(dst), row, mask);
-    EXPECT_TRUE(md::array_equal(dst, Matrix{{1, 7, 3, 1, 7, 3}}));
+    EXPECT_MD_EQ(dst, (Matrix{{1, 7, 3, 1, 7, 3}}));
     md::copyto(md::always_copy(dst), 4, mask);
-    EXPECT_TRUE(md::array_equal(dst, Matrix{{4, 7, 4, 4, 7, 4}}));
+    EXPECT_MD_EQ(dst, (Matrix{{4, 7, 4, 4, 7, 4}}));
 }
 
 TEST(CoreAlias, FillSnapshotsScalarBeforeWriting) {
@@ -249,11 +246,11 @@ TEST(CoreAlias, FillSnapshotsScalarBeforeWriting) {
     ASSERT_EQ(value, 2);
     // Writing 2 to dst(0) clears the high byte referenced by value.
     md::fill(dst, value);
-    EXPECT_TRUE(md::array_equiv(dst, 2));
+    EXPECT_MD_EQ(dst, 2);
     dst(0) = 0x0201;
     dst(1) = dst(2) = 0;
     md::fill(md::always_copy(dst), value);
-    EXPECT_TRUE(md::array_equiv(dst, 2));
+    EXPECT_MD_EQ(dst, 2);
 }
 
 #ifdef MDTENSOR_USE_OPENMP
@@ -261,10 +258,10 @@ TEST(CoreAlias, ParallelFillWithScalarInDestination) {
     auto dst = md::ones<double>(4096);
     dst(0) = 2;
     md::fill<Backend::OPENMP>(dst, dst(0));
-    EXPECT_TRUE(md::array_equiv(dst, 2.0));
+    EXPECT_MD_EQ(dst, 2.0);
     dst(0) = 3;
     md::fill<Backend::OPENMP>(md::always_copy(dst), dst(0));
-    EXPECT_TRUE(md::array_equiv(dst, 3.0));
+    EXPECT_MD_EQ(dst, 3.0);
 }
 #endif
 } // namespace

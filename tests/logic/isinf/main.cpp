@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isinf.hpp"
 #endif
 
@@ -47,9 +46,9 @@ TEST(run_time, 4) {
          std::numeric_limits<value_t>::quiet_NaN()},
         md::dims<1>{4}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::isinf(a),
-        md::tensor<bool, md::extents<index_t, 4>>{{true, true, false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 4>> expected{
+        {true, true, false, false}};
+    EXPECT_MD_EQ(md::isinf(a), expected);
 }
 
 TEST(compile_time, 1) {
@@ -79,7 +78,7 @@ TEST(compile_time, 4) {
          -std::numeric_limits<value_t>::infinity(), 1.0,
          std::numeric_limits<value_t>::quiet_NaN()}};
 
-    static_assert(md::array_equal(
-        md::isinf(a),
-        md::tensor<bool, md::extents<index_t, 4>>{{true, true, false, false}}));
+    constexpr md::tensor<bool, md::extents<index_t, 4>> expected{
+        {true, true, false, false}};
+    STATIC_ASSERT_MD_EQ(md::isinf(a), expected);
 }

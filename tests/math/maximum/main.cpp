@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/eye.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/math/maximum.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -32,8 +31,8 @@ TEST(run_time, 1) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        c, md::tensor<value_t, md::extents<index_t, 3>>{{2, 5, 4}}));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{{2, 5, 4}};
+    ASSERT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 2) {
@@ -47,8 +46,9 @@ TEST(run_time, 2) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        c, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 0.5, 2}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 2, 0.5, 2}};
+    ASSERT_MD_EQ(c, expected);
 }
 
 TEST(run_time, 3) {
@@ -68,13 +68,11 @@ TEST(run_time, 3) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    ASSERT_TRUE(
-        md::array_equal(c,
-                        md::tensor<value_t, md::extents<index_t, 3>>{
-                            {std::numeric_limits<value_t>::quiet_NaN(),
-                             std::numeric_limits<value_t>::quiet_NaN(),
-                             std::numeric_limits<value_t>::quiet_NaN()}},
-                        true));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::quiet_NaN()}};
+    ASSERT_MD_EQ_NAN(c, expected);
 }
 
 TEST(run_time, 4) {
@@ -95,8 +93,8 @@ TEST(compile_time, 1) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    static_assert(md::array_equal(
-        c, md::tensor<value_t, md::extents<index_t, 3>>{{2, 5, 4}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{{2, 5, 4}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 2) {
@@ -110,8 +108,9 @@ TEST(compile_time, 2) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    static_assert(md::array_equal(
-        c, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 0.5, 2}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 2, 0.5, 2}};
+    STATIC_ASSERT_MD_EQ(c, expected);
 }
 
 TEST(compile_time, 3) {
@@ -129,13 +128,11 @@ TEST(compile_time, 3) {
 
     std::cout << "c: " << md::to_string(c) << std::endl;
 
-    static_assert(
-        md::array_equal(c,
-                        md::tensor<value_t, md::extents<index_t, 3>>{
-                            {std::numeric_limits<value_t>::quiet_NaN(),
-                             std::numeric_limits<value_t>::quiet_NaN(),
-                             std::numeric_limits<value_t>::quiet_NaN()}},
-                        true));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::quiet_NaN()}};
+    STATIC_ASSERT_MD_EQ_NAN(c, expected);
 }
 
 TEST(compile_time, 4) {

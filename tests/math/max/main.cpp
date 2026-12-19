@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/arange.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isnan.hpp"
 #include "mdtensor/logic/logical_not.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
@@ -50,12 +49,12 @@ TEST(run_time, 2) {
     std::cout << "a_max2: " << md::to_string(a_max2) << std::endl;
     std::cout << "a_max3: " << md::to_string(a_max3) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        a_max1, md::tensor<value_t, md::extents<index_t, 2>>{{2, 3}}));
-    ASSERT_TRUE(md::array_equal(
-        a_max2, md::tensor<value_t, md::extents<index_t, 2>>{{1, 3}}));
-    ASSERT_TRUE(md::array_equal(
-        a_max3, md::tensor<value_t, md::extents<index_t, 2>>{{-1, 3}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected1{{2, 3}};
+    ASSERT_MD_EQ(a_max1, expected1);
+    const md::tensor<value_t, md::extents<index_t, 2>> expected2{{1, 3}};
+    ASSERT_MD_EQ(a_max2, expected2);
+    const md::tensor<value_t, md::extents<index_t, 2>> expected3{{-1, 3}};
+    ASSERT_MD_EQ(a_max3, expected3);
 }
 
 TEST(run_time, 3) {
@@ -72,8 +71,7 @@ TEST(run_time, 3) {
     std::cout << "b_max2: " << md::to_string(b_max2) << std::endl;
     std::cout << "b_max3: " << md::to_string(b_max3) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        b_max1, std::numeric_limits<value_t>::quiet_NaN(), true));
+    ASSERT_MD_EQ_NAN(b_max1, std::numeric_limits<value_t>::quiet_NaN());
     ASSERT_EQ(b_max2, 4);
     ASSERT_EQ(b_max3, 4);
 }
@@ -90,8 +88,8 @@ TEST(run_time, 4) {
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        a_max, md::tensor<value_t, md::extents<index_t, 2>>{{0, 10}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 10}};
+    ASSERT_MD_EQ(a_max, expected);
 }
 
 TEST(run_time, 5) { ASSERT_EQ(md::max(5, 6), 6); }
@@ -125,12 +123,12 @@ TEST(compile_time, 2) {
     std::cout << "a_max2: " << md::to_string(a_max2) << std::endl;
     std::cout << "a_max3: " << md::to_string(a_max3) << std::endl;
 
-    static_assert(md::array_equal(
-        a_max1, md::tensor<value_t, md::extents<index_t, 2>>{{2, 3}}));
-    static_assert(md::array_equal(
-        a_max2, md::tensor<value_t, md::extents<index_t, 2>>{{1, 3}}));
-    static_assert(md::array_equal(
-        a_max3, md::tensor<value_t, md::extents<index_t, 2>>{{-1, 3}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected1{{2, 3}};
+    STATIC_ASSERT_MD_EQ(a_max1, expected1);
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected2{{1, 3}};
+    STATIC_ASSERT_MD_EQ(a_max2, expected2);
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected3{{-1, 3}};
+    STATIC_ASSERT_MD_EQ(a_max3, expected3);
 }
 
 TEST(compile_time, 3) {
@@ -150,8 +148,7 @@ TEST(compile_time, 3) {
     std::cout << "b_max2: " << md::to_string(b_max2) << std::endl;
     std::cout << "b_max3: " << md::to_string(b_max3) << std::endl;
 
-    static_assert(md::array_equal(
-        b_max1, std::numeric_limits<value_t>::quiet_NaN(), true));
+    STATIC_ASSERT_MD_EQ_NAN(b_max1, std::numeric_limits<value_t>::quiet_NaN());
     static_assert(b_max2 == 4);
     static_assert(b_max3 == 4);
 }
@@ -168,8 +165,8 @@ TEST(compile_time, 4) {
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 
-    static_assert(md::array_equal(
-        a_max, md::tensor<value_t, md::extents<index_t, 2>>{{0, 10}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 10}};
+    STATIC_ASSERT_MD_EQ(a_max, expected);
 }
 
 TEST(compile_time, 5) { static_assert(md::max(5, 6) == 6); }

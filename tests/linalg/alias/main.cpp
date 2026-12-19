@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <stdexcept>
@@ -21,7 +21,6 @@
 #include "mdtensor/linalg/inv.hpp"
 #include "mdtensor/linalg/lu.hpp"
 #include "mdtensor/linalg/solve.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace {
@@ -49,7 +48,7 @@ TEST(LinalgAlias, SolvePreservesBroadcastMatrixAndRightHandSides) {
     const auto [x, valid] = md::linalg::solve(a, b, b);
     ASSERT_TRUE(valid(0) && valid(1));
     EXPECT_EQ(x.data_handle(), &b(0, 0, 0));
-    EXPECT_TRUE(md::array_equal(b, Pair{{1, 0, 0, 1, 0, 3, 2, 0}}));
+    EXPECT_MD_EQ(b, (Pair{{1, 0, 0, 1, 0, 3, 2, 0}}));
 }
 
 TEST(LinalgAlias, CholeskyPreservesInputBeforeZeroingOutput) {
@@ -57,7 +56,7 @@ TEST(LinalgAlias, CholeskyPreservesInputBeforeZeroingOutput) {
     const auto [l, valid] = md::linalg::cholesky(a, false, a);
     ASSERT_TRUE(valid);
     EXPECT_EQ(l.data_handle(), &a(0, 0));
-    EXPECT_TRUE(md::array_equal(a, Matrix{{2, 0, 1, 2}}));
+    EXPECT_MD_EQ(a, (Matrix{{2, 0, 1, 2}}));
 }
 
 template <Backend backend> void check_shifted_inverse() {
@@ -113,7 +112,7 @@ TEST(LinalgAlias, ExplicitNoAliasWithSeparateOutputs) {
     const auto [inv, valid] = md::linalg::inv(a, md::noalias(x));
     ASSERT_TRUE(valid);
     EXPECT_EQ(inv.data_handle(), &x(0, 0));
-    EXPECT_TRUE(md::array_equal(x, a));
+    EXPECT_MD_EQ(x, a);
 }
 
 TEST(LinalgAlias, LuRejectsOverlappingOutputsBeforeWriting) {
@@ -122,7 +121,7 @@ TEST(LinalgAlias, LuRejectsOverlappingOutputsBeforeWriting) {
     auto out = std::tie(p, shared, shared);
     EXPECT_THROW(static_cast<void>(md::linalg::lu(a, out)),
                  std::invalid_argument);
-    EXPECT_TRUE(md::array_equal(p, Matrix{{1, 2, 3, 4}}));
-    EXPECT_TRUE(md::array_equal(shared, Matrix{{5, 6, 7, 8}}));
+    EXPECT_MD_EQ(p, (Matrix{{1, 2, 3, 4}}));
+    EXPECT_MD_EQ(shared, (Matrix{{5, 6, 7, 8}}));
 }
 } // namespace

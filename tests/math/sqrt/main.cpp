@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/sqrt.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -29,8 +28,8 @@ TEST(run_time, 1) {
 
     std::cout << "x_sqrt: " << md::to_string(x_sqrt) << std::endl;
 
-    ASSERT_TRUE(md::allclose(
-        x_sqrt, md::tensor<value_t, md::extents<index_t, 3>>{{1, 2, 3}}));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{{1, 2, 3}};
+    ASSERT_MD_ALLCLOSE(x_sqrt, expected);
 }
 
 TEST(run_time, 2) {
@@ -43,11 +42,10 @@ TEST(run_time, 2) {
 
     std::cout << "x_sqrt: " << md::to_string(x_sqrt) << std::endl;
 
-    ASSERT_TRUE(md::allclose(x_sqrt,
-                             md::tensor<value_t, md::extents<index_t, 3>>{
-                                 {2, std::numeric_limits<value_t>::quiet_NaN(),
-                                  std::numeric_limits<value_t>::infinity()}},
-                             1e-05, 1e-08, true));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {2, std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::infinity()}};
+    ASSERT_MD_ALLCLOSE(x_sqrt, expected, 1e-05, 1e-08, true);
 }
 
 TEST(compile_time, 1) {
@@ -59,8 +57,8 @@ TEST(compile_time, 1) {
 
     std::cout << "x_sqrt: " << md::to_string(x_sqrt) << std::endl;
 
-    static_assert(md::allclose(
-        x_sqrt, md::tensor<value_t, md::extents<index_t, 3>>{{1, 2, 3}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{{1, 2, 3}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_sqrt, expected);
 }
 
 TEST(compile_time, 2) {
@@ -73,10 +71,8 @@ TEST(compile_time, 2) {
 
     std::cout << "x_sqrt: " << md::to_string(x_sqrt) << std::endl;
 
-    static_assert(
-        md::allclose(x_sqrt,
-                     md::tensor<value_t, md::extents<index_t, 3>>{
-                         {2, std::numeric_limits<value_t>::quiet_NaN(),
-                          std::numeric_limits<value_t>::infinity()}},
-                     1e-05, 1e-08, true));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {2, std::numeric_limits<value_t>::quiet_NaN(),
+         std::numeric_limits<value_t>::infinity()}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_sqrt, expected, 1e-05, 1e-08, true);
 }

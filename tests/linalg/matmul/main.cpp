@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <stdexcept>
 #include <type_traits>
@@ -20,7 +20,6 @@
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/creation/zeros.hpp"
 #include "mdtensor/linalg/matmul.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
 #include "mdtensor/math/multiply.hpp"
 #include "mdtensor/math/sum.hpp"
@@ -49,9 +48,9 @@ TEST(run_time, 2) {
     const auto b =
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{4, 1, 2, 2}};
 
-    EXPECT_TRUE(md::allclose(
-        md::linalg::matmul(a, b),
-        md::tensor<value_t, md::extents<index_t, 2, 2>>{{4, 1, 2, 2}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {4, 1, 2, 2}};
+    EXPECT_MD_ALLCLOSE(md::linalg::matmul(a, b), expected);
 }
 
 TEST(run_time, 3) {
@@ -62,13 +61,10 @@ TEST(run_time, 3) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 0, 0, 1}};
     const auto b = md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}};
 
-    EXPECT_TRUE(
-        md::allclose(md::linalg::matmul(a, b),
-                     md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 2}};
+    EXPECT_MD_ALLCLOSE(md::linalg::matmul(a, b), expected);
 
-    EXPECT_TRUE(
-        md::allclose(md::linalg::matmul(b, a),
-                     md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}}));
+    EXPECT_MD_ALLCLOSE(md::linalg::matmul(b, a), expected);
 }
 
 TEST(run_time, 4) {
@@ -109,9 +105,9 @@ TEST(compile_time, 2) {
     constexpr auto b =
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{4, 1, 2, 2}};
 
-    static_assert(md::allclose(
-        md::linalg::matmul(a, b),
-        md::tensor<value_t, md::extents<index_t, 2, 2>>{{4, 1, 2, 2}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {4, 1, 2, 2}};
+    STATIC_ASSERT_MD_ALLCLOSE(md::linalg::matmul(a, b), expected);
 }
 
 TEST(compile_time, 3) {
@@ -122,13 +118,10 @@ TEST(compile_time, 3) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 0, 0, 1}};
     constexpr auto b = md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}};
 
-    static_assert(
-        md::allclose(md::linalg::matmul(a, b),
-                     md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 2}};
+    STATIC_ASSERT_MD_ALLCLOSE(md::linalg::matmul(a, b), expected);
 
-    static_assert(
-        md::allclose(md::linalg::matmul(b, a),
-                     md::tensor<value_t, md::extents<index_t, 2>>{{1, 2}}));
+    STATIC_ASSERT_MD_ALLCLOSE(md::linalg::matmul(b, a), expected);
 }
 
 TEST(compile_time, 4) {

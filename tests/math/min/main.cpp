@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/arange.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/isnan.hpp"
 #include "mdtensor/logic/logical_not.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
@@ -50,12 +49,12 @@ TEST(run_time, 2) {
     std::cout << "a_min2: " << md::to_string(a_min2) << std::endl;
     std::cout << "a_min3: " << md::to_string(a_min3) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        a_min1, md::tensor<value_t, md::extents<index_t, 2>>{{0, 1}}));
-    ASSERT_TRUE(md::array_equal(
-        a_min2, md::tensor<value_t, md::extents<index_t, 2>>{{0, 2}}));
-    ASSERT_TRUE(md::array_equal(
-        a_min3, md::tensor<value_t, md::extents<index_t, 2>>{{10, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected1{{0, 1}};
+    ASSERT_MD_EQ(a_min1, expected1);
+    const md::tensor<value_t, md::extents<index_t, 2>> expected2{{0, 2}};
+    ASSERT_MD_EQ(a_min2, expected2);
+    const md::tensor<value_t, md::extents<index_t, 2>> expected3{{10, 1}};
+    ASSERT_MD_EQ(a_min3, expected3);
 }
 
 TEST(run_time, 3) {
@@ -72,8 +71,7 @@ TEST(run_time, 3) {
     std::cout << "b_min2: " << md::to_string(b_min2) << std::endl;
     std::cout << "b_min3: " << md::to_string(b_min3) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        b_min1, std::numeric_limits<value_t>::quiet_NaN(), true));
+    ASSERT_MD_EQ_NAN(b_min1, std::numeric_limits<value_t>::quiet_NaN());
     ASSERT_EQ(b_min2, 0);
     ASSERT_EQ(b_min3, 0);
 }
@@ -90,8 +88,8 @@ TEST(run_time, 4) {
 
     std::cout << "a_min: " << md::to_string(a_min) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        a_min, md::tensor<value_t, md::extents<index_t, 2>>{{-50, 0}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{-50, 0}};
+    ASSERT_MD_EQ(a_min, expected);
 }
 
 TEST(run_time, 5) { ASSERT_EQ(md::min(6, 5), 5); }
@@ -125,12 +123,12 @@ TEST(compile_time, 2) {
     std::cout << "a_min2: " << md::to_string(a_min2) << std::endl;
     std::cout << "a_min3: " << md::to_string(a_min3) << std::endl;
 
-    static_assert(md::array_equal(
-        a_min1, md::tensor<value_t, md::extents<index_t, 2>>{{0, 1}}));
-    static_assert(md::array_equal(
-        a_min2, md::tensor<value_t, md::extents<index_t, 2>>{{0, 2}}));
-    static_assert(md::array_equal(
-        a_min3, md::tensor<value_t, md::extents<index_t, 2>>{{10, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected1{{0, 1}};
+    STATIC_ASSERT_MD_EQ(a_min1, expected1);
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected2{{0, 2}};
+    STATIC_ASSERT_MD_EQ(a_min2, expected2);
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected3{{10, 1}};
+    STATIC_ASSERT_MD_EQ(a_min3, expected3);
 }
 
 TEST(compile_time, 3) {
@@ -150,8 +148,7 @@ TEST(compile_time, 3) {
     std::cout << "b_min2: " << md::to_string(b_min2) << std::endl;
     std::cout << "b_min3: " << md::to_string(b_min3) << std::endl;
 
-    static_assert(md::array_equal(
-        b_min1, std::numeric_limits<value_t>::quiet_NaN(), true));
+    STATIC_ASSERT_MD_EQ_NAN(b_min1, std::numeric_limits<value_t>::quiet_NaN());
     static_assert(b_min2 == 0);
     static_assert(b_min3 == 0);
 }
@@ -168,8 +165,8 @@ TEST(compile_time, 4) {
 
     std::cout << "a_min: " << md::to_string(a_min) << std::endl;
 
-    static_assert(md::array_equal(
-        a_min, md::tensor<value_t, md::extents<index_t, 2>>{{-50, 0}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{-50, 0}};
+    STATIC_ASSERT_MD_EQ(a_min, expected);
 }
 
 TEST(compile_time, 5) { static_assert(md::min(6, 5) == 5); }

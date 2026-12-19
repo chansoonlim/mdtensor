@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -15,8 +15,6 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/lu.hpp"
 #include "mdtensor/linalg/matmul.hpp"
-#include "mdtensor/logic/allclose.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/random/generator/splitmix64.hpp"
 #include "mdtensor/random/seed.hpp"
 #include "mdtensor/random/uniform.hpp"
@@ -36,15 +34,16 @@ TEST(compile_time, 1) {
     constexpr auto l1 = std::get<1>(out1);
     constexpr auto u1 = std::get<2>(out1);
 
-    static_assert(md::array_equal(
-        p1, md::tensor<index_t, md::extents<index_t, 4, 4>>{
-                {0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0}}));
+    constexpr md::tensor<index_t, md::extents<index_t, 4, 4>> expected1{
+        {0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0}};
+    STATIC_ASSERT_MD_EQ(p1, expected1);
 
     constexpr auto out2 = md::linalg::lu<false, true>(a);
     constexpr auto p2 = std::get<0>(out2);
 
-    static_assert(md::array_equal(
-        p2, md::tensor<index_t, md::extents<index_t, 4>>{{1, 3, 0, 2}}));
+    constexpr md::tensor<index_t, md::extents<index_t, 4>> expected2{
+        {1, 3, 0, 2}};
+    STATIC_ASSERT_MD_EQ(p2, expected2);
 
     constexpr auto pl = [&] {
         auto pl = md::tensor<value_t, md::extents<index_t, 4, 4>>{};
@@ -56,7 +55,7 @@ TEST(compile_time, 1) {
         return pl;
     }();
 
-    static_assert(md::allclose(a, md::linalg::matmul(pl, u1)));
+    STATIC_ASSERT_MD_ALLCLOSE(a, md::linalg::matmul(pl, u1));
 }
 
 TEST(compile_time, 2) {
@@ -80,12 +79,12 @@ TEST(compile_time, 2) {
     static_assert(
         md::is_same_extents(u1.extents(), md::extents<index_t, 3, 2, 4, 8>{}));
 
-    static_assert(md::allclose(
-        a, md::linalg::matmul(p1, md::linalg::matmul(l1, u1)), 0, 1e-5));
+    STATIC_ASSERT_MD_NEAR(
+        a, md::linalg::matmul(p1, md::linalg::matmul(l1, u1)), 1e-5);
 
     constexpr auto out2 = md::linalg::lu<true>(a);
     constexpr auto pl2 = std::get<0>(out2);
     constexpr auto u2 = std::get<1>(out2);
 
-    static_assert(md::allclose(a, md::linalg::matmul(pl2, u2), 0, 1e-5));
+    STATIC_ASSERT_MD_NEAR(a, md::linalg::matmul(pl2, u2), 1e-5);
 }

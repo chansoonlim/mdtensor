@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <random>
 #include <stdexcept>
@@ -18,9 +18,6 @@
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/full.hpp"
-#include "mdtensor/logic/any.hpp"
-#include "mdtensor/logic/array_equal.hpp"
-#include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/random/generator/splitmix64.hpp"
 #include "mdtensor/random/generator/wrapper.hpp"
 #include "mdtensor/random/randint.hpp"
@@ -44,7 +41,7 @@ TEST(run_time, 1) {
     std::cout << "out1: " << md::to_string(out1) << std::endl; // random
     std::cout << "out2: " << md::to_string(out2) << std::endl; // bounded to 0
 
-    EXPECT_TRUE(md::array_equiv(out2, 0));
+    EXPECT_MD_EQ(out2, 0);
 }
 
 TEST(run_time, 2) {
@@ -120,7 +117,7 @@ TEST(compile_time, 1) {
     std::cout << "out1: " << md::to_string(out1) << std::endl; // random
     std::cout << "out2: " << md::to_string(out2) << std::endl; // bounded to 0
 
-    static_assert(md::array_equiv(out2, 0));
+    STATIC_ASSERT_MD_EQ(out2, 0);
 }
 
 TEST(compile_time, 2) {
@@ -195,14 +192,14 @@ TEST(BoolRandint, ExclusiveBounds) {
         Shape{}, 1, std::nullopt, std::nullopt, seed);
     constexpr auto one =
         md::random::randint<bool, Engine>(Shape{}, 1, 2, std::nullopt, seed);
-    static_assert(md::array_equiv(zero, false));
-    static_assert(md::array_equiv(one, true));
+    STATIC_ASSERT_MD_EQ(zero, false);
+    STATIC_ASSERT_MD_EQ(one, true);
 
     md::random::generator::EngineWrapper<Engine> engine{0};
     EXPECT_FALSE(engine.get_bounded<bool>(true));
     EXPECT_FALSE(engine.get_bounded<bool>(false, true));
-    EXPECT_FALSE(md::any(md::random::randint<bool>(8, 0, 1)));
-    EXPECT_FALSE(md::any(md::random::randint<bool>(8, std::nullopt, 1)));
+    EXPECT_MD_NONE(md::random::randint<bool>(8, 0, 1));
+    EXPECT_MD_NONE(md::random::randint<bool>(8, std::nullopt, 1));
 }
 
 TEST(BoolRandint, BroadcastBounds) {
@@ -230,7 +227,7 @@ TEST(BoolRandint, InvalidBroadcastLeavesOutputUnchanged) {
     EXPECT_THROW(static_cast<void>(
                      md::random::randint<bool>(out.extents(), low, high, out)),
                  std::invalid_argument);
-    EXPECT_TRUE(md::array_equiv(out, 7));
+    EXPECT_MD_EQ(out, 7);
 }
 
 TEST(BoolRandint, UsesActualEngineRange) {
@@ -239,7 +236,7 @@ TEST(BoolRandint, UsesActualEngineRange) {
         32, std::nullopt, std::nullopt, std::nullopt, seed);
     const auto bounded =
         md::random::randint<bool, std::mt19937>(32, 0, 2, std::nullopt, seed);
-    EXPECT_TRUE(md::array_equal(bits, bounded));
+    EXPECT_MD_EQ(bits, bounded);
     std::mt19937 reference{42};
     for (std::size_t i = 0; i < bits.size(); i++) {
         EXPECT_EQ(bits(i), reference() > std::mt19937::max() / 2);

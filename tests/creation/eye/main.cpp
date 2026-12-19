@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/eye.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -25,8 +24,9 @@ TEST(run_time, 1) {
 
     const auto out = md::eye<value_t>(2);
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 0, 0, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 0, 0, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(run_time, 2) {
@@ -35,9 +35,9 @@ TEST(run_time, 2) {
 
     const auto out = md::eye<value_t>(3, 1);
 
-    EXPECT_TRUE(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 1, 0, 0, 0, 1, 0, 0, 0}}));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 1, 0, 0, 0, 1, 0, 0, 0}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 1) {
@@ -46,8 +46,9 @@ TEST(compile_time, 1) {
 
     const auto out = md::eye<2, value_t>();
 
-    EXPECT_TRUE(md::array_equal(
-        out, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 0, 0, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 0, 0, 1}};
+    EXPECT_MD_EQ(out, expected);
 }
 
 TEST(compile_time, 2) {
@@ -56,7 +57,7 @@ TEST(compile_time, 2) {
 
     const auto out = md::eye<3, value_t>(1);
 
-    EXPECT_TRUE(
-        md::array_equal(out, md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                                 {0, 1, 0, 0, 0, 1, 0, 0, 0}}));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {0, 1, 0, 0, 0, 1, 0, 0, 0}};
+    EXPECT_MD_EQ(out, expected);
 }

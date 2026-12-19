@@ -7,12 +7,11 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/logic/isclose.hpp"
 #include "mdtensor/math/rad2deg.hpp"
 #endif
 
@@ -25,7 +24,7 @@ TEST(run_time, 1) {
 
     std::cout << "x_deg: " << x_deg << std::endl;
 
-    ASSERT_TRUE(md::isclose(x_deg, value_t{90}));
+    ASSERT_MD_ALLCLOSE(x_deg, value_t{90});
 }
 
 TEST(compile_time, 1) {
@@ -36,5 +35,5 @@ TEST(compile_time, 1) {
 
     std::cout << "x_deg: " << x_deg << std::endl;
 
-    static_assert(md::isclose(x_deg, value_t{90}));
+    STATIC_ASSERT_MD_ALLCLOSE(x_deg, value_t{90});
 }

@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -23,7 +23,6 @@
 #include "mdtensor/logic/all.hpp"
 #include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/logic/any.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace {
@@ -51,8 +50,8 @@ TEST(BooleanReduction, EmptyInputsAndScalarMasks) {
 
 TEST(BooleanReduction, EmptyReducedAndRetainedAxes) {
     const auto a = md::ones<int>(md::dims<2>{0, 2});
-    EXPECT_TRUE(md::array_equal(md::all(a, along_rows), Row{{true, true}}));
-    EXPECT_TRUE(md::array_equal(md::any(a, along_rows), Row{{false, false}}));
+    EXPECT_MD_EQ(md::all(a, along_rows), (Row{{true, true}}));
+    EXPECT_MD_EQ(md::any(a, along_rows), (Row{{false, false}}));
     EXPECT_EQ(md::all(a, along_cols).size(), 0u);
     EXPECT_EQ(md::any(a, along_cols).size(), 0u);
 }
@@ -78,8 +77,8 @@ TEST(BooleanReduction, OutputOverlapsBroadcastMask) {
     const Matrix a{{false, false, true, true}};
     Row mask{{false, true}};
     static_cast<void>(md::all(a, along_rows, mask, mask));
-    EXPECT_TRUE(md::array_equal(mask, Row{{true, false}}));
+    EXPECT_MD_EQ(mask, (Row{{true, false}}));
     static_cast<void>(md::any(a, along_rows, mask, mask));
-    EXPECT_TRUE(md::array_equal(mask, Row{{true, false}}));
+    EXPECT_MD_EQ(mask, (Row{{true, false}}));
 }
 } // namespace

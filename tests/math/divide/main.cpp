@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/arange.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
 #include "mdtensor/math/divide.hpp"
 #include "mdtensor/util/to_string.hpp"
@@ -41,13 +40,11 @@ TEST(run_time, 2) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out,
-                     md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                         {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
-                          std::numeric_limits<double>::infinity(), 4., 2.5,
-                          std::numeric_limits<double>::infinity(), 7., 4.}},
-                     1e-05, 1e-08, true));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
+         std::numeric_limits<double>::infinity(), 4., 2.5,
+         std::numeric_limits<double>::infinity(), 7., 4.}};
+    ASSERT_MD_ALLCLOSE(out, expected, 1e-05, 1e-08, true);
 }
 
 TEST(run_time, 3) {
@@ -60,13 +57,11 @@ TEST(run_time, 3) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out,
-                     md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                         {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
-                          std::numeric_limits<double>::infinity(), 4., 2.5,
-                          std::numeric_limits<double>::infinity(), 7., 4.}},
-                     1e-05, 1e-08, true));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
+         std::numeric_limits<double>::infinity(), 4., 2.5,
+         std::numeric_limits<double>::infinity(), 7., 4.}};
+    ASSERT_MD_ALLCLOSE(out, expected, 1e-05, 1e-08, true);
 }
 
 TEST(compile_time, 1) {
@@ -90,13 +85,11 @@ TEST(compile_time, 2) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out,
-                     md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                         {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
-                          std::numeric_limits<double>::infinity(), 4., 2.5,
-                          std::numeric_limits<double>::infinity(), 7., 4.}},
-                     1e-05, 1e-08, true));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
+         std::numeric_limits<double>::infinity(), 4., 2.5,
+         std::numeric_limits<double>::infinity(), 7., 4.}};
+    ASSERT_MD_ALLCLOSE(out, expected, 1e-05, 1e-08, true);
 }
 
 TEST(compile_time, 3) {
@@ -112,11 +105,9 @@ TEST(compile_time, 3) {
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(out,
-                     md::tensor<value_t, md::extents<index_t, 3, 3>>{
-                         {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
-                          std::numeric_limits<double>::infinity(), 4., 2.5,
-                          std::numeric_limits<double>::infinity(), 7., 4.}},
-                     1e-05, 1e-08, true));
+    const md::tensor<value_t, md::extents<index_t, 3, 3>> expected{
+        {std::numeric_limits<double>::quiet_NaN(), 1., 1.,
+         std::numeric_limits<double>::infinity(), 4., 2.5,
+         std::numeric_limits<double>::infinity(), 7., 4.}};
+    ASSERT_MD_ALLCLOSE(out, expected, 1e-05, 1e-08, true);
 }

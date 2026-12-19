@@ -7,15 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/all.hpp"
-#include "mdtensor/logic/greater_equal.hpp"
-#include "mdtensor/logic/less.hpp"
 #include "mdtensor/random/generator/splitmix64.hpp"
 #include "mdtensor/random/seed.hpp"
 #include "mdtensor/random/uniform.hpp"
@@ -29,8 +26,8 @@ TEST(run_time, 1) {
 
     std::cout << md::to_string(out) << std::endl;
 
-    EXPECT_TRUE(md::all(md::greater_equal(out, -1)));
-    EXPECT_TRUE(md::all(md::less(out, 0)));
+    EXPECT_MD_GE(out, -1);
+    EXPECT_MD_LT(out, 0);
 }
 
 TEST(compile_time, 1) {
@@ -44,6 +41,6 @@ TEST(compile_time, 1) {
 
     std::cout << md::to_string(out) << std::endl;
 
-    static_assert(md::all(md::greater_equal(out, -1)));
-    static_assert(md::all(md::less(out, 0)));
+    STATIC_ASSERT_MD_GE(out, -1);
+    STATIC_ASSERT_MD_LT(out, 0);
 }

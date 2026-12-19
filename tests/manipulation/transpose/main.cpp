@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -15,7 +15,6 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/arange.hpp"
 #include "mdtensor/creation/ones.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
 #include "mdtensor/manipulation/transpose.hpp"
 #endif
@@ -31,8 +30,9 @@ TEST(run_time, 1) {
 
     const auto a_t = md::transpose(a);
 
-    EXPECT_TRUE(md::array_equal(
-        a_t, md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 3, 2, 4}}));
+    const md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 3, 2, 4}};
+    EXPECT_MD_EQ(a_t, expected);
 }
 
 TEST(run_time, 2) {
@@ -43,8 +43,8 @@ TEST(run_time, 2) {
         md::tensor<value_t, md::dims<1>>{{1, 2, 3, 4}, md::dims<1>{4}};
     const auto a_t = md::transpose(a);
 
-    EXPECT_TRUE(md::array_equal(
-        a_t, md::tensor<value_t, md::extents<index_t, 4>>{{1, 2, 3, 4}}));
+    const md::tensor<value_t, md::extents<index_t, 4>> expected{{1, 2, 3, 4}};
+    EXPECT_MD_EQ(a_t, expected);
 }
 
 TEST(run_time, 3) {
@@ -84,9 +84,9 @@ TEST(compile_time, 1) {
     constexpr auto a =
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 2, 3, 4}};
 
-    static_assert(md::array_equal(
-        md::transpose(a),
-        md::tensor<value_t, md::extents<index_t, 2, 2>>{{1, 3, 2, 4}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2, 2>> expected{
+        {1, 3, 2, 4}};
+    STATIC_ASSERT_MD_EQ(md::transpose(a), expected);
 }
 
 TEST(compile_time, 2) {
@@ -96,9 +96,9 @@ TEST(compile_time, 2) {
     constexpr auto a =
         md::tensor<value_t, md::extents<index_t, 4>>{{1, 2, 3, 4}};
 
-    static_assert(md::array_equal(
-        md::transpose(a),
-        md::tensor<value_t, md::extents<index_t, 4>>{{1, 2, 3, 4}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 4>> expected{
+        {1, 2, 3, 4}};
+    STATIC_ASSERT_MD_EQ(md::transpose(a), expected);
 }
 
 TEST(compile_time, 3) {

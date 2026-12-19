@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/cholesky.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -28,11 +27,11 @@ TEST(run_time, 1) {
 
     const auto [l, valid] = md::linalg::cholesky(a, false);
 
-    EXPECT_TRUE(md::allclose(
-        l, md::tensor<value_t, md::extents<index_t, 4, 4>>{
-               {2.449490, 0.000000, 0.000000, 0.000000, 1.224745, 2.121320,
-                0.000000, 0.000000, 1.632993, 1.414214, 2.309401, 0.000000,
-                3.265986, -1.414214, 1.587713, 3.132491}}));
+    const md::tensor<value_t, md::extents<index_t, 4, 4>> expected{
+        {2.449490, 0.000000, 0.000000, 0.000000, 1.224745, 2.121320, 0.000000,
+         0.000000, 1.632993, 1.414214, 2.309401, 0.000000, 3.265986, -1.414214,
+         1.587713, 3.132491}};
+    EXPECT_MD_ALLCLOSE(l, expected);
 
     EXPECT_TRUE(valid);
 }
@@ -48,11 +47,11 @@ TEST(compile_time, 1) {
     constexpr auto l = std::get<0>(out);
     constexpr auto valid = std::get<1>(out);
 
-    static_assert(md::allclose(
-        l, md::tensor<value_t, md::extents<index_t, 4, 4>>{
-               {2.449490, 0.000000, 0.000000, 0.000000, 1.224745, 2.121320,
-                0.000000, 0.000000, 1.632993, 1.414214, 2.309401, 0.000000,
-                3.265986, -1.414214, 1.587713, 3.132491}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 4, 4>> expected{
+        {2.449490, 0.000000, 0.000000, 0.000000, 1.224745, 2.121320, 0.000000,
+         0.000000, 1.632993, 1.414214, 2.309401, 0.000000, 3.265986, -1.414214,
+         1.587713, 3.132491}};
+    STATIC_ASSERT_MD_ALLCLOSE(l, expected);
 
     static_assert(valid);
 }

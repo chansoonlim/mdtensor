@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/tan.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -32,11 +31,9 @@ TEST(run_time, 1) {
 
     std::cout << "x_tan: " << md::to_string(x_tan) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(x_tan,
-                     md::tensor<value_t, md::extents<index_t, 3>>{
-                         {1.22460635e-16, 1.63317787e+16, -1.22460635e-16}},
-                     1e-04));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {1.22460635e-16, 1.63317787e+16, -1.22460635e-16}};
+    ASSERT_MD_ALLCLOSE(x_tan, expected, 1e-04, 1e-08);
 }
 
 #ifdef REAL_GCC
@@ -52,11 +49,9 @@ TEST(compile_time, 1) {
 
     std::cout << "x_tan: " << md::to_string(x_tan) << std::endl;
 
-    static_assert(
-        md::allclose(x_tan,
-                     md::tensor<value_t, md::extents<index_t, 3>>{
-                         {1.22460635e-16, 1.63317787e+16, -1.22460635e-16}},
-                     1e-04));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
+        {1.22460635e-16, 1.63317787e+16, -1.22460635e-16}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_tan, expected, 1e-04, 1e-08);
 }
 
 #endif

@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/manipulation/copyto.hpp"
 #endif
 
@@ -27,8 +26,8 @@ TEST(run_time, 1) {
 
     md::copyto(A, B);
 
-    EXPECT_TRUE(md::array_equal(
-        A, md::tensor<value_t, md::extents<std::size_t, 3>>{{1, 2, 3}}));
+    const md::tensor<value_t, md::extents<std::size_t, 3>> expected{{1, 2, 3}};
+    EXPECT_MD_EQ(A, expected);
 }
 
 TEST(run_time, 2) {
@@ -41,9 +40,9 @@ TEST(run_time, 2) {
 
     md::copyto(A, B);
 
-    EXPECT_TRUE(
-        md::array_equal(A, md::tensor<value_t, md::extents<std::size_t, 2, 3>>{
-                               {4, 5, 6, 7, 8, 9}}));
+    const md::tensor<value_t, md::extents<std::size_t, 2, 3>> expected{
+        {4, 5, 6, 7, 8, 9}};
+    EXPECT_MD_EQ(A, expected);
 }
 
 TEST(compile_time, 1) {
@@ -56,8 +55,9 @@ TEST(compile_time, 1) {
 
         md::copyto(A, B);
 
-        return md::array_equal(
-            A, md::tensor<value_t, md::extents<std::size_t, 3>>{{1, 2, 3}});
+        constexpr md::tensor<value_t, md::extents<std::size_t, 3>> expected{
+            {1, 2, 3}};
+        return md_test::equal(A, expected);
     }());
 }
 
@@ -72,8 +72,8 @@ TEST(compile_time, 2) {
 
         md::copyto(A, B);
 
-        return md::array_equal(
-            A, md::tensor<value_t, md::extents<std::size_t, 2, 3>>{
-                   {4, 5, 6, 7, 8, 9}});
+        constexpr md::tensor<value_t, md::extents<std::size_t, 2, 3>> expected{
+            {4, 5, 6, 7, 8, 9}};
+        return md_test::equal(A, expected);
     }());
 }

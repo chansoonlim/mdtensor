@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/empty.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/util/fill.hpp"
 #endif
 
@@ -28,8 +27,8 @@ TEST(run_time, 1) {
 
     md::fill(a, 0);
 
-    EXPECT_TRUE(md::array_equal(
-        a, md::tensor<value_t, md::extents<index_t, 2>>{{0, 0}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 0}};
+    EXPECT_MD_EQ(a, expected);
 }
 
 TEST(run_time, 2) {
@@ -40,8 +39,8 @@ TEST(run_time, 2) {
 
     md::fill(a, 1);
 
-    EXPECT_TRUE(md::array_equal(
-        a, md::tensor<value_t, md::extents<index_t, 2>>{{1, 1}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 1}};
+    EXPECT_MD_EQ(a, expected);
 }
 
 TEST(compile_time, 1) {
@@ -54,8 +53,8 @@ TEST(compile_time, 1) {
         return a;
     }();
 
-    static_assert(md::array_equal(
-        a, md::tensor<value_t, md::extents<index_t, 2>>{{0, 0}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 0}};
+    STATIC_ASSERT_MD_EQ(a, expected);
 }
 
 TEST(compile_time, 2) {
@@ -68,6 +67,6 @@ TEST(compile_time, 2) {
         return a;
     }();
 
-    static_assert(md::array_equal(
-        a, md::tensor<value_t, md::extents<index_t, 2>>{{1, 1}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 1}};
+    STATIC_ASSERT_MD_EQ(a, expected);
 }

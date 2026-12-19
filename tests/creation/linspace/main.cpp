@@ -7,15 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/linspace.hpp"
-#include "mdtensor/logic/allclose.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/random/generator/splitmix64.hpp"
 #include "mdtensor/random/seed.hpp"
 #include "mdtensor/random/uniform.hpp"
@@ -27,9 +25,9 @@ namespace md = mdtensor;
 TEST(run_time, 1) {
     const auto out = md::linspace(5, 2.0, 3.0, true);
 
-    EXPECT_TRUE(
-        md::allclose(out, md::tensor<float, md::extents<std::size_t, 5>>{
-                              {2, 2.25, 2.5, 2.75, 3}}));
+    const md::tensor<float, md::extents<std::size_t, 5>> expected{
+        {2, 2.25, 2.5, 2.75, 3}};
+    EXPECT_MD_ALLCLOSE(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -37,9 +35,9 @@ TEST(run_time, 1) {
 TEST(run_time, 2) {
     const auto out = md::linspace(5, 2.0, 3.0, false);
 
-    EXPECT_TRUE(
-        md::allclose(out, md::tensor<float, md::extents<std::size_t, 5>>{
-                              {2, 2.2, 2.4, 2.6, 2.8}}));
+    const md::tensor<float, md::extents<std::size_t, 5>> expected{
+        {2, 2.2, 2.4, 2.6, 2.8}};
+    EXPECT_MD_ALLCLOSE(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -47,9 +45,9 @@ TEST(run_time, 2) {
 TEST(compile_time, 1) {
     constexpr auto out = md::linspace<5>(2.0, 3.0, true);
 
-    static_assert(
-        md::allclose(out, md::tensor<float, md::extents<std::size_t, 5>>{
-                              {2, 2.25, 2.5, 2.75, 3}}));
+    constexpr md::tensor<float, md::extents<std::size_t, 5>> expected{
+        {2, 2.25, 2.5, 2.75, 3}};
+    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -57,9 +55,9 @@ TEST(compile_time, 1) {
 TEST(compile_time, 2) {
     constexpr auto out = md::linspace<5>(2.0, 3.0, false);
 
-    static_assert(
-        md::allclose(out, md::tensor<float, md::extents<std::size_t, 5>>{
-                              {2, 2.2, 2.4, 2.6, 2.8}}));
+    constexpr md::tensor<float, md::extents<std::size_t, 5>> expected{
+        {2, 2.2, 2.4, 2.6, 2.8}};
+    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
 
     std::cout << "out: " << md::to_string(out) << std::endl;
 }
@@ -93,26 +91,26 @@ TEST(compile_time, 3) {
 
     static_assert(md::is_same_extents(out1.extents(),
                                       md::extents<index_t, num, ext1, ext2>{}));
-    static_assert(md::array_equal(
-        md::submdspan(out1, 0, md::full_extent, md::full_extent), start));
-    static_assert(md::array_equal(
-        md::submdspan(out1, num - 1, md::full_extent, md::full_extent), stop));
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out1, 0, md::full_extent, md::full_extent), start);
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out1, num - 1, md::full_extent, md::full_extent), stop);
 
     static_assert(md::is_same_extents(out2.extents(),
                                       md::extents<index_t, ext1, num, ext2>{}));
-    static_assert(md::array_equal(
-        md::submdspan(out2, md::full_extent, 0, md::full_extent), start));
-    static_assert(md::array_equal(
-        md::submdspan(out2, md::full_extent, num - 1, md::full_extent), stop));
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out2, md::full_extent, 0, md::full_extent), start);
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out2, md::full_extent, num - 1, md::full_extent), stop);
 
     static_assert(md::is_same_extents(out3.extents(),
                                       md::extents<index_t, ext1, ext2, num>{}));
-    static_assert(md::array_equal(
-        md::submdspan(out3, md::full_extent, md::full_extent, 0), start));
-    static_assert(md::array_equal(
-        md::submdspan(out3, md::full_extent, md::full_extent, num - 1), stop));
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out3, md::full_extent, md::full_extent, 0), start);
+    STATIC_ASSERT_MD_EQ(
+        md::submdspan(out3, md::full_extent, md::full_extent, num - 1), stop);
 
-    static_assert(md::array_equal(out3, out4));
-    static_assert(md::array_equal(out2, out5));
-    static_assert(md::array_equal(out1, out6));
+    STATIC_ASSERT_MD_EQ(out3, out4);
+    STATIC_ASSERT_MD_EQ(out2, out5);
+    STATIC_ASSERT_MD_EQ(out1, out6);
 }

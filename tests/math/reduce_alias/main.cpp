@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #include <cstddef>
 #include <limits>
@@ -22,7 +22,6 @@
 #include "mdtensor/creation/zeros.hpp"
 #include "mdtensor/logic/all.hpp"
 #include "mdtensor/logic/any.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
 #include "mdtensor/math/nanmax.hpp"
@@ -45,7 +44,7 @@ TEST(ReduceAlias, SumIntoUnreadRow) {
     const auto result = md::sum(a, rows, out);
 
     EXPECT_EQ(result.data_handle(), out.data_handle());
-    EXPECT_TRUE(md::array_equal(a, tensor<int, 2, 2>{{1, 2, 4, 6}}));
+    EXPECT_MD_EQ(a, (tensor<int, 2, 2>{{1, 2, 4, 6}}));
 }
 
 TEST(ReduceAlias, BeforeInitialFill) {
@@ -54,7 +53,7 @@ TEST(ReduceAlias, BeforeInitialFill) {
 
     static_cast<void>(md::sum(a, rows, out, a(1, 0)));
 
-    EXPECT_TRUE(md::array_equal(out, tensor<int, 2>{{7, 9}}));
+    EXPECT_MD_EQ(out, (tensor<int, 2>{{7, 9}}));
 }
 
 TEST(ReduceAlias, BroadcastWhereIsOutput) {
@@ -63,7 +62,7 @@ TEST(ReduceAlias, BroadcastWhereIsOutput) {
 
     static_cast<void>(md::sum(a, rows, mask, 0, mask));
 
-    EXPECT_TRUE(md::array_equal(mask, tensor<int, 2>{{5, 0}}));
+    EXPECT_MD_EQ(mask, (tensor<int, 2>{{5, 0}}));
 }
 
 TEST(ReduceAlias, StridedKeepdims) {
@@ -73,7 +72,7 @@ TEST(ReduceAlias, StridedKeepdims) {
 
     static_cast<void>(md::sum<void, true>(a, std::index_sequence<0, 2>{}, out));
 
-    EXPECT_TRUE(md::array_equal(out, tensor<int, 1, 2, 1>{{14, 22}}));
+    EXPECT_MD_EQ(out, (tensor<int, 1, 2, 1>{{14, 22}}));
 }
 
 TEST(ReduceAlias, FullReductionIntoLastElement) {
@@ -96,8 +95,8 @@ TEST(ReduceAlias, ExtremaIntoUnreadRow) {
     const auto hi = md::max(a, rows, md::submdspan(a, 1, md::full_extent));
     const auto lo = md::min(b, rows, md::submdspan(b, 1, md::full_extent));
 
-    EXPECT_TRUE(md::array_equal(hi, tensor<int, 2>{{3, 4}}));
-    EXPECT_TRUE(md::array_equal(lo, tensor<int, 2>{{1, 2}}));
+    EXPECT_MD_EQ(hi, (tensor<int, 2>{{3, 4}}));
+    EXPECT_MD_EQ(lo, (tensor<int, 2>{{1, 2}}));
 }
 
 TEST(ReduceAlias, NanExtremaIntoUnreadRow) {
@@ -110,8 +109,8 @@ TEST(ReduceAlias, NanExtremaIntoUnreadRow) {
     static_cast<void>(md::nanmax(a, rows, md::always_copy(hi)));
     static_cast<void>(md::nanmin(b, rows, lo));
 
-    EXPECT_TRUE(md::array_equal(hi, tensor<double, 2>{{3, 4}}));
-    EXPECT_TRUE(md::array_equal(lo, tensor<double, 2>{{1, 2}}));
+    EXPECT_MD_EQ(hi, (tensor<double, 2>{{3, 4}}));
+    EXPECT_MD_EQ(lo, (tensor<double, 2>{{1, 2}}));
 }
 
 TEST(ReduceAlias, LogicalIntoUnreadRow) {
@@ -123,8 +122,8 @@ TEST(ReduceAlias, LogicalIntoUnreadRow) {
     static_cast<void>(md::all(a, rows, both));
     static_cast<void>(md::any(b, rows, either));
 
-    EXPECT_TRUE(md::array_equal(both, tensor<bool, 2>{{false, false}}));
-    EXPECT_TRUE(md::array_equal(either, tensor<bool, 2>{{true, true}}));
+    EXPECT_MD_EQ(both, (tensor<bool, 2>{{false, false}}));
+    EXPECT_MD_EQ(either, (tensor<bool, 2>{{true, true}}));
 }
 
 TEST(ReduceAlias, EmptyInput) {
@@ -132,10 +131,10 @@ TEST(ReduceAlias, EmptyInput) {
     tensor<int, 2> out{{4, 5}};
 
     static_cast<void>(md::sum(a, rows, out, 3));
-    EXPECT_TRUE(md::array_equal(out, tensor<int, 2>{{3, 3}}));
+    EXPECT_MD_EQ(out, (tensor<int, 2>{{3, 3}}));
 
     static_cast<void>(md::sum(a, rows, out));
-    EXPECT_TRUE(md::array_equal(out, tensor<int, 2>{{0, 0}}));
+    EXPECT_MD_EQ(out, (tensor<int, 2>{{0, 0}}));
 }
 
 TEST(ReduceAlias, ExplicitModes) {
@@ -148,17 +147,17 @@ TEST(ReduceAlias, ExplicitModes) {
         md::sum<void, false, md::Backend::NATIVE, md::AliasMode::ALWAYS_COPY>(
             a, rows, row));
 
-    EXPECT_TRUE(md::array_equal(out, tensor<int, 2>{{4, 6}}));
-    EXPECT_TRUE(md::array_equal(row, out));
+    EXPECT_MD_EQ(out, (tensor<int, 2>{{4, 6}}));
+    EXPECT_MD_EQ(row, out);
 
     const tensor<bool, 2, 2> b{{true, false, true, true}};
     tensor<bool, 2> mask{};
     static_cast<void>(md::all(b, rows, md::always_copy(mask)));
-    EXPECT_TRUE(md::array_equal(mask, tensor<bool, 2>{{true, false}}));
+    EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, false}}));
     static_cast<void>(
         md::any<false, md::Backend::NATIVE, md::AliasMode::NO_ALIAS>(b, rows,
                                                                      mask));
-    EXPECT_TRUE(md::array_equal(mask, tensor<bool, 2>{{true, true}}));
+    EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, true}}));
 }
 
 #ifdef MDTENSOR_USE_OPENMP

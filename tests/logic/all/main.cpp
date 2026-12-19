@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/logic/all.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -35,9 +34,9 @@ TEST(run_time, 2) {
     const auto a = md::tensor<value_t, md::dims<2>>{{true, false, true, true},
                                                     md::dims<2>{2, 2}};
 
-    EXPECT_TRUE(md::array_equal(
-        md::all(a, std::index_sequence<0>{}),
-        md::tensor<value_t, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
+        {true, false}};
+    EXPECT_MD_EQ(md::all(a, std::index_sequence<0>{}), expected);
 }
 
 TEST(run_time, 3) {
@@ -74,9 +73,9 @@ TEST(compile_time, 2) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 2, 2>>{
         {true, false, true, true}};
 
-    static_assert(md::array_equal(
-        md::all(a, std::index_sequence<0>{}),
-        md::tensor<value_t, md::extents<index_t, 2>>{{true, false}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
+        {true, false}};
+    STATIC_ASSERT_MD_EQ(md::all(a, std::index_sequence<0>{}), expected);
 }
 
 TEST(compile_time, 3) {

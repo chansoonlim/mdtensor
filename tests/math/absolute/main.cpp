@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/absolute.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -31,8 +30,8 @@ TEST(run_time, 1) {
 
     std::cout << "x_abs: " << md::to_string(x_abs) << std::endl;
 
-    ASSERT_TRUE(md::allclose(
-        x_abs, md::tensor<value_t, md::extents<index_t, 2>>{{1.2, 1.2}}));
+    const md::tensor<value_t, md::extents<index_t, 2>> expected{{1.2, 1.2}};
+    ASSERT_MD_ALLCLOSE(x_abs, expected);
 }
 
 TEST(compile_time, 1) {
@@ -46,6 +45,6 @@ TEST(compile_time, 1) {
 
     std::cout << "x_abs: " << md::to_string(x_abs) << std::endl;
 
-    static_assert(md::allclose(
-        x_abs, md::tensor<value_t, md::extents<index_t, 2>>{{1.2, 1.2}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{1.2, 1.2}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_abs, expected);
 }

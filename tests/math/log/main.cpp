@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/math/log.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -32,11 +31,9 @@ TEST(run_time, 1) {
 
     std::cout << "x_log: " << md::to_string(x_log) << std::endl;
 
-    ASSERT_TRUE(
-        md::allclose(x_log,
-                     md::tensor<value_t, md::extents<index_t, 4>>{
-                         {0, 1, 2, -std::numeric_limits<value_t>::infinity()}},
-                     1e-04));
+    const md::tensor<value_t, md::extents<index_t, 4>> expected{
+        {0, 1, 2, -std::numeric_limits<value_t>::infinity()}};
+    ASSERT_MD_ALLCLOSE(x_log, expected, 1e-04, 1e-08);
 }
 
 TEST(compile_time, 1) {
@@ -50,9 +47,7 @@ TEST(compile_time, 1) {
 
     std::cout << "x_log: " << md::to_string(x_log) << std::endl;
 
-    static_assert(
-        md::allclose(x_log,
-                     md::tensor<value_t, md::extents<index_t, 4>>{
-                         {0, 1, 2, -std::numeric_limits<value_t>::infinity()}},
-                     1e-04));
+    constexpr md::tensor<value_t, md::extents<index_t, 4>> expected{
+        {0, 1, 2, -std::numeric_limits<value_t>::infinity()}};
+    STATIC_ASSERT_MD_ALLCLOSE(x_log, expected, 1e-04, 1e-08);
 }

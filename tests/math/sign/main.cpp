@@ -7,13 +7,12 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/math/sign.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -30,8 +29,8 @@ TEST(run_time, 1) {
 
     std::cout << "a_sign: " << md::to_string(a_sign) << std::endl;
 
-    ASSERT_TRUE(md::array_equal(
-        a_sign, md::tensor<int, md::extents<index_t, 2>>{{-1, 1}}));
+    const md::tensor<int, md::extents<index_t, 2>> expected{{-1, 1}};
+    ASSERT_MD_EQ(a_sign, expected);
 }
 
 TEST(run_time, 2) { ASSERT_EQ(md::sign(0), 0); }
@@ -46,8 +45,8 @@ TEST(compile_time, 1) {
 
     std::cout << "a_sign: " << md::to_string(a_sign) << std::endl;
 
-    static_assert(md::array_equal(
-        a_sign, md::tensor<int, md::extents<index_t, 2>>{{-1, 1}}));
+    constexpr md::tensor<int, md::extents<index_t, 2>> expected{{-1, 1}};
+    STATIC_ASSERT_MD_EQ(a_sign, expected);
 }
 
 TEST(compile_time, 2) { static_assert(md::sign(0) == 0); }

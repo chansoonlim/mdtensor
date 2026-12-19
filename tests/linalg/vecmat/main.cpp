@@ -7,14 +7,13 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/vecmat.hpp"
-#include "mdtensor/logic/allclose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -29,8 +28,8 @@ TEST(run_time, 1) {
 
     const auto c = md::linalg::vecmat(v, a);
 
-    EXPECT_TRUE(md::allclose(
-        c, md::tensor<value_t, md::extents<index_t, 3>>{{0, 4, 0}}));
+    const md::tensor<value_t, md::extents<index_t, 3>> expected{{0, 4, 0}};
+    EXPECT_MD_ALLCLOSE(c, expected);
 }
 
 TEST(compile_time, 1) {
@@ -43,6 +42,6 @@ TEST(compile_time, 1) {
 
     constexpr auto c = md::linalg::vecmat(v, a);
 
-    static_assert(md::allclose(
-        c, md::tensor<value_t, md::extents<index_t, 3>>{{0, 4, 0}}));
+    constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{{0, 4, 0}};
+    STATIC_ASSERT_MD_ALLCLOSE(c, expected);
 }
