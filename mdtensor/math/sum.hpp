@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -42,7 +43,7 @@ using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
 
 inline constexpr std::size_t sum_block_size = 128;
 
-// For each uniformly strided range, keep eight independent partial sums
+// For each selected range, keep eight independent partial sums
 // within each block and add the blocks in a balanced tree. This bounds the
 // length of each serial chain without changing the accumulator precision.
 template <core::floating_c Calc, bool single_block = false, typename T>
@@ -111,13 +112,14 @@ template <auto Reduced, typename View>
 
 // Order non-singleton reduced axes fastest first, before any alias copy.
 // A faster *unreduced* axis requires serial accumulation (e.g. columns
-// of a C-order matrix). Repeated axes cannot extend a physical run.
+// of a C-order matrix). Padding alone does not split a pairwise run.
 template <std::size_t N> struct sum_plan {
     std::array<std::size_t, N> axes{};
     std::size_t count = 0;
     std::size_t run = 0;
 
-    template <typename Rows> constexpr explicit sum_plan(const Rows &rows) {
+    template <typename Rows, typename Mask>
+    constexpr sum_plan(const Rows &rows, const Mask &mask) {
         constexpr auto batch = Rows::rank() - N;
         const auto pitch = [&](std::size_t i) {
             return static_cast<std::size_t>(rows.stride(batch + i));
@@ -137,19 +139,51 @@ template <std::size_t N> struct sum_plan {
         if (!count || !pitch(axes[0])) {
             return;
         }
-        const auto step = pitch(axes[0]);
+        auto fastest_kept = std::numeric_limits<std::size_t>::max();
         for (std::size_t i = 0; i < batch; ++i) {
-            if (rows.extent(i) > 1 && rows.stride(i) > 0 &&
-                static_cast<std::size_t>(rows.stride(i)) < step) {
-                return;
+            const auto s = static_cast<std::size_t>(rows.stride(i));
+            if (rows.extent(i) > 1 && s && s < fastest_kept) {
+                fastest_kept = s;
             }
+        }
+        if (fastest_kept < pitch(axes[0])) {
+            return;
         }
         run = 1;
         for (std::size_t i = 0; i < count; ++i) {
-            if (!pitch(axes[i]) || pitch(axes[i]) != run * step) {
+            if (!pitch(axes[i]) || pitch(axes[i]) > fastest_kept) {
                 break;
             }
             run *= static_cast<std::size_t>(rows.extent(batch + axes[i]));
+        }
+
+        // NumPy 2.3.5 keeps two separate subtotals when a full reduction
+        // has exactly two uniform runs and both operands break stride at
+        // their boundary. Inspect the original mask before alias staging.
+        if constexpr (Mask::rank() > 0 && N > 1) {
+            if (count < 2 || rows.extent(batch + axes[count - 1]) != 2 ||
+                run != core::extents_size(rows.extents())) {
+                return;
+            }
+            const auto mask_pitch = [&](std::size_t i) {
+                const auto d = batch + i;
+                return mask.extent(d) == 1 ? std::size_t{0}
+                    : static_cast<std::size_t>(mask.stride(d));
+            };
+            std::size_t inner = 1;
+            for (std::size_t i = 1; i < count; ++i) {
+                inner *= static_cast<std::size_t>(
+                    rows.extent(batch + axes[i - 1]));
+                const bool data_gap = pitch(axes[i]) != inner * pitch(axes[0]);
+                const bool mask_gap =
+                    mask_pitch(axes[i]) != inner * mask_pitch(axes[0]);
+                if (data_gap || mask_gap) {
+                    if (data_gap && mask_gap && i + 1 == count) {
+                        run = inner;
+                    }
+                    break;
+                }
+            }
         }
     }
 };
@@ -178,6 +212,9 @@ template <typename View> struct sum_slice {
     }
 
     [[nodiscard]] constexpr std::size_t offset(std::size_t i) const {
+        if (!count) {
+            return 0; // All reduced axes are singleton.
+        }
         std::size_t pos = 0;
         for (std::size_t j = 0; j + 1 < count; ++j) {
             pos += (i % size[j]) * stride[j];
@@ -200,13 +237,17 @@ __attribute__((optimize("no-associative-math")))
 #if defined(__clang__)
 #pragma clang fp reassociate(off)
 #endif
+    const sum_slice data(row, plan);
+    const auto n = core::extents_size(row.extents());
     if (plan.run == 0) {
-        core::detail::batch_impl_native<Row::rank(), false>(
-            [&](const auto &x, const auto &use) {
-                if (core::detail::where_enabled(use)) {
-                    seed += static_cast<Calc>(x);
-                }
-            }, row, mask);
+        // Serial accumulation follows the same original axis order, even
+        // when staging has changed the strides of the data or the mask.
+        const sum_slice selected(mask, plan);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (scalar_mask || core::detail::where_enabled(selected[i])) {
+                seed += static_cast<Calc>(data[i]);
+            }
+        }
         return seed;
     }
 
@@ -215,8 +256,6 @@ __attribute__((optimize("no-associative-math")))
     using E = typename Row::extents_type;
     constexpr bool small = E::rank_dynamic() == 0 &&
                            core::extents_size(E{}) <= sum_block_size;
-    const sum_slice data(row, plan);
-    const auto n = core::extents_size(row.extents());
     const auto subtotal = [&](std::size_t first, std::size_t length) {
         // Keep the pointer kernel for runs still contiguous after staging.
         // Both lengths are products of the same leading physical axes.
@@ -306,7 +345,6 @@ template <typename dtype = void, bool keepdims = false,
         // Keep the reduced axes together for batching. Pad the mask with
         // singleton axes only, keeping its snapshot proportional to the mask.
         const auto rows = detail::sum_rows<reduced>(values);
-        const detail::sum_plan<reduced.size()> plan(rows);
         const auto selection = [&] {
             if constexpr (scalar_mask) {
                 return mask;
@@ -317,6 +355,7 @@ template <typename dtype = void, bool keepdims = false,
                     core::expand_dims(mask, leading{}));
             }
         }();
+        const detail::sum_plan<reduced.size()> plan(rows, selection);
         const auto run = [&](const auto &src, const auto &dst, const auto &use) {
             const auto masks = core::broadcast_to(use, src.extents());
             const auto out_rows = [&] {

@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -24,47 +23,146 @@
 namespace mdtensor::linalg {
 namespace detail {
 
-// On binary64-only platforms recover the low parts of products and sums
-// in a suspect row. An explicit rounding point keeps the residuals intact
-// under contraction and reassociation, including in the constexpr path.
-struct cholesky_dot {
-    long double sum = 0;
-    long double low = 0;
+// A small leading minor can corrupt every later column. Recompute the
+// selected triangle in two-component arithmetic, including on platforms
+// where long double is binary64. Rounding barriers preserve the residuals
+// of TwoSum and Dekker's product under contraction and reassociation.
+template <class T>
+struct cholesky_pair {
+    T hi = 0, lo = 0;
 
-    static constexpr bool compensate =
-        std::numeric_limits<long double>::digits == 53 &&
-        std::numeric_limits<double>::is_iec559 && sizeof(double) == 8;
-
-    static constexpr double rounded(double x) {
+    static constexpr T rounded(T x) {
         if (std::is_constant_evaluated()) {
             return x;
         }
-        const volatile double y = x;
+        const volatile T y = x;
         return y;
     }
 
-    constexpr void add(long double a, long double b) {
-        if constexpr (compensate) {
-            // Split into 26 high and 27 low bits without scaling large inputs.
-            const auto high = [](double x) {
-                return std::bit_cast<double>(std::bit_cast<std::uint64_t>(x) &
-                                             ~std::uint64_t{0x7ffffff});
-            };
-            const double ah = high(a), al = a - ah;
-            const double bh = high(b), bl = b - bh;
-            const double p = rounded(a * b);
-            const double e = rounded(rounded(ah * bh) - p);
-            low += rounded(rounded(e + al * bh) + ah * bl) + al * bl;
-            const double next = rounded(sum + p);
-            low += magnitude(sum) >= magnitude(p)
-                       ? rounded(sum - next) + p
-                       : rounded(p - next) + sum;
-            sum = next;
-        } else {
-            sum += a * b;
-        }
+    static constexpr cholesky_pair sum(T a, T b) {
+        const T s = rounded(a + b), v = rounded(s - a);
+        return {s, rounded(rounded(a - rounded(s - v)) + rounded(b - v))};
+    }
+
+    friend constexpr cholesky_pair operator-(cholesky_pair a, cholesky_pair b) {
+        const auto d = sum(a.hi, -b.hi);
+        return sum(d.hi, d.lo + (a.lo - b.lo));
+    }
+
+    friend constexpr cholesky_pair operator*(cholesky_pair a, cholesky_pair b) {
+        const auto high = [](T x) {
+            constexpr int bits = (std::numeric_limits<T>::digits + 1) / 2;
+            constexpr T splitter = (std::uint64_t{1} << bits) + 1;
+            const T c = rounded(splitter * x);
+            return rounded(c - rounded(c - x));
+        };
+        const T ah = high(a.hi), al = rounded(a.hi - ah);
+        const T bh = high(b.hi), bl = rounded(b.hi - bh);
+        const T p = rounded(a.hi * b.hi);
+        T e = rounded(rounded(ah * bh) - p);
+        e = rounded(e + rounded(ah * bl));
+        e = rounded(e + rounded(al * bh));
+        e = rounded(e + rounded(al * bl));
+        return sum(p, e + (a.hi * b.lo + a.lo * b.hi));
+    }
+
+    friend constexpr cholesky_pair operator/(cholesky_pair a, cholesky_pair b) {
+        const T q = rounded(a.hi / b.hi);
+        const auto rem = a - b * cholesky_pair{q};
+        return sum(q, rem.hi / b.hi);
     }
 };
+
+constexpr std::size_t cholesky_offset(std::size_t i) {
+    return i % 2 ? i * (i / 2 + 1) : (i / 2) * (i + 1);
+}
+
+template <class T, class Matrix>
+constexpr auto cholesky_storage(const Matrix &src) {
+    constexpr auto dim = Matrix::static_extent(0);
+    constexpr auto count = dim == core::dyn ? core::dyn : cholesky_offset(dim);
+    return core::make_tensor<T>(
+        core::extents<std::size_t, count>{cholesky_offset(src.extent(0))});
+}
+
+template <class calc_t, class T, class Matrix>
+constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
+                              const auto &entry) {
+    using pair = cholesky_pair<T>;
+    using index_t = typename Matrix::index_type;
+    const auto n = src.extent(0);
+    auto tmp = cholesky_storage<pair>(src);
+    const auto rows = core::slice_extents_from_left<1>(src.extents());
+    auto scale = core::make_tensor<T>(rows);
+    auto z = core::make_tensor<T>(rows);
+    const auto ld = [&](index_t i, index_t j) -> pair & {
+        return tmp(cholesky_offset(i) + j);
+    };
+
+    // Equilibrate by exact powers of two before splitting products.
+    // Normalized diagonals are in [1,4), even for very different scales.
+    for (index_t i = 0; i < n; ++i) {
+        T d = static_cast<calc_t>(entry(src, i, i));
+        if (!(d > 0 && core::is_finite_value(d))) {
+            return false;
+        }
+        scale(i) = 1;
+        while (d >= 4) {
+            d *= T{0.25};
+            scale(i) *= 2;
+        }
+        while (d < 1) {
+            d *= 4;
+            scale(i) *= T{0.5};
+        }
+        // Unit lower L and diagonal D avoid rounding a square root
+        // before the sign of the final Schur complement is known.
+        for (index_t j = 0; j <= i; ++j) {
+            const T a = static_cast<calc_t>(entry(src, i, j));
+            pair r{a / scale(i) / scale(j)};
+            for (index_t k = 0; k < j; ++k) {
+                r = r - ld(i, k) * ld(j, k) * ld(k, k);
+            }
+            if (i != j) {
+                ld(i, j) = r / ld(j, j);
+                continue;
+            }
+            if (!(r.hi > 0 && core::is_finite_value(r.hi))) {
+                return false;
+            }
+            // Only columns in the triangular solve L^T z = e_i
+            // contribute to the propagated second-order rounding error.
+            constexpr T eps = std::numeric_limits<T>::epsilon();
+            z(i) = 1;
+            T bound = 1;
+            std::size_t connected = 1;
+            for (index_t end = i; end > 0; --end) {
+                const index_t k = end - 1;
+                T v = 0;
+                for (index_t row = k + 1; row <= i; ++row) {
+                    v -= z(row) * ld(row, k).hi;
+                }
+                z(k) = v;
+                bound += v * v;
+                connected += v != 0;
+            }
+            if (!(r.hi > 64 * eps * eps * connected * bound)) {
+                return false;
+            }
+            ld(i, i) = r;
+        }
+    }
+    for (index_t j = 0; j < n; ++j) {
+        const T root = sqrt(ld(j, j).hi);
+        entry(dst, j, j) = static_cast<calc_t>(root * scale(j));
+        for (index_t i = j + 1; i < n; ++i) {
+            const T value = ld(i, j).hi * root * scale(i);
+            entry(dst, i, j) = static_cast<calc_t>(value);
+            entry(dst, j, i) = 0;
+        }
+    }
+    return true;
+}
 
 } // namespace detail
 
@@ -90,9 +188,10 @@ template <bool upper, core::floating_c calc_t>
     };
 
     const auto factor = [&](const auto &work) {
-        using axis_t = decltype(core::slice_extents_from_left<1>(src.extents()));
-        std::optional<core::tensor<long double, axis_t>> probe;
-        bool sensitive = false;
+#if defined(__clang__) && __clang_major__ >= 12
+        // Keep reductions and divisions consistent for either triangle.
+#pragma float_control(precise, on)
+#endif
         for (index_t i = 0; i < n; ++i) {
             const work_t aii = static_cast<calc_t>(entry(src, i, i));
             if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
@@ -143,67 +242,14 @@ template <bool upper, core::floating_c calc_t>
                 }
             }
 
-            // A small diagonal can amplify roundoff in subsequent rows.
-            // Solve L^T z = e_i (unit L for LDL^T), so z^T A z estimates
-            // this pivot. Only connected columns contribute to its scale.
+            // The fast estimate only decides whether to retry. Never
+            // patch a diagonal while retaining inaccurate off-diagonals.
             constexpr auto eps = std::numeric_limits<work_t>::epsilon();
-            const work_t tol = 2 * (i + 1) * eps;
-            if (pivot < -tol * aii || !core::is_finite_value(pivot)) {
+            if (!core::is_finite_value(pivot)) {
                 return false;
             }
-            sensitive = sensitive || pivot <= sqrt(tol) * aii;
-            if (sensitive && i != 0) {
-                if (!probe) {
-                    probe.emplace(core::slice_extents_from_left<1>(
-                        src.extents()));
-                }
-                auto &z = *probe;
-                z(i) = 1;
-                // Scale each term before summation to protect large diagonals.
-                long double bound = static_cast<long double>(tol) * aii;
-                for (index_t end = i; end > 0; --end) {
-                    const index_t k = end - 1;
-                    long double v = 0;
-                    for (index_t j = k + 1; j <= i; ++j) {
-                        v += z(j) * static_cast<work_t>(work(j, k));
-                    }
-                    z(k) = -v / static_cast<work_t>(work(k, k));
-                    const long double akk = static_cast<calc_t>(entry(src, k, k));
-                    bound += (tol * akk) * z(k) * z(k);
-                }
-                if (pivot <= bound) {
-                    // Recheck the sign against the original selected triangle.
-                    // The quadratic form is stationary in z[0:i], making the
-                    // error from the approximate triangular solve second order.
-                    long double q = 0;
-                    for (index_t j = 0; j <= i; ++j) {
-                        if (z(j) == 0) {
-                            continue;
-                        }
-                        detail::cholesky_dot dot;
-                        for (index_t k = 0; k <= i; ++k) {
-                            const auto a = j >= k ? entry(src, j, k)
-                                                  : entry(src, k, j);
-                            dot.add(z(k), static_cast<calc_t>(a));
-                        }
-                        q += z(j) * (dot.sum + dot.low);
-                    }
-                    // Keep a margin above second-order roundoff for the
-                    // solve even when the dot products are compensated.
-                    constexpr auto relative_error =
-                        detail::cholesky_dot::compensate
-                            ? sqrt(eps)
-                            : std::numeric_limits<long double>::epsilon() / eps;
-                    if (!(q > relative_error * bound)) {
-                        return false;
-                    }
-                    if constexpr (!widen) {
-                        pivot = static_cast<work_t>(q);
-                    }
-                }
-            }
-            if (!(pivot > 0)) {
-                return false;
+            if (i != 0 && pivot <= sqrt(2 * (i + 1) * eps) * aii) {
+                return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
             }
             if constexpr (!widen) {
                 work(i, i) = sqrt(pivot);
@@ -230,15 +276,9 @@ template <bool upper, core::floating_c calc_t>
     if constexpr (widen && std::same_as<output_t, float>) {
         // Only a narrow destination needs separate storage. Pack one
         // triangle and retain static allocation for known dimensions.
-        constexpr auto offset = [](std::size_t i) {
-            return i % 2 ? i * (i / 2 + 1) : (i / 2) * (i + 1);
-        };
-        constexpr auto dim = decltype(src)::static_extent(0);
-        constexpr auto count = dim == core::dyn ? core::dyn : offset(dim);
-        auto tmp = core::make_tensor<work_t>(
-            core::extents<std::size_t, count>{offset(n)});
+        auto tmp = detail::cholesky_storage<work_t>(src);
         return factor([&](index_t i, index_t j) -> work_t & {
-            return tmp(offset(i) + j);
+            return tmp(detail::cholesky_offset(i) + j);
         });
     } else {
         return factor([&](index_t i, index_t j) -> output_t & {

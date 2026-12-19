@@ -228,6 +228,40 @@ TEST(Contraction, OppositeFloatProductsPreserveExactMiddleTerm) {
     });
 }
 
+TEST(Contraction, FloatMatvecIndependentRowsAndRemainders) {
+    constexpr Fixed<float, 5, 3> a{{0x1p28f, 1, -0x1p28f, 0, 2, 0, 0, 3,
+                                   0, 0, 4, 0, 0x1p28f, 5, -0x1p28f}};
+    constexpr Fixed<float, 3> ones{{1, 1, 1}};
+    constexpr Fixed<float, 5> expected{{1, 2, 3, 4, 5}};
+    STATIC_ASSERT_MD_EQ(md::matvec(a, ones), expected);
+
+    md_test::for_cases(0x4d56u, 96, [](auto &rng) {
+        const int n = rng.integer(3, 23);
+        auto storage = md::full(md::dims<2>{n, n}, 0.);
+        auto matrix = md::transpose(storage);
+        auto v = md::full(n, 1.f);
+        auto reference = md::full(n, 0.f);
+        for (int j = 1; j < n - 1; j++) {
+            v(j) = rng.integer(-8, 8);
+        }
+        for (int i = 0; i < n; i++) {
+            // The extra unit is lost at operand conversion. All remaining
+            // products and partial sums are exactly representable in double.
+            matrix(i, 0) = 0x1p28 + 1;
+            matrix(i, n - 1) = -0x1p28;
+            for (int j = 1; j < n - 1; j++) {
+                matrix(i, j) = rng.integer(-8, 8);
+            }
+            double sum = 0;
+            for (int j = 0; j < n; j++) {
+                sum += static_cast<float>(matrix(i, j)) * double(v(j));
+            }
+            reference(i) = static_cast<float>(sum);
+        }
+        EXPECT_MD_EQ(md::matvec<float>(matrix, v, v), reference);
+    });
+}
+
 TEST(Contraction, RequireExplicitViewsAndWritableOutputs) {
     using M = Fixed<float, 2, 2>;
     using V = Fixed<float, 2>;

@@ -254,3 +254,36 @@ TEST(Inverse, CommonBinaryScaleInvertsWithTheMatrix) {
         }
     });
 }
+
+TEST(Inverse, LargeGrowthReconstructsIdentityAfterColumnPivoting) {
+    // NumPy 2.3.5. Validate using the original matrix, independently of
+    // solve() and matmul(). Normalize out the exact binary row scales.
+    const auto check = [](int n, double c, auto scale) {
+        md::tensor<double, md::dims<2>> a(n, n);
+        for (int i = 0; i < n; ++i) {
+            const auto factor = scale(i);
+            for (int j = 0; j < n; ++j) {
+                const double v = i == j || j == n - 1 ? 1. : i > j ? -c : 0.;
+                a(i, j) = factor * v;
+            }
+        }
+        const auto [v, ok] = md::linalg::inv(a);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                long double r = -(i == j);
+                for (int k = 0; k < n; ++k) {
+                    r += static_cast<long double>(a(i, k)) * v(k, j);
+                }
+                ASSERT_LT(std::abs(r * a(j, j) / a(i, i)), 1.e-11L);
+            }
+        }
+    };
+    check(64, 15. / 16, [](int i) { return i ? 2. : 1.; });
+    md_test::for_cases(0x5712u, 24, [&](auto &rng) {
+        constexpr int sizes[]{32, 48, 56, 64, 80};
+        const int n = sizes[rng.integer(0, 4)];
+        const double c = 1. - std::ldexp(1., -rng.integer(3, 5));
+        check(n, c, [&](int) { return std::ldexp(1., rng.integer(-24, 24)); });
+    });
+}

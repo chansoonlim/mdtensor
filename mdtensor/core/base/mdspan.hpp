@@ -138,11 +138,23 @@ template <mdspan_c in_t>
 
     } else {
         // Empty tensors have no observable element ordering.
-        if (extents_size(in.extents()) == 0) {
+        const auto size = extents_size(in.extents());
+        if (size == 0) {
             return true;
         }
 
-        if (!in.is_unique() || !in.is_exhaustive() || !in.is_strided()) {
+        if (!in.is_unique() || !in.is_strided()) {
+            return false;
+        }
+
+        if constexpr (requires { base_t::mapping_type::padding_value; }) {
+            // Kokkos can report unused padding on a singleton axis as a
+            // gap. Check the actual span, then the observable strides.
+            if (static_cast<std::size_t>(in.mapping().required_span_size()) !=
+                size) {
+                return false;
+            }
+        } else if (!in.is_exhaustive()) {
             return false;
         }
 

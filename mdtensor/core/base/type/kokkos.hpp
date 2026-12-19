@@ -348,12 +348,24 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return std::forward<Shape>(shape);
     }
 
+    static constexpr auto checked_default() {
+        if constexpr (std::same_as<LayoutPolicy, stdex::layout_stride>) {
+            // Only default construction synthesizes row-major strides.
+            // Check the suffix products before Kokkos stores them in index_t.
+            (void)detail::checked_size<index_t>(extents_type{});
+            return checked(mapping_t{});
+        } else {
+            return checked(extents_type{});
+        }
+    }
+
     // Preserve the original default constructor (including noexcept) when
     // the implied shape passes the same checks as explicit construction.
     static constexpr bool valid_default = [] {
-        if constexpr (dense || padded) {
+        if constexpr (dense || padded ||
+                      std::same_as<LayoutPolicy, stdex::layout_stride>) {
             return requires {
-                typename std::bool_constant<(checked(extents_type{}), true)>;
+                typename std::bool_constant<(checked_default(), true)>;
             };
         }
         return true;
@@ -361,7 +373,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
   public:
     constexpr mdarray() requires(valid_default) = default;
-    constexpr mdarray() requires(!valid_default) : mdarray(extents_type{}) {}
+    constexpr mdarray() requires(!valid_default) : mdarray(checked_default()) {}
     constexpr mdarray(const mdarray &) = default;
     constexpr mdarray(mdarray &&) = default;
 

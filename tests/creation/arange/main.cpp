@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -420,4 +421,55 @@ TEST(ArangeLength, MixedEndpointsRetainTheCarryAndTheHalfUlp) {
         EXPECT_EQ(md::arange(lo, hi + extra, 0x1p64).size(), expected);
         EXPECT_EQ(md::arange(hi + extra, lo, -0x1p64).size(), expected);
     });
+}
+
+TEST(ArangeValues, RoundsOffsetsBeforeAddingTheFirstSample) {
+    // NumPy 2.3.5 with explicitly typed float32 and float64 inputs and
+    // matching dtype gives exactly zero at index five in both ranges.
+    constexpr auto single = md::arange<10>(-19.f, 3.8f);
+    constexpr auto wide = md::arange<10>(-9., 1.8);
+    static_assert(single(5) == 0.f && wide(5) == 0.);
+
+    // Scaling by a power of two preserves every rounding decision.
+    md_test::for_cases(0xA2F1u, 64, [&](auto &rng) {
+        const int exponent = rng.integer(-70, 70);
+        const auto check = [&](auto bound, auto step, const auto &reference) {
+            using T = decltype(bound);
+            for (const auto sign : {T{-1}, T{1}}) {
+                const auto scale = std::ldexp(sign, exponent);
+                const auto stop = bound * scale;
+                const auto values = md::arange(-stop, stop, step * scale);
+                const auto fixed = md::arange<10>(-stop, step * scale);
+                ASSERT_EQ(values.size(), reference.size());
+                for (std::size_t i = 0; i < reference.size(); ++i) {
+                    EXPECT_EQ(values(i), reference(i) * scale);
+                    EXPECT_EQ(fixed(i), reference(i) * scale);
+                }
+            }
+        };
+        check(19.f, 3.8f, single);
+        check(9., 1.8, wide);
+    });
+}
+
+TEST(ArangeLength, KeepsExtendedPrecisionThroughTheCeiling) {
+    // NumPy 2.3.5 on x86 gives one element for this longdouble range.
+    // Keep the representable sample at 1 when it is strictly below stop.
+    constexpr int digits = std::numeric_limits<long double>::digits;
+    static_assert(digits <= 60 ||
+                  md::arange(0.L, 1.L + 0x1p-60L, 1.L).size() == 2);
+    if constexpr (digits > 60) {
+        md_test::for_cases(0xA2E1u, 64, [](auto &rng) {
+            const int exponent = rng.integer(53, digits - 1);
+            const auto epsilon = std::ldexp(1.L, -exponent);
+            const auto stride = std::ldexp(1.L, rng.integer(-70, 70));
+            for (const auto step : {-stride, stride}) {
+                const auto stop = step * (1.L + epsilon);
+                const auto values = md::arange(0.L, stop, step);
+                ASSERT_EQ(values.size(), 2u);
+                EXPECT_EQ(values(1), step);
+                EXPECT_EQ(md::arange(0.L, step, step).size(), 1u);
+            }
+        });
+    }
 }

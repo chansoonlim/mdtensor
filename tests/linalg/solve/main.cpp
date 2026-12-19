@@ -278,4 +278,78 @@ TEST(Solve, RowPermutationAndBinaryRescaling) {
     });
 }
 
+TEST(Solve, LargeEliminationGrowthPreservesVariableOrder) {
+    // NumPy 2.3.5. In the scaled Wilkinson family the last column of U
+    // grows as (1 + c)^(n-1) even though the inverse stays small.
+    const auto check = [](int n, double c, auto scale, auto value) {
+        md::tensor<double, md::dims<2>> a(n, n);
+        md::tensor<double, md::dims<1>> b(n), expected(n);
+        for (int i = 0; i < n; ++i) {
+            expected(i) = value();
+        }
+        for (int i = 0; i < n; ++i) {
+            const auto factor = scale(i);
+            b(i) = 0;
+            for (int j = 0; j < n; ++j) {
+                const double v = i == j || j == n - 1 ? 1. : i > j ? -c : 0.;
+                a(i, j) = factor * v;
+                b(i) += a(i, j) * expected(j);
+            }
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_NEAR(x, expected, 1.e-11);
+        for (int i = 0; i < n; ++i) {
+            long double residual = -b(i);
+            for (int j = 0; j < n; ++j) {
+                residual += static_cast<long double>(a(i, j)) * x(j);
+            }
+            EXPECT_LT(std::abs(residual / a(i, i)), 1.e-10L);
+        }
+    };
+    check(64, 15. / 16, [](int i) { return i ? 2. : 1.; }, [] { return 1; });
+    md_test::for_cases(0x5711u, 32, [&](auto &rng) {
+        constexpr int sizes[]{32, 48, 56, 64, 80};
+        const int n = sizes[rng.integer(0, 4)];
+        const double c = 1. - std::ldexp(1., -rng.integer(3, 5));
+        check(n, c, [&](int) { return std::ldexp(1., rng.integer(-24, 24)); },
+              [&] { return rng.integer(-4, 4); });
+    });
+}
+
+TEST(Solve, CombiningAndPermutingRightHandSidesPreservesEachSolution) {
+    // NumPy 2.3.5. Cancellation in row 1 makes this a sensitive check
+    // that a second, very large column cannot change the factorization.
+    constexpr Fixed<double, 3, 3> a{{5, 0, 0, 3, 5, 1, 0, 0, 1}};
+    const auto check = [&](double s, double large) {
+        using V = Fixed<double, 3>;
+        const V b{{25 * s, 15 * s, -5}}, h{{0, 0, large}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        const auto [y, valid] = md::linalg::solve(a, h);
+        ASSERT_TRUE(ok && valid);
+        EXPECT_EQ(x(0), 5 * s);
+        EXPECT_EQ(x(2), -5);
+        EXPECT_NEAR(y(1) / large, -.2, 1.e-15);
+        for (int col : {0, 1}) {
+            Fixed<double, 3, 2> rhs{};
+            for (int i = 0; i < 3; ++i) {
+                rhs(i, col) = b(i);
+                rhs(i, 1 - col) = h(i);
+            }
+            const auto [z, success] = md::linalg::solve(a, rhs, rhs);
+            ASSERT_TRUE(success);
+            for (int i = 0; i < 3; ++i) {
+                EXPECT_DOUBLE_EQ(z(i, col), x(i));
+                EXPECT_DOUBLE_EQ(z(i, 1 - col), y(i));
+            }
+        }
+    };
+    check(0x1p64, 0x1p1021);
+    md_test::for_cases(0x71d5u, 64, [&](auto &rng) {
+        const double s = std::ldexp(1., rng.integer(48, 80));
+        const double h = std::ldexp(1., rng.integer(1021, 1023));
+        check(s, rng.integer(0, 1) ? h : -h);
+    });
+}
+
 } // namespace

@@ -74,20 +74,49 @@ constexpr bool advance(std::array<std::size_t, N> &index,
 
 // Keep this oracle independent of mdtensor. Under finite-math-only the
 // compiler can fold x != x to false even for a NaN passed by the caller.
-template <class T> constexpr bool is_nan(T value) {
+enum class number_kind { negative_inf, finite, positive_inf, nan };
+
+template <class T> constexpr number_kind classify(T value) {
+    using enum number_kind;
+    using limits = std::numeric_limits<T>;
     if constexpr (!std::is_floating_point_v<T>) {
-        return false;
-    } else if constexpr (std::numeric_limits<T>::is_iec559 &&
-                         (sizeof(T) == 4 || sizeof(T) == 8)) {
+        return finite;
+    } else if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8)) {
         using bits =
             std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
         constexpr bits mask = std::numeric_limits<bits>::max() >> 1;
-        constexpr bits inf =
-            std::bit_cast<bits>(std::numeric_limits<T>::infinity());
-        return (std::bit_cast<bits>(value) & mask) > inf;
+        constexpr auto inf = std::bit_cast<bits>(limits::infinity());
+        const auto raw = std::bit_cast<bits>(value);
+        if ((raw & mask) < inf) return finite;
+        if ((raw & mask) > inf) return nan;
+        return raw == inf ? positive_inf : negative_inf;
     } else {
-        return value != value;
+        // Inspect only the significand and exponent, never x87 padding.
+        if constexpr (limits::is_iec559 && limits::max_exponent == 16384 &&
+                      (limits::digits == 64 || limits::digits == 113) &&
+                      std::endian::native == std::endian::little) {
+            if (!std::is_constant_evaluated()) {
+                constexpr auto n = limits::digits == 64 ? 8 : 14;
+                const auto b =
+                    std::bit_cast<std::array<unsigned char, sizeof(T)>>(value);
+                if ((b[n + 1] & 127) != 127 || b[n] != 255) return finite;
+                // x87 stores the leading one explicitly.
+                if (b[n - 1] != (n == 8 ? 128 : 0)) return nan;
+                for (int i = 0; i < n - 1; ++i) {
+                    if (b[i] != 0) return nan;
+                }
+                return b[n + 1] == 127 ? positive_inf : negative_inf;
+            }
+        }
+        if (value != value) return nan;
+        if (value > limits::max()) return positive_inf;
+        if (value < limits::lowest()) return negative_inf;
+        return finite;
     }
+}
+
+template <class T> constexpr bool is_nan(T value) {
+    return classify(value) == number_kind::nan;
 }
 
 template <class A, class B>
@@ -100,54 +129,77 @@ constexpr std::partial_ordering order(A a, B b) {
         return std::cmp_less(+a, +b) ? std::partial_ordering::less
                                       : std::partial_ordering::greater;
     } else {
-        if (is_nan(a) || is_nan(b)) return std::partial_ordering::unordered;
+        const auto x = classify(a), y = classify(b);
+        if (x == number_kind::nan || y == number_kind::nan) {
+            return std::partial_ordering::unordered;
+        }
+        if (x != number_kind::finite || y != number_kind::finite) {
+            return x <=> y;
+        }
         // Compare mixed integer/float pairs at least in double precision.
         using real = std::common_type_t<double, A, B>;
         return static_cast<real>(a) <=> static_cast<real>(b);
     }
 }
 
-constexpr double magnitude(double v) { return v < 0 ? -v : v; }
+template <class T> constexpr T magnitude(T v) { return v < 0 ? -v : v; }
 
-constexpr double distance(double a, double b) {
-    if (a == b) {
-        return 0.; // Also covers equal infinities.
+template <class A, class B>
+constexpr auto distance(A lhs, B rhs) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
+        // Subtract before rounding. Same-sign distances fit in uintmax_t
+        // even at the signed minimum. Opposite signs cannot cancel.
+        if (std::cmp_less(+lhs, 0) != std::cmp_less(+rhs, 0)) {
+            return magnitude(static_cast<long double>(lhs) -
+                             static_cast<long double>(rhs));
+        }
+        const auto a = static_cast<std::uintmax_t>(lhs);
+        const auto b = static_cast<std::uintmax_t>(rhs);
+        return static_cast<long double>(a < b ? b - a : a - b);
+    } else {
+        using real = std::common_type_t<double, A, B>;
+        const real a = static_cast<real>(lhs);
+        const real b = static_cast<real>(rhs);
+        if (a == b) {
+            return real{0}; // Also covers equal infinities.
+        }
+        // Floating overflow cannot be evaluated in a C++20 constant expression.
+        constexpr real max = std::numeric_limits<real>::max();
+        if (std::is_constant_evaluated() && (a < 0) != (b < 0) &&
+            magnitude(a * 0.5 - b * 0.5) > max * 0.5) {
+            return std::numeric_limits<real>::infinity();
+        }
+        return magnitude(a - b);
     }
-    // Floating overflow cannot be evaluated in a C++20 constant expression.
-    if (std::is_constant_evaluated() && (a < 0) != (b < 0) &&
-        magnitude(a * 0.5 - b * 0.5) > std::numeric_limits<double>::max() * 0.5) {
-        return std::numeric_limits<double>::infinity();
-    }
-    return magnitude(a - b);
 }
 
-constexpr bool close(double a, double b, tolerance t, bool absolute_only) {
-    if (is_nan(a) || is_nan(b)) {
+template <class A, class B>
+constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
+    const auto cmp = order(a, b);
+    if (cmp == std::partial_ordering::unordered) {
         return t.equal_nan && is_nan(a) && is_nan(b);
     }
-    // A comparison against a constant infinity can also be folded to
-    // false under finite-math-only. NaN pairs have already been handled.
-    using bytes = std::array<unsigned char, sizeof(double)>;
-    if (a == b || std::bit_cast<bytes>(a) == std::bit_cast<bytes>(b)) {
-        return true;
+    if (cmp == 0) return true;
+    if (t.atol == 0 && (absolute_only || t.rtol == 0)) return false;
+    if (classify(a) != number_kind::finite || classify(b) != number_kind::finite) {
+        return absolute_only && classify(t.atol) == number_kind::positive_inf;
     }
+    const auto error = distance(a, b);
     if (absolute_only) {
-        return distance(a, b) <= t.atol;
+        return error <= t.atol;
     }
-    constexpr double max = std::numeric_limits<double>::max();
-    const double ref = magnitude(b);
-    if (ref > max || magnitude(a) > max) {
-        return false;
-    }
-    if (t.rtol > max && ref == 0.) {
+    using real = std::remove_cv_t<decltype(error)>;
+    constexpr real max = std::numeric_limits<real>::max();
+    const real ref = magnitude(static_cast<real>(b));
+    if (classify(t.rtol) == number_kind::positive_inf && ref == 0.) {
         return false; // Infinity times zero makes the bound unordered.
     }
     if (t.rtol > 1. && ref > max / t.rtol) {
         return true; // The bound is positive infinity.
     }
-    const double scaled = t.rtol * ref;
+    const real scaled = t.rtol * ref;
     // Both terms are nonnegative. Use the same overflow guard for their sum.
-    return distance(a, b) <= distance(t.atol, -scaled);
+    return error <= distance(t.atol, -scaled);
 }
 
 // A false predicate stops the scan. NE and ANY invert the final result.
@@ -158,8 +210,7 @@ constexpr bool matches(A a, B b, tolerance t) {
     } else if constexpr (Op == op::none || Op == op::any) {
         return !static_cast<bool>(a);
     } else if constexpr (Op == op::near_abs || Op == op::close) {
-        return close(static_cast<double>(a), static_cast<double>(b), t,
-                     Op == op::near_abs);
+        return close(a, b, t, Op == op::near_abs);
     } else {
         const auto cmp = order(a, b);
         if constexpr (Op == op::lt) return cmp < 0;

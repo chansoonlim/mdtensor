@@ -397,6 +397,115 @@ TEST(ReductionContract, StridedMaskedSumIsInvariantUnderPermutationAndStaging) {
     });
 }
 
+TEST(ReductionContract, MaskedPairwiseBlockSpansPadding) {
+    // NumPy 2.3.5, float64. The eight selected terms form a single block.
+    // Serial accumulation and independent row sums both overflow.
+    constexpr auto check = [] {
+        constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+        Fixed<double, 2, 6> storage{{nan, 1e308, 0., 1e308, -1e308, nan,
+                                     -1e308, 0., 0., 0., nan, nan}};
+        const auto x = md::submdspan(storage, md::full_extent, std::pair{0, 5});
+        const Fixed<bool, 2, 5> mask{{0, 1, 1, 1, 1, 1, 1, 1, 1, 0}};
+        return md::sum(x, 4., mask) == 4.;
+    };
+    static_assert(check());
+    EXPECT_TRUE(check());
+}
+
+TEST(ReductionContract, PaddingDoesNotRestartTheSum) {
+    // NumPy 2.3.5, float64. Restarting in row two loses the small terms
+    // or overflows before cancellation, depending on the final pair.
+    md_test::for_cases(0x535531u, 64, [](auto &rng) {
+        const auto step = static_cast<std::size_t>(rng.integer(1, 4));
+        const auto pitch = 3 * step + rng.integer(0, 4);
+        Fixed<double, 32> storage{};
+        using View = md::mdspan<double, md::extents<std::size_t, 2, 3>,
+                                md::core::stdex::layout_stride>;
+        View x(storage.data(), View::mapping_type{{}, std::array{pitch, step}});
+        const bool extreme = rng.integer(0, 1) != 0;
+        x(0, 0) = extreme ? 1e308 : 1e16;
+        x(1, 0) = -x(0, 0);
+        x(1, 1) = extreme ? -1e308 : 1.;
+        x(1, 2) = extreme ? 1e308 : 1.;
+        const double expected = extreme ? 0. : 2.;
+        const double initial = rng.integer(-4, 4);
+        const auto t = md::transpose(x);
+        EXPECT_EQ(md::sum(x), expected);
+        EXPECT_EQ(md::sum(t), expected);
+        const Fixed<bool, 2, 3> mask{{1, 1, 1, 1, 1, 1}};
+        double out{};
+        static_cast<void>(md::sum(t, md::axes<>{}, md::always_copy(out),
+                                  initial, md::transpose(mask)));
+        EXPECT_EQ(out, initial + expected);
+        static_cast<void>(md::sum(x, md::axes<>{}, x(1, 2)));
+        EXPECT_EQ(x(1, 2), expected);
+    });
+}
+
+TEST(ReductionContract, MaskAndInputGapsUseOriginalStrides) {
+    // NumPy 2.3.5, float64. Only two jointly discontinuous rows split
+    // this reduction. A third row or a uniformly strided operand joins it.
+    md_test::for_cases(0x535532u, 48, [](auto &rng) {
+        const auto step = static_cast<std::size_t>(rng.integer(1, 4));
+        const auto pitch = 3 * step + rng.integer(0, 4);
+        const auto rows = static_cast<std::size_t>(rng.integer(2, 3));
+        using View = md::mdspan<double, md::dims<2>,
+                                md::core::stdex::layout_stride>;
+        Fixed<double, 48> storage{};
+        View x(storage.data(), View::mapping_type{
+                                   md::dims<2>{rows, 3}, std::array{pitch, step}});
+        x(0, 0) = 1e16;
+        x(1, 0) = -1e16;
+        x(1, 1) = x(1, 2) = 1.;
+        const double expected = rows == 2 && pitch != 3 * step ? 0. : 2.;
+        const Fixed<bool, 3> repeated{{1, 1, 1}};
+        const Fixed<bool, 1, 1> uniform{{1}};
+        EXPECT_EQ(md::sum(x, 0., repeated), expected);
+        EXPECT_EQ(md::sum(x, 0., uniform), 2.);
+        auto padded = md::full<double>(md::dims<2>{rows, 4}, 1.);
+        auto mask = md::submdspan(padded, md::full_extent, std::pair{0, 3});
+        double copied{};
+        static_cast<void>(md::sum(x, md::axes<>{}, md::always_copy(copied),
+                                  0., mask));
+        EXPECT_EQ(copied, expected);
+        static_cast<void>(md::sum(x, md::axes<>{}, mask(1, 1), 0., mask));
+        EXPECT_EQ(mask(1, 1), expected);
+    });
+}
+
+TEST(ReductionContract, SerialSumKeepsPhysicalOrderWhenAxesAreSwapped) {
+    // NumPy 2.3.5, float64, axis=(0,1). Keeping the fastest axis requires
+    // a serial sum. Logical order after the swap overflows the first lane.
+    md_test::for_cases(0x535533u, 64, [](auto &rng) {
+        Fixed<double, 2, 2, 2> x{};
+        Fixed<bool, 2, 2, 2> mask{};
+        Fixed<double, 2> total{}, selected{};
+        for (int i = 0; i < 2; ++i) {
+            x(i, 0, 0) = 1e308;
+            x(i, 1, 0) = -1e308;
+            for (int j = 0; j < 2; ++j) {
+                mask(i, j, 0) = true;
+                mask(i, j, 1) = rng.integer(0, 1) != 0;
+                x(i, j, 1) = rng.integer(-64, 64);
+                total(1) += x(i, j, 1);
+                if (mask(i, j, 1)) {
+                    selected(1) += x(i, j, 1);
+                }
+            }
+        }
+        constexpr auto axes = md::axes<0, 1>{};
+        const auto t = md::transpose<1, 0, 2>(x);
+        const auto use = md::transpose<1, 0, 2>(mask);
+        EXPECT_MD_EQ(md::sum(t, axes), total);
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(t, axes, md::always_copy(copied), 0., use));
+        EXPECT_MD_EQ(copied, selected);
+        auto out = md::submdspan(x, 1, 1, md::full_extent);
+        static_cast<void>(md::sum(t, axes, out));
+        EXPECT_MD_EQ(out, total);
+    });
+}
+
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
     // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
     // the runtime optimizer is allowed to ignore the sign of zero.

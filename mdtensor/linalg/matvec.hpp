@@ -26,7 +26,29 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     using out_index_t = typename decltype(out_mds)::index_type;
     using in1_index_t = typename decltype(in1_mds)::index_type;
 
-    for (out_index_t i = 0; i < out_mds.extent(0); i++) {
+    out_index_t i = 0;
+    if constexpr (std::is_same_v<calc_t, float> &&
+                  core::detail::direct_view<decltype(in1_mds)> &&
+                  core::detail::direct_view<decltype(in2_mds)> &&
+                  core::detail::direct_view<decltype(out_mds)>) {
+        // Interleave independent rows to hide double accumulation latency.
+        // Each row still visits its products in increasing column order.
+        constexpr int rows = 4;
+        for (; out_mds.extent(0) - i >= rows; i += rows) {
+            detail::product_accumulator<calc_t> acc[rows]{};
+            for (in1_index_t j = 0; j < in1_mds.extent(1); j++) {
+                const auto y = in2_mds(j);
+                for (int r = 0; r < rows; r++) {
+                    acc[r].add(in1_mds(i + r, j), y);
+                }
+            }
+            for (int r = 0; r < rows; r++) {
+                out_mds(i + r) = acc[r].value();
+            }
+        }
+    }
+
+    for (; i < out_mds.extent(0); i++) {
         detail::product_accumulator<calc_t> acc;
 
         for (in1_index_t j = 0; j < in1_mds.extent(1); j++) {

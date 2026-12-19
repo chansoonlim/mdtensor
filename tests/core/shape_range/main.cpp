@@ -265,6 +265,19 @@ TEST(ShapeRange, DefaultEmptyShapesValidateImpliedStrides) {
     EXPECT_THROW(static_cast<void>(Padded(0, 4, 1)), std::length_error);
 }
 
+TEST(ShapeRange, DefaultLayoutStrideChecksOnlyImpliedProducts) {
+    using E = md::extents<std::uint8_t, md::dyn, 20, 20>;
+    using A = md::core::mdarray<int, E, ex::layout_stride>;
+    EXPECT_THROW(static_cast<void>(A{}), std::length_error);
+
+    // No row-major stride of 400 is needed for an explicit empty mapping.
+    constexpr A explicit_map(A::mapping_type{E{0}, std::array{1, 20, 1}});
+    static_assert(explicit_map.size() == 0 && explicit_map.stride(0) == 1);
+    using Fits = md::extents<std::uint8_t, md::dyn, 15, 17>;
+    constexpr md::core::mdarray<int, Fits, ex::layout_stride> ok{};
+    static_assert(ok.size() == 0 && ok.stride(0) == 255);
+}
+
 TEST(ShapeRange, RejectsIncompatibleLayoutsBeforeMutation) {
     using E = md::dims<2>;
     using Src = md::core::mdarray<int, E, ex::layout_stride>;

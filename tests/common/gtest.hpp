@@ -93,8 +93,7 @@ template <op Op>
         print_value(os, check.expected);
         if constexpr (Op == op::near_abs || Op == op::close) {
             os << " abs_error=";
-            print_value(os, distance(static_cast<double>(check.actual),
-                                     static_cast<double>(check.expected)));
+            print_value(os, distance(check.actual, check.expected));
         }
         break;
     case failure::identical:
@@ -146,9 +145,9 @@ inline ::testing::AssertionResult allclose(const char *x, const char *y,
 
 } // namespace md_test::detail
 
-// NEAR(a, b, atol) compares in double, like GoogleTest's EXPECT_NEAR.
-// ALLCLOSE(a, b[, rtol, atol, equal_nan]) tests |a-b| <= atol + rtol*|b|
-// in double. EQ_NAN also accepts paired NaNs. ALL, ANY and NONE reduce masks.
+// NEAR(a, b, atol) uses the absolute distance at least in double precision.
+// ALLCLOSE(a, b[, rtol, atol, equal_nan]) tests |a-b| <= atol + rtol*|b|.
+// EQ_NAN also accepts paired NaNs. ALL, ANY and NONE reduce masks.
 // Pass the original expressions to GoogleTest exactly once. Parenthesize
 // arguments containing top-level commas, including template argument lists.
 #define MDTENSOR_CHECK_2(check, kind, a, b)                                   \

@@ -161,6 +161,8 @@ template <typename A, typename B, typename S>
         }
 
         const T delta = arange_delta<T>(start, stop);
+        // Keep a long double quotient through the ceiling. Narrowing to
+        // binary64 as in NumPy 2.3.5 can discard a final in-range sample.
         const T n = delta / static_cast<T>(step);
 
         // Check ceil(n) before conversion. The cast of max() may round up
@@ -266,12 +268,24 @@ template <typename dtype = void, core::extents_c exts_t,
         // storage type of out feeds back into subsequent samples.
         using work_t = std::conditional_t<core::integral_c<calc_t>,
                                           std::uintmax_t, calc_t>;
+        // Preserve NumPy's separate rounding of the second sample and
+        // each offset. Reassociation can erase the effective stride and
+        // a fused multiply-add can turn an exact midpoint into a residual.
+        const auto rounded = [](work_t value) {
+            if constexpr (core::floating_c<work_t>) {
+                if (!std::is_constant_evaluated()) {
+                    const volatile work_t sample = value;
+                    return static_cast<work_t>(sample);
+                }
+            }
+            return value;
+        };
         const auto base = static_cast<work_t>(first);
-        const auto stride = static_cast<work_t>(second) - base;
+        const auto stride = rounded(static_cast<work_t>(second)) - base;
         out_md(0) = first;
         out_md(1) = second;
         for (index_t i = 2; i < out_md.extent(0); i++) {
-            const auto offset = static_cast<work_t>(i) * stride;
+            const auto offset = rounded(static_cast<work_t>(i) * stride);
             out_md(i) = static_cast<calc_t>(base + offset);
         }
     }

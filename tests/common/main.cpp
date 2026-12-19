@@ -135,6 +135,49 @@ TEST(TensorAssertions, SignedAndUnsignedBounds) {
     EXPECT_MD_GT(y, x);
 }
 
+TEST(TensorAssertions, LargeIntegerDistances) {
+    using namespace md_test;
+    constexpr auto n = std::uint64_t{1} << 53;
+    constexpr auto min = std::numeric_limits<std::int64_t>::min();
+    static_assert(!compare<op::near_abs>(n, n + 1, {0., 0.}).passed());
+    static_assert(!compare<op::close>(min, min + 1, {0., 0.}).passed());
+    STATIC_ASSERT_MD_NEAR(min, min + 1, 1.);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(n, n + 1, 0.), "abs_error=1");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(n, n + 1, 0., 0.), "abs_error=1");
+
+    for_cases(0x53b17u, 96, [](auto &rng) {
+        const auto x = std::uint64_t{1} << rng.integer(53, 63);
+        const auto step = rng.integer(1, 127);
+        const auto y = x + step;
+        const tolerance below{0., step - 0.5};
+        EXPECT_FALSE(compare<op::near_abs>(x, y, below).passed());
+        EXPECT_FALSE(compare<op::close>(y, x, below).passed());
+        EXPECT_MD_NEAR(y, x, step);
+        EXPECT_MD_ALLCLOSE(x, y, 0., static_cast<double>(step));
+        const auto z = std::numeric_limits<std::uint64_t>::max() - step;
+        EXPECT_FALSE(compare<op::close>(-1, z, below).passed());
+    });
+}
+
+TEST(TensorAssertions, LongDoubleDistances) {
+    using namespace md_test;
+    const volatile auto nan = std::numeric_limits<long double>::quiet_NaN();
+    const volatile auto inf = std::numeric_limits<long double>::infinity();
+    EXPECT_FALSE(compare<op::close>(nan, 1.L).passed());
+    EXPECT_FALSE(compare<op::near_abs>(nan, nan).passed());
+    EXPECT_FALSE(compare<op::close>(inf, 1.L).passed());
+    EXPECT_FALSE(compare<op::close>(inf, -inf).passed());
+    EXPECT_TRUE(compare<op::close>(nan, nan, {0., 0., true}).passed());
+    EXPECT_TRUE(compare<op::close>(inf, inf).passed());
+
+    constexpr auto x = std::numeric_limits<long double>::max();
+    static_assert(!compare<op::near_abs>(x, x / 2, {0., 0.}).passed());
+    static_assert(!compare<op::close>(x, x / 2, {0., 0.}).passed());
+    STATIC_ASSERT_MD_ALLCLOSE(x, x / 2, 1., 0.);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(x, x / 2, 0.), "abs_error=");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(x, x / 2, 0.5, 0.), "abs_error=");
+}
+
 TEST(TensorAssertions, PrecisionAndTolerances) {
     constexpr md::tensor<double, Shape> x{{1., 1.000000001, 1.}};
     STATIC_ASSERT_MD_NEAR(x, 1., 1e-8);

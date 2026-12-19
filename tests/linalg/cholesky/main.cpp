@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <cmath>
 #include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -284,16 +285,77 @@ TEST(Cholesky, FloatSmallMinorAfterExactElimination) {
     }
 }
 
+TEST(Cholesky, SensitiveGramReconstructsEachSelectedEntry) {
+    // B has rows (n,1), (n+1,1), (0,1). Its Gram matrix has null
+    // vector (-(n+1),n,1). NumPy 2.3.5 rejects n=2109 (int32/float64).
+    // The leading 2x2 determinant is one, so adding delta to A(2,2)
+    // makes the final pivot exactly delta, independent of conditioning.
+    using Shape = md::extents<std::size_t, 3, 3>;
+    constexpr md::tensor<int, Shape> singular{{
+        4447882, 4449991, 1, 4449991, 4452101, 1, 1, 1, 1}};
+    static_assert(!md::linalg::cholesky(singular, true).second);
+
+    const auto check = [](int n) {
+        SCOPED_TRACE(n);
+        const int d = n * n + 1, b = d + n, c = b + n + 1;
+        const md::tensor<int, Shape> gram{{d, b, 1, b, c, 1, 1, 1, 1}};
+        for (bool upper : {false, true}) {
+            EXPECT_FALSE(md::linalg::cholesky(gram, upper).second);
+            for (double delta : {-0x1p-6, 0., 0x1p-6}) {
+                md::tensor<double, Shape> a{};
+                for (std::size_t j = 0; j < 9; ++j) {
+                    a.data()[j] = gram.data()[j];
+                }
+                a(2, 2) += delta;
+                a(upper ? 2 : 0, upper ? 0 : 2) = -7;
+                const auto [f, valid] = md::linalg::cholesky(a, upper, a);
+                ASSERT_EQ(static_cast<bool>(valid), delta > 0);
+                if (!valid) {
+                    continue;
+                }
+                EXPECT_NEAR(f(2, 2), 0.125, 1e-12);
+                const auto l = [&](int i, int j) {
+                    return upper ? f(j, i) : f(i, j);
+                };
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j <= i; ++j) {
+                        double value = 0;
+                        for (int k = 0; k <= j; ++k) {
+                            value += l(i, k) * l(j, k);
+                        }
+                        const double expected =
+                            gram(i, j) + (j == 2 ? delta : 0);
+                        EXPECT_NEAR(value, expected, 1e-13 * expected);
+                    }
+                }
+            }
+        }
+    };
+    check(2109);
+    md_test::for_cases(0x2109u, 64, [&](auto &rng) {
+        check(rng.integer(1000, 4000));
+    });
+}
+
 TEST(Cholesky, IndependentBlocksPreserveValidity) {
-    md_test::for_cases(0x6401u, 64, [](auto &rng) {
-        const int b = rng.integer(-5, 5);
-        const int d = rng.integer(1, 8);
+    // Exact final pivot is +/- one float ulp or zero. NumPy 2.3.5
+    // accepts the positive cases for both n=450 and n=505.
+    const auto check = [](int n, int b, int d) {
+        SCOPED_TRACE(n);
+        const float x = n * n + 1, y = x + n, z = y + n + 1;
+        const float ulp = std::nextafter(x, 2 * x) - x;
         for (int step : {-1, 0, 1}) {
             const md::tensor<float, md::extents<std::size_t, 3, 3>> c{{
-                6401, 6481, 0, 6481, 6562, 1, 0, 1, 6401 + step * 0x1p-11f}};
+                x, y, 0, y, z, 1, 0, 1, x + step * ulp}};
             for (bool upper : {false, true}) {
                 const auto [f, ok] = md::linalg::cholesky(c, upper);
                 ASSERT_EQ(static_cast<bool>(ok), step > 0);
+                if (ok) {
+                    EXPECT_FLOAT_EQ(f(2, 2), std::sqrt(ulp));
+                    const float cross = upper ? f(1, 2) : f(2, 1);
+                    EXPECT_FLOAT_EQ(f(1, 1) * cross, 1.f);
+                    EXPECT_FLOAT_EQ(cross * cross + f(2, 2) * f(2, 2), c(2, 2));
+                }
                 for (std::size_t offset : {0u, 2u}) {
                     md::tensor<float, md::dims<2>> a(5, 5);
                     const auto p = offset == 0 ? 3 : 0;
@@ -313,6 +375,14 @@ TEST(Cholesky, IndependentBlocksPreserveValidity) {
                 }
             }
         }
+    };
+    check(450, 1, 2);
+    check(505, 1, 2);
+    md_test::for_cases(0x6401u, 64, [&](auto &rng) {
+        const int b = rng.integer(-5, 5);
+        const int d = rng.integer(1, 8);
+        check(80, b, d);
+        check(rng.integer(160, 4000), b, d);
     });
 }
 

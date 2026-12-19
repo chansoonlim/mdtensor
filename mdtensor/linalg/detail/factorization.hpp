@@ -63,8 +63,10 @@ template <core::floating_c T>
 // Partial pivoting with L below the diagonal and U on and above it.
 // Public LU uses unscaled rows. Solvers equilibrate their private copy
 // first and move the row scales with the permutation.
-template <typename Score>
-constexpr void factor_lu(auto &lu, auto &rows, const Score &score) {
+// An optional column permutation enables complete pivoting on retry.
+template <typename Score, typename Columns = std::nullptr_t>
+constexpr void factor_lu(auto &lu, auto &rows, const Score &score,
+                         Columns *columns = nullptr) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t m = lu.extent(0), n = lu.extent(1);
     for (index_t i = 0; i < std::min(m, n); ++i) {
@@ -72,6 +74,26 @@ constexpr void factor_lu(auto &lu, auto &rows, const Score &score) {
         for (index_t j = i + 1; j < m; ++j) {
             if (score(j, i) > score(pivot, i)) {
                 pivot = j;
+            }
+        }
+        if constexpr (!std::is_same_v<Columns, std::nullptr_t>) {
+            index_t col = i;
+            auto best = score(pivot, i);
+            for (index_t j = i; j < m; ++j) {
+                for (index_t k = i + 1; k < n; ++k) {
+                    const auto candidate = score(j, k);
+                    if (candidate > best) {
+                        best = candidate;
+                        pivot = j;
+                        col = k;
+                    }
+                }
+            }
+            if (col != i) {
+                for (index_t j = 0; j < m; ++j) {
+                    std::swap(lu(j, i), lu(j, col));
+                }
+                std::swap((*columns)(i), (*columns)(col));
             }
         }
         if (pivot != i) {

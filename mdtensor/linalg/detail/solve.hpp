@@ -23,7 +23,14 @@ namespace mdtensor::linalg::detail {
 
 // The column starts in pivot order. All intermediate values stay in work
 // precision until the complete column has passed the range checks.
+// Keep triangular updates in the same rounding order as constant evaluation.
+#if defined(REAL_GCC)
+__attribute__((optimize("fp-contract=off")))
+#endif
 constexpr void substitute(const auto &lu, auto &rows) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t n = lu.extent(0);
     for (index_t i = 0; i < n; ++i) {
@@ -70,6 +77,27 @@ template <core::floating_c T>
         return scaled / scale;
     }
     return (b * down) / scale;
+}
+
+// The inverse-norm probe cannot detect element growth during elimination.
+// Work in the same units as the pivot search. Retry once growth could
+// consume half the available precision (without squaring a large value).
+constexpr bool excessive_growth(const auto &lu, const auto &rows, auto peak,
+                                auto threshold) {
+    using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
+    const auto n = lu.extent(0);
+    for (index_t i = 0; i < n; ++i) {
+        auto largest = magnitude(lu(i, i));
+        for (index_t j = i + 1; j < n; ++j) {
+            largest = std::max(largest, magnitude(lu(i, j)));
+        }
+        const auto growth = (largest / rows(i).weight) / peak;
+        if (!core::is_finite_value(growth) ||
+            (growth > 1 && threshold * growth >= 1 / growth)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Probe the inverse of the equilibrated system without forming it. Solve
@@ -148,14 +176,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         work_t weight;
         work_t value;
     };
-    auto rows =
-        core::make_tensor<row>(core::slice_extents_from_left<1>(a.extents()));
+    const auto axis = core::slice_extents_from_left<1>(a.extents());
+    auto rows = core::make_tensor<row>(axis);
     auto lu = core::make_tensor<work_t>(a.extents());
 
     // Convert to the requested dtype first. Row equilibration gives small,
     // independent equations the same weight as rows with large coefficients.
     using limits = std::numeric_limits<work_t>;
-    work_t norm{};
+    work_t norm{}, max_entry{};
     bool weighted = false;
     bool diagonal = true;
     for (index_t i = 0; i < n; ++i) {
@@ -197,6 +225,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 }
             }
         }
+        max_entry = std::max(max_entry, peak / scale);
         weighted |= divisor != scale;
         const auto weight = divisor == scale ? work_t{1} : scale / divisor;
         rows(i) = {i, divisor, weight, 0};
@@ -208,12 +237,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         norm = std::max(norm, sum);
     }
+    // Compare candidates in equilibrated units even when one row
+    // needs a smaller divisor.
+    const auto score = [&](index_t i, index_t j) {
+        return magnitude(lu(i, j)) / rows(i).weight;
+    };
     if (weighted) {
-        // Compare pivot candidates in equilibrated units even when one
-        // row needs a smaller divisor.
-        factor_lu(lu, rows, [&](auto i, auto j) {
-            return magnitude(lu(i, j)) / rows(i).weight;
-        });
+        factor_lu(lu, rows, score);
     } else {
         factor_lu(lu, rows);
     }
@@ -221,6 +251,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // Extra exponent range must not relax the original rank policy.
     using rank_t = std::conditional_t<std::same_as<Calc, float>, double, Calc>;
     const work_t eps = n * std::numeric_limits<rank_t>::epsilon();
+    std::optional<decltype(core::make_tensor<index_t>(axis))> columns;
+    if (!diagonal && excessive_growth(lu, rows, max_entry, eps * norm)) {
+        // Reuse the LU buffer and the current row permutation. Only this
+        // path needs a column permutation. Public lu() stays row-pivoted.
+        columns.emplace(axis);
+        for (index_t i = 0; i < n; ++i) {
+            (*columns)(i) = i;
+            for (index_t j = 0; j < n; ++j) {
+                lu(i, j) = static_cast<Calc>(a(rows(i).source, j)) / rows(i).scale;
+            }
+        }
+        factor_lu(lu, rows, score, &*columns);
+    }
+    const auto variable = [&](index_t j) { return columns ? (*columns)(j) : j; };
     bool borderline = false;
     for (index_t i = 0; i < n; ++i) {
         const auto d = magnitude(lu(i, i)) / rows(i).weight;
@@ -239,6 +283,10 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // representable subnormal just because another component is large.
     const work_t room = diagonal ? 1 : 8 * row_scale(work_t(n));
     const col_t count = X::rank() == 1 ? col_t{1} : x.extent(1);
+    struct wide_entry {
+        long double value;
+    };
+    std::optional<decltype(core::make_tensor<wide_entry>(axis))> wide;
     for (col_t col = 0; col < count; ++col) {
         // A normalized RHS can exceed max() even when every component of
         // the solution fits. Leave room for sums of n normalized terms.
@@ -253,48 +301,45 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 const auto scale = rows(i).scale;
                 if (scale < room &&
                     magnitude(b) > (limits::max() / room) * scale) {
-                    // A common scale can round away small components of
-                    // this same column. Use exponent headroom if available.
-                    if constexpr (can_widen) {
-                        return std::nullopt;
-                    }
                     // A diagonal entry can still be up to twice its scale.
                     down = diagonal ? work_t{0.5} : 1 / room;
                 }
             }
         }
-        for (index_t i = 0; i < n; ++i) {
-            auto &r = rows(i);
-            if (r.scale < 1 &&
-                magnitude(r.value) * down > limits::max() * r.scale) {
-                return false;
+        const auto solve_one = [&]<typename T>(auto &values, T shrink) {
+            for (index_t i = 0; i < n; ++i) {
+                const T b = rows(i).value, scale = rows(i).scale;
+                if (scale < 1 &&
+                    magnitude(b) * shrink > std::numeric_limits<T>::max() * scale) {
+                    return false;
+                }
+                values(i).value = scaled_rhs(b, scale, shrink);
             }
-            r.value = scaled_rhs(r.value, r.scale, down);
-        }
-        substitute(lu, rows);
-        for (index_t i = 0; i < n; ++i) {
-            auto &v = rows(i).value;
-            if (!core::is_finite_value(v) ||
-                magnitude(v) > std::numeric_limits<Calc>::max() * down) {
-                return false;
+            substitute(lu, values);
+            for (index_t i = 0; i < n; ++i) {
+                const auto v = values(i).value;
+                if (!core::is_finite_value(v) ||
+                    magnitude(v) > std::numeric_limits<Calc>::max() * shrink) {
+                    return false;
+                }
+                rows(i).value = static_cast<Calc>(v / shrink);
             }
-            v = static_cast<Calc>(v / down);
-        }
+            if (!borderline && !columns) {
+                return true;
+            }
 
-        // Check the rounded solution against the original equations for
-        // borderline systems. Bound roundoff relative to |b| + |A| |x|.
-        if (borderline) {
-            const work_t tol = (2 * work_t(n) + 1) *
-                               std::numeric_limits<Calc>::epsilon();
+            // Verify the rounded solution against the original equations.
+            // Restore variable order after any column pivoting.
+            const T tol = (2 * T(n) + 1) * std::numeric_limits<Calc>::epsilon();
             for (index_t i = 0; i < n; ++i) {
                 const auto r = rows(i).source;
-                const auto scale = rows(i).scale;
-                const work_t b = static_cast<Calc>(rhs(r, col));
-                work_t residual = scaled_rhs(b, scale, down);
-                work_t bound = magnitude(residual);
+                const T scale = rows(i).scale;
+                const T b = static_cast<Calc>(rhs(r, col));
+                T residual = scaled_rhs(b, scale, shrink);
+                T bound = magnitude(residual);
                 for (index_t j = 0; j < n; ++j) {
-                    const auto coeff = static_cast<Calc>(a(r, j)) / scale;
-                    const auto term = coeff * (rows(j).value * down);
+                    const T coeff = static_cast<Calc>(a(r, variable(j))) / scale;
+                    const T term = coeff * (rows(j).value * shrink);
                     residual -= term;
                     bound += magnitude(term);
                 }
@@ -303,12 +348,25 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     return false;
                 }
             }
+            return true;
+        };
+        // An extreme RHS must not change the arithmetic of other columns.
+        // Reuse both the LU and a lazily allocated wide column.
+        if (can_widen && down != 1) {
+            if (!wide) {
+                wide.emplace(axis);
+            }
+            if (!solve_one(*wide, 1.L)) {
+                return false;
+            }
+        } else if (!solve_one(rows, down)) {
+            return false;
         }
         for (index_t i = 0; i < n; ++i) {
             if constexpr (X::rank() == 1) {
-                x(i) = rows(i).value;
+                x(variable(i)) = rows(i).value;
             } else {
-                x(i, col) = rows(i).value;
+                x(variable(i), col) = rows(i).value;
             }
         }
     }
