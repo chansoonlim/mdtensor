@@ -25,10 +25,8 @@ constexpr void
 subtract_ufunc(const core::arithmetic_c auto &in1,
                const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -47,51 +45,47 @@ subtract_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto subtract(const core::arithmetic_tensor_c auto &in1,
                                       const core::arithmetic_tensor_c auto &in2,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
-    requires(
-        !core::bool_c<core::calc_type_t<dtype, decltype(in1), decltype(in2)>>)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             (!core::bool_c<
+                 core::calc_type_t<dtype, decltype(in1), decltype(in2)>>) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires((core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>) &&
+inline constexpr auto subtract_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::subtract(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires (detail::binary_operands_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 [[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
     return mdtensor::subtract(in1, in2);
 }
 
-template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(
-        !core::bool_c<core::calc_type_t<void, in1_t, in2_t>> &&
-        core::ufunc_assignable_c<in1_t, core::calc_type_t<void, in1_t, in2_t>>)
+template <typename in1_t, typename in2_t>
+    requires (detail::compound_assignable_c<in1_t, in2_t> &&
+             !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::subtract(in1, in2, in1));
-    return in1;
+    return detail::subtract_assign(in1, in2);
 }
 
 } // namespace operators
@@ -101,7 +95,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator-=(v, r); }
 constexpr auto operator-=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::subtract(out.view, rhs, out);
+    return operators::detail::subtract_assign(out, rhs);
 }
 
 } // namespace core

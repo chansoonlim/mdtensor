@@ -26,10 +26,8 @@ clip_ufunc(const core::arithmetic_c auto &in,
            const core::arithmetic_or_nullopt_t_c auto &max,
            core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     // Apply the limits in order so reversed bounds produce the upper limit.
@@ -45,32 +43,28 @@ clip_ufunc(const core::arithmetic_c auto &in,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename min_t = std::nullopt_t, typename max_t = std::nullopt_t,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          core::ufunc_optional_input_c min_t = std::nullopt_t,
+          core::ufunc_optional_input_c max_t = std::nullopt_t,
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 clip(const core::arithmetic_tensor_c auto &in, const min_t &min = std::nullopt,
      const max_t &max = std::nullopt, out_t &&out = out_t{std::nullopt},
-     const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto min_mds = core::ufunc_input(min);
-    const auto max_mds = core::ufunc_input(max);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds), decltype(min_mds),
-                                     decltype(max_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        min_mds, max_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+     const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in), min_t, max_t> &&
+             // With no bounds, NumPy uses positive, which has no bool loop.
+             (!(core::bool_c<dtype> && core::nullopt_t_c<min_t> &&
+                core::nullopt_t_c<max_t>)) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in), min_t, max_t>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in), min_t, max_t>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::clip_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, true, false, true>{}, in_mds,
-        min_mds, max_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in, min, max);
 }
 
 } // namespace mdtensor

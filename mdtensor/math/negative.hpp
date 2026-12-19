@@ -24,10 +24,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto value = static_cast<calc_t>(in);
@@ -44,35 +42,27 @@ negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto negative(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
-    requires(!core::bool_c<core::calc_type_t<dtype, decltype(in)>>)
+    requires core::ufunc_inputs_c<dtype, decltype(in)> &&
+             (!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::negative_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 namespace operators {
 
-template <core::arithmetic_md_c in_t>
-    requires(!core::bool_c<typename in_t::value_type>)
+template <detail::unary_numeric_c in_t>
 [[nodiscard]] constexpr auto operator-(const in_t &in) {
     return mdtensor::negative(in);
 }

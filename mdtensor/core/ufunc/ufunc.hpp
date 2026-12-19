@@ -13,6 +13,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../tensor/calc_type.hpp"
 #include "batch.hpp"
 #include "common_value_type.hpp"
 #include "reduce.hpp"
@@ -40,6 +41,19 @@ concept same_kind_cast_c =
     (bool_c<From> || floating_c<To> ||
      (integral_c<From> && !bool_c<To> &&
       (std::is_unsigned_v<From> || std::is_signed_v<To>)));
+
+template <typename T>
+concept floating_ufunc_dtype_c =
+    ufunc_dtype_c<T> && (std::is_void_v<T> || floating_c<T>);
+
+// Check each operand separately. A missing clip bound has no element type.
+template <typename In, typename D>
+concept ufunc_castable_input_c =
+    nullopt_t_c<In> || same_kind_cast_c<calc_type_t<void, In>, D>;
+
+template <typename D, typename... In>
+concept ufunc_inputs_c =
+    std::is_void_v<D> || (ufunc_castable_input_c<In, D> && ...);
 
 // Compound assignment must satisfy the same precision rule as resolve_output.
 template <typename out_t, typename result_t>

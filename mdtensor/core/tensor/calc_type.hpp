@@ -44,6 +44,11 @@ using linalg_calc_type_t =
                             (bool_c<calc_type_t<void, Ts>> || ...)),
                        double, calc_type_t<dtype, Ts...>>;
 
+// True division uses double for integral input pairs, including small types.
+template <typename dtype, typename L, typename R>
+using divide_calc_type_t = std::conditional_t<
+    integral_c<calc_type_t<dtype, L, R>>, double, calc_type_t<dtype, L, R>>;
+
 // Shift operations use an int8 loop for a pair of Boolean operands.
 template <typename L, typename R>
 using shift_calc_type_t =

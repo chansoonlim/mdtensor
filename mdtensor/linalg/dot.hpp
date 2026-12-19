@@ -114,7 +114,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         auto result = core::resolve_output<calc_t>(
             core::forward_output<out_t>(out), shape);
 
-        static_cast<void>(multiply<calc_t, backend, policy>(a, b, result));
+        // Use dot's calculation type just as the contraction path below does.
+        static_cast<void>(
+            core::detail::apply_elementwise<calc_t, backend, policy>(
+                mdtensor::detail::multiply_kernel<calc_t>, result,
+                std::nullopt, a, b));
 
         return result;
 

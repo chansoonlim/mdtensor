@@ -23,6 +23,21 @@ namespace detail {
 // An explicit sign<void> already requests signed promotion for integers.
 struct default_sign_dtype {};
 
+template <typename D, typename In>
+concept sign_dtype_c =
+    std::same_as<D, default_sign_dtype> ||
+    (core::ufunc_dtype_c<D> && !core::bool_c<D> &&
+     (core::ufunc_inputs_c<D, In> ||
+      (core::floating_tensor_c<In> && std::signed_integral<D>)));
+
+template <typename D, typename In>
+using sign_calc_t = std::conditional_t<
+    std::same_as<D, default_sign_dtype>,
+    std::conditional_t<core::floating_tensor_c<In>, core::calc_type_t<void, In>,
+                       std::int8_t>,
+    std::conditional_t<std::is_void_v<D>, core::signed_calc_type_t<void, In>,
+                       std::remove_cv_t<D>>>;
+
 } // namespace detail
 
 namespace ufunc {
@@ -31,10 +46,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     if constexpr (core::floating_c<decltype(in)>) {
@@ -58,31 +71,33 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 template <typename dtype = detail::default_sign_dtype,
           core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using default_t =
-        std::conditional_t<core::floating_tensor_c<decltype(in_mds)>, void,
-                           std::int8_t>;
-    using requested_t =
-        std::conditional_t<std::is_same_v<dtype, detail::default_sign_dtype>,
-                           default_t, dtype>;
-    using calc_t = core::signed_calc_type_t<requested_t, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
-        [](auto &&...elems) { ufunc::sign_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+                                  const where_t &where = std::nullopt)
+    requires detail::sign_dtype_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<
+                 out_t, detail::sign_calc_t<dtype, decltype(in)>>
+{
+    using calc_t = detail::sign_calc_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
+        [](const auto &x, auto &dst, const auto &mask) {
+            // An explicit NumPy loop casts before comparison. Keep fractional
+            // signs for the C++ floating-to-signed extension and avoid casting
+            // NaN to an integer. Default sign and sign<void> compare as before.
+            if constexpr (core::arithmetic_c<dtype> &&
+                          !(core::floating_c<decltype(x)> &&
+                            core::integral_c<calc_t>)) {
+                if (core::detail::where_enabled(mask)) {
+                    ufunc::sign_ufunc<calc_t>(static_cast<calc_t>(x), dst,
+                                              std::nullopt);
+                }
+            } else {
+                ufunc::sign_ufunc<calc_t>(x, dst, mask);
+            }
+        },
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor

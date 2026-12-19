@@ -15,6 +15,8 @@
 #include "broadcast/broadcast.hpp"
 #include "manipulation/manipulation.hpp"
 #include "tensor/tensor.hpp"
+#include "ufunc/elementwise.hpp"
+#include "ufunc/operators.hpp"
 #include "ufunc/ufunc.hpp"
 
 namespace mdtensor {

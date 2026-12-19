@@ -24,10 +24,8 @@ namespace ufunc {
 constexpr void
 isfinite_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     if constexpr (core::integral_c<decltype(in)>) {
@@ -46,23 +44,16 @@ isfinite_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isfinite(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isfinite_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
