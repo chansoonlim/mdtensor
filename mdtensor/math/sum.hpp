@@ -9,16 +9,15 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
-#include "../creation/full_like.hpp"
-#include "../manipulation/copyto.hpp"
-#include "../util/fill.hpp"
 #include "add.hpp"
+#include "detail/reduction.hpp"
 
 namespace mdtensor {
 namespace detail {
@@ -40,6 +39,34 @@ template <typename dtype, typename Input> struct sum_accumulator {
 template <typename dtype, typename Input>
 using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
 
+// For a full contiguous reduction, keep eight independent partial sums
+// within each block and add the blocks in a balanced tree. This bounds the
+// length of each serial chain without changing the accumulator precision.
+template <core::floating_c Calc, typename T>
+[[nodiscard]] constexpr Calc pairwise_sum(const T *data, std::size_t n) {
+    if (n > 128) {
+        const std::size_t mid = n / 2 / 8 * 8;
+        return pairwise_sum<Calc>(data, mid) +
+               pairwise_sum<Calc>(data + mid, n - mid);
+    }
+    std::size_t i = 0;
+    Calc total{};
+    if (n >= 8) {
+        std::array<Calc, 8> part{};
+        for (; i + part.size() <= n; i += part.size()) {
+            for (std::size_t j = 0; j < part.size(); ++j) {
+                part[j] += static_cast<Calc>(data[i + j]);
+            }
+        }
+        total = ((part[0] + part[1]) + (part[2] + part[3])) +
+                ((part[4] + part[5]) + (part[6] + part[7]));
+    }
+    for (; i < n; ++i) {
+        total += static_cast<Calc>(data[i]);
+    }
+    return total;
+}
+
 } // namespace detail
 
 template <typename dtype = void, bool keepdims = false,
@@ -53,67 +80,60 @@ template <typename dtype = void, bool keepdims = false,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt)
-    requires(core::ufunc_dtype_c<dtype> &&
+    requires(core::reduction_input_c<decltype(in), sizeof...(axes)> &&
+             core::ufunc_dtype_c<dtype> &&
              core::ufunc_optional_input_c<initial_t> &&
              core::ufunc_optional_input_c<where_t> &&
              core::ufunc_output_c<out_t,
                                   detail::sum_accumulator_t<dtype, decltype(in)>>)
 {
-    const auto in_mds = core::ufunc_input(in);
-    const auto mask = core::ufunc_input(where);
-
-    static_cast<void>(
-        core::broadcast_to(mask, core::to_const_mdspan(in_mds).extents()));
-
     using calc_t = detail::sum_accumulator_t<dtype, decltype(in)>;
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
-    auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
+    const auto values = core::to_const_mdspan(in);
+    const auto mask = core::to_const_mdspan(where);
+    detail::validate_reduction<calc_t, false>(values, mask, initial);
+
+    auto result = core::resolve_reduced_output<calc_t, keepdims>(
         core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
-        in_mds);
-
-    // A permitted floating destination can still round integer partial
-    // sums (e.g. int64 to double). Convert only the completed result.
-    using storage_t = core::calc_type_t<void, decltype(out_md)>;
-    if constexpr (core::integral_c<calc_t> && core::floating_c<storage_t> &&
-                  std::numeric_limits<calc_t>::digits >
-                      std::numeric_limits<storage_t>::digits) {
-        const auto sums = sum<calc_t, keepdims, backend, policy>(
-            in, dims, std::nullopt, initial, where);
-        copyto<void, backend, core::AliasMode::NO_ALIAS>(out_md, sums);
-        return out_md;
+        values);
+    using view_t = decltype(values);
+    if constexpr (core::floating_c<calc_t> && core::nullopt_t_c<initial_t> &&
+                  core::nullopt_t_c<where_t> &&
+                  (sizeof...(axes) == 0 || sizeof...(axes) == view_t::rank()) &&
+                  core::detail::direct_view<view_t> &&
+                  core::is_always_c_contiguous<view_t>()) {
+        // The only write follows the final read, even with overlapping out.
+        const auto run = [](const auto &input, auto &&dest) {
+            const auto total = detail::pairwise_sum<calc_t>(
+                input.data_handle(), core::extents_size(input.extents()));
+            fill<backend>(dest, total);
+        };
+        if constexpr (policy == core::AliasMode::ALWAYS_COPY) {
+            core::detail::with_safe_ios<false, policy>(
+                std::integer_sequence<bool, true, false>{}, run, values, result);
+        } else {
+            run(values, result);
+        }
+    } else {
+        detail::with_accumulator<calc_t, backend>(result, [&](auto &sums) {
+            // Seed after staging. Empty or fully masked sums use zero.
+            core::detail::reduce_masked<keepdims, backend, policy>(
+                [&] {
+                    if constexpr (core::nullopt_t_c<initial_t>) {
+                        fill<backend>(sums, calc_t{0});
+                    } else {
+                        static_cast<void>(full<calc_t, backend, policy>(
+                            core::to_mdspan(sums).extents(), initial, sums));
+                    }
+                },
+                [](const auto &value, auto &sum, const auto &selected) {
+                    ufunc::add_ufunc<calc_t>(value, sum, sum, selected);
+                },
+                dims, std::integer_sequence<bool, true, false, true>{}, values,
+                sums, mask);
+        });
     }
-
-    auto init = full_like<bool, backend>(out_md, false);
-    core::detail::reduce_masked<keepdims, backend, policy>(
-        [&] {
-            if constexpr (!core::nullopt_t_c<initial_t>) {
-                static_cast<void>(full<calc_t, backend, policy>(
-                    core::to_mdspan(out_md).extents(), initial, out_md));
-                fill<backend>(init, true);
-            }
-        },
-        [](const auto &in_u, auto &out_u, auto &init_u, const auto &where_u) {
-            if (core::initialize_ufunc(init_u, where_u)) {
-                out_u = static_cast<calc_t>(in_u);
-            } else {
-                ufunc::add_ufunc<calc_t>(in_u, out_u, out_u, where_u);
-            }
-        },
-        dims, std::integer_sequence<bool, true, false, false, true>{}, in_mds,
-        out_md, core::detail::scratch_output{init}, mask);
-
-    // Empty and fully masked slices have the additive identity.
-    if constexpr (core::nullopt_t_c<initial_t>) {
-        core::detail::batch_slice<backend>(
-            [](auto &value, const auto &initialized) {
-                if (!initialized) {
-                    value = calc_t{0};
-                }
-            },
-            out_md, init);
-    }
-
-    return out_md;
+    return result;
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,

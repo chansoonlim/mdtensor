@@ -26,8 +26,14 @@ template <typename dtype = void, bool keepdims = false,
                                     std::integer_sequence<axes_t, axes...> dims,
                                     out_t &&out = out_t{std::nullopt},
                                     const initial_t &initial = std::nullopt,
-                                    const where_t &where = std::nullopt) {
-    return detail::nan_extreme<false, dtype, keepdims, backend, mode>(
+                                    const where_t &where = std::nullopt)
+    requires(core::reduction_input_c<decltype(in), sizeof...(axes)> &&
+             core::ufunc_dtype_c<dtype> &&
+             core::ufunc_optional_input_c<initial_t> &&
+             core::ufunc_optional_input_c<where_t> &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>)
+{
+    return detail::reduce_extreme<false, true, dtype, keepdims, backend, mode>(
         in, dims, std::forward<out_t>(out), initial, where);
 }
 
@@ -35,7 +41,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-    requires(!core::integer_sequence_c<initial_t>)
+    requires(core::ufunc_dtype_c<dtype> &&
+             core::ufunc_optional_input_c<initial_t> &&
+             core::ufunc_optional_input_c<where_t>)
 [[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {

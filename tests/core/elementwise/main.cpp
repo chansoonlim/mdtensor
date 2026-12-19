@@ -9,12 +9,14 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -24,6 +26,7 @@
 #include "mdtensor/logic/equal.hpp"
 #include "mdtensor/logic/logical_not.hpp"
 #include "mdtensor/math/absolute.hpp"
+#include "mdtensor/math/add.hpp"
 #include "mdtensor/math/clip.hpp"
 #include "mdtensor/math/divide.hpp"
 #include "mdtensor/math/multiply.hpp"
@@ -154,5 +157,116 @@ TEST(Elementwise, FalseScalarMaskSkipsAccessAfterShapeValidation) {
 
     static_cast<void>(md::absolute(input, shifted, -1));
     EXPECT_MD_EQ(shifted, (Row{{1, 2, 3}}));
+}
+
+struct ByValue {
+    using element_type = int;
+    using reference = int;
+    using data_handle_type = int *;
+    using offset_policy = ByValue;
+
+    constexpr int access(int *p, std::size_t i) const { return p[i]; }
+    constexpr int *offset(int *p, std::size_t i) const { return p + i; }
+};
+
+template <typename T>
+concept can_tag = requires(T &x) { md::noalias(x); md::always_copy(x); };
+
+TEST(Elementwise, ReadByValueIsAnInputOnly) {
+    using E = md::extents<std::size_t, 3>;
+    using Layout = md::core::stdex::layout_right;
+    using View = md::mdspan<int, E, Layout, ByValue>;
+    static_assert(!can_compare<View> && !can_tag<View>);
+    static_assert(!md::core::ufunc_assignable_c<View, int>);
+    int raw[]{1, 2, 3};
+    View input{raw, Layout::mapping<E>{}, ByValue{}};
+    EXPECT_MD_EQ(md::multiply(input, 2), (Row{{2, 4, 6}}));
+}
+
+TEST(Elementwise, FalseMaskDoesNotReadRankZero) {
+    using E = md::extents<std::size_t>;
+    using L = md::core::stdex::layout_right;
+    std::size_t reads = 0;
+    int x = -4, out = 9;
+    const md::mdspan<const int, E, L, CountingAccessor> in{
+        &x, L::mapping<E>{}, CountingAccessor{&reads}};
+    static_cast<void>(md::absolute(in, out, false));
+    EXPECT_EQ(reads, 0u);
+    EXPECT_EQ(out, 9);
+    static_cast<void>(md::absolute(in, out, true));
+    EXPECT_EQ(reads, 1u);
+    EXPECT_EQ(out, 4);
+}
+
+struct Adapter {
+    double data[3]{};
+    auto to_mdspan() { return md::mdspan<double, md::dims<1>>(data, 3); }
+    auto to_mdspan() const {
+        return md::mdspan<const double, md::dims<1>>(data, 3);
+    }
+};
+
+TEST(Elementwise, ExplicitViewForExternalStorage) {
+    using Wide = md::tensor<double, md::extents<std::size_t, 3>>;
+    static_assert(!can_multiply<Adapter &> && !can_multiply<Wide &, Adapter>);
+    static_assert(!can_clip<Wide, Adapter>);
+    Adapter buffer;
+    static_cast<void>(md::multiply(1.5, 2., buffer.to_mdspan()));
+    EXPECT_MD_EQ(buffer.to_mdspan(), (Wide{{3., 3., 3.}}));
+}
+
+template <md::Backend mode> constexpr bool constexpr_add() {
+    const Row a{{1, 2, 3}};
+    const auto result = md::add<void, mode>(a, 4);
+    return result(0) == 5 && result(2) == 7;
+}
+
+TEST(Elementwise, BackendSelectionPreservesConstantEvaluation) {
+    using B = md::Backend;
+    static_assert(constexpr_add<B::AUTO>() && constexpr_add<B::SIMD>());
+#ifdef MDTENSOR_USE_OPENMP
+    static_assert(constexpr_add<B::OPENMP>());
+#endif
+    using md::core::detail::select_elementwise_backend;
+    EXPECT_EQ(select_elementwise_backend(B::AUTO, 3, 3, 3), B::NATIVE);
+    EXPECT_EQ(select_elementwise_backend(B::AUTO, 64, 64, 64), B::SIMD);
+    EXPECT_EQ(select_elementwise_backend(B::NATIVE, 64, 64, 64), B::NATIVE);
+}
+
+TEST(Elementwise, LargeMaskedAndShiftedInputs) {
+    constexpr std::size_t n = 131072;
+    std::vector<int> data(n + 1), mask(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        data[i] = static_cast<int>(i);
+        mask[i] = i % 2;
+    }
+    using V = md::mdspan<int, md::dims<1>>;
+    V src(data.data(), n), out(data.data() + 1, n);
+    static_cast<void>(md::add(src, 2, out));
+    static_cast<void>(md::add<void, md::Backend::SIMD>(
+        out, 1, out, V(mask.data(), n)));
+    for (std::size_t i = 0; i < n; ++i) {
+        ASSERT_EQ(out(i), static_cast<int>(i) + 2 + mask[i]);
+    }
+}
+
+TEST(Elementwise, SimdWithStridesAndRepeatedAxes) {
+    using E = md::dims<2>;
+    using L = md::core::stdex::layout_stride;
+    int data[2 * 64]{}, bias[2] = {1, 2};
+    const md::mdspan<int, E, L> out{
+        data, L::mapping<E>{E{2, 32}, std::array<std::size_t, 2>{64, 2}}};
+    const md::mdspan<int, E> rows(bias, 2, 1);
+    const auto check = [&]<md::Backend mode>() {
+        static_cast<void>(md::add<void, mode>(rows, 1, out));
+        for (std::size_t i = 0; i < 128; ++i) {
+            ASSERT_EQ(data[i], i % 2 ? 0 : 2 + static_cast<int>(i / 64));
+            data[i] = 0;
+        }
+    };
+    check.template operator()<md::Backend::SIMD>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+#endif
 }
 } // namespace

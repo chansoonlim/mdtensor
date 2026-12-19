@@ -45,21 +45,8 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
 
     using ins_bexts_t = decltype(ins_bexts);
 
-    // get sorted array
-    constexpr auto axes_sorted = [&]() {
-        if constexpr (ins_bexts_t::rank() == 0) {
-            return std::array<std::size_t, 0>{};
-
-        } else if constexpr (sizeof...(axes) == 0) {
-            return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return std::array{(ins_bexts_t::rank() - 1 - Is)...};
-            }(std::make_index_sequence<ins_bexts_t::rank()>{});
-
-        } else {
-            return get_sorted_axes<ins_bexts_t::rank()>(
-                dims, std::greater<std::size_t>{});
-        }
-    }();
+    constexpr auto axes_sorted =
+        detail::reduction_axes<ins_bexts_t::rank(), true>(dims);
 
     // generate out_bexts
     constexpr auto not_axes_size = ins_bexts_t::rank() - axes_sorted.size();

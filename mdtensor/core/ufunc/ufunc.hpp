@@ -59,7 +59,7 @@ concept ufunc_inputs_c =
 template <typename out_t, typename result_t>
 concept ufunc_assignable_c =
     arithmetic_md_c<out_t> && !std::is_const_v<out_t> &&
-    !std::is_const_v<typename out_t::element_type> &&
+    writable_reference_c<out_t> &&
     std::same_as<promote_type_t<result_t, typename out_t::value_type>,
                  typename out_t::value_type>;
 
@@ -72,7 +72,7 @@ template <typename T>
 concept ufunc_destination_c =
     (writable_output_c<T &&> || alias_output_c<T>) &&
     arithmetic_md_c<output_view_t<T>> &&
-    !std::is_const_v<typename output_view_t<T>::element_type>;
+    writable_reference_c<output_view_t<T>>;
 
 template <typename out_t, typename result_t>
 concept ufunc_output_c =

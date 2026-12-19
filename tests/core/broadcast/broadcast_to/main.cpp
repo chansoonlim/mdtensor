@@ -22,6 +22,8 @@
 #include "mdtensor/creation/zeros.hpp"
 #include "mdtensor/logic/any.hpp"
 #include "mdtensor/manipulation/broadcast_to.hpp"
+#include "mdtensor/manipulation/reshape.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
 #include "mdtensor/math/sum.hpp"
@@ -188,6 +190,27 @@ constexpr bool shifted_views() {
 TEST(BroadcastTo, AppliesLayoutAndAccessorOffsetsOnce) {
     static_assert(shifted_views());
     EXPECT_TRUE(shifted_views());
+}
+
+constexpr bool transformed_views() {
+    int data[14]{};
+    using E = md::dims<2>;
+    md::mdspan<int, E, OddLayout, Shift> matrix{
+        data, OddLayout::mapping<E>{E{2, 3}}, Shift{2}};
+    const auto t = md::transpose(matrix);
+    t(0, 0) = 7;
+    t(2, 1) = 9;
+    using S = md::extents<std::size_t>;
+    md::mdspan<int, S, OddLayout, Shift> scalar{
+        data, OddLayout::mapping<S>{S{}}, Shift{2}};
+    const auto row = md::reshape<md::core::CopyMode::FALSE>(scalar, 1);
+    return &t(0, 1) == &matrix(1, 0) && data[3] == 7 && data[13] == 9 &&
+           &row(0) == &scalar() && row(0) == 7;
+}
+
+TEST(ViewOrigin, TransposeAndReshapeApplyBothOffsetsOnce) {
+    static_assert(transformed_views());
+    EXPECT_TRUE(transformed_views());
 }
 
 TEST(BroadcastTo, EmptyCustomViewDoesNotComputeAnOrigin) {

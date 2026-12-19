@@ -125,14 +125,19 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 
     const auto x = static_cast<diff_t>(in1);
     const auto y = static_cast<ref_t>(in2);
+    // Finite-only optimizations can turn unordered comparisons into equality.
+    const bool x_nan = mdtensor::detail::is_nan(x);
+    const bool y_nan = mdtensor::detail::is_nan(y);
+    if (x_nan || y_nan) {
+        out = equal_nan && x_nan && y_nan;
+        return;
+    }
     if (x == y) {
         out = true; // Includes equal infinities, even at zero tolerance.
         return;
     }
-    const bool x_nan = isnan(x);
-    const bool y_nan = isnan(y);
-    if (x_nan || y_nan || isinf(y)) {
-        out = equal_nan && x_nan && y_nan;
+    if (isinf(y)) {
+        out = false;
         return;
     }
 
@@ -163,7 +168,9 @@ template <core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto
 isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
         atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
-        const bool equal_nan = false) {
+        const bool equal_nan = false)
+    requires core::ufunc_output_c<out_t, bool>
+{
     const auto run = [&](const auto &x, const auto &y, const auto &r,
                          const auto &a) {
         auto out_md = core::resolve_broadcasted_output<bool>(

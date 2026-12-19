@@ -26,11 +26,11 @@
 //         const dtype *p2 = in2.data();
 //         dtype *po = out.data();
 
-// #pragma omp target enter data map(to : p1[0 : len], p2[0 : len])               \
+// #pragma omp target enter data map(to : p1[0 : len], p2[0 : len])
 //     map(alloc : po[0 : len])
 
 //         for (auto _ : state) {
-// #pragma omp target teams distribute parallel for nowait map( \
+// #pragma omp target teams distribute parallel for nowait map(
 //         to : p1[0 : len], p2[0 : len]) map(from : po[0 : len])
 //             for (std::size_t i = 0; i < len; i++) {
 //                 po[i] = p1[i] + p2[i];

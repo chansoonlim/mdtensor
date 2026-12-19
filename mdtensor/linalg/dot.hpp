@@ -9,16 +9,14 @@
 
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 #include "../manipulation/transpose.hpp"
-#include "../math/add.hpp"
-#include "../math/multiply.hpp"
 #include "../util/fill.hpp"
+#include "detail/contract.hpp"
 
 namespace mdtensor::linalg {
 namespace detail {
@@ -30,27 +28,10 @@ template <std::size_t extra, core::mdspan_c View>
         return a;
 
     } else {
-        using index_t = typename View::index_type;
-        using layout_t = core::stdex::layout_stride;
-
-        const auto shape = [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return core::expand_extents_dims(
-                a.extents(), std::index_sequence<(rank - 1 + I)...>{});
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return core::expand_dims(
+                a, std::index_sequence<(rank - 1 + I)...>{});
         }(std::make_index_sequence<extra>{});
-
-        std::array<index_t, rank + extra> strides{};
-        strides.fill(1);
-
-        for (std::size_t i = 0; i < rank - 1; i++) {
-            strides[i] = a.stride(i);
-        }
-
-        strides.back() = a.stride(rank - 1);
-
-        return core::mdspan<typename View::element_type,
-                            std::remove_cvref_t<decltype(shape)>, layout_t,
-                            typename View::accessor_type>{
-            a.data_handle(), layout_t::mapping{shape, strides}, a.accessor()};
     }
 }
 
@@ -78,9 +59,7 @@ template <core::arithmetic_c calc_t>
     using index_t = typename std::remove_cvref_t<decltype(x)>::index_type;
     calc_t acc{};
     for (index_t i = 0; i < x.extent(0); i++) {
-        calc_t term{};
-        mdtensor::ufunc::multiply_ufunc<calc_t>(x(i), y(i), term, std::nullopt);
-        mdtensor::ufunc::add_ufunc<calc_t>(acc, term, acc, std::nullopt);
+        detail::accumulate_product(acc, x(i), y(i));
     }
     return acc;
 }

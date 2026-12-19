@@ -7,6 +7,9 @@
  * See README and LICENSE files for full attribution details.
  */
 
+#define BENCHMARK_MPMODE_SIMD
+#define BENCHMARK_MPMODE_OPENMP
+
 #include "benchmarks/common/benchmarking.hpp"
 
 #include "mdtensor/mdtensor.hpp"
@@ -45,6 +48,10 @@ struct Target {
             benchmark::ClobberMemory();
         }
 
+        // All lanes here are packed one-dimensional arrays.
+        benchmarking::label_backend(
+            state, md::core::detail::select_elementwise_backend(
+                       backend, len, len, len));
         state.SetComplexityN(state.range(0));
     }
 };

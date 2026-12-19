@@ -1,0 +1,134 @@
+/**
+ * @file
+ * @brief Regression checks for factorization shapes and contraction dtypes.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+#include "tests/common/gtest.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+
+#ifdef MDTENSOR_USE_SINGLE_HEADER
+#include "mdtensor.hpp"
+#else
+#include "mdtensor/creation/full.hpp"
+#include "mdtensor/linalg/linalg.hpp"
+#endif
+
+namespace {
+namespace md = mdtensor;
+namespace la = md::linalg;
+
+template <typename T, std::size_t... N>
+using Fixed = md::tensor<T, md::extents<std::size_t, N...>>;
+
+template <typename M>
+concept has_inv = requires(const M &a) { la::inv(a); };
+
+template <typename M>
+concept has_cholesky = requires(const M &a) { la::cholesky(a); };
+
+template <typename M, typename B>
+concept has_solve = requires(const M &a, const B &b) { la::solve(a, b); };
+
+TEST(FactorizationShape, StaticExtents) {
+    using Square = Fixed<double, 2, 2>;
+    using Rect = Fixed<double, 2, 3>;
+    using Vec = Fixed<double, 2>;
+    static_assert(!has_inv<Rect> && !has_cholesky<Rect>);
+    static_assert(!has_inv<Vec> && !has_cholesky<Vec>);
+    static_assert(!has_solve<Rect, Vec> && !has_solve<Vec, Vec>);
+    static_assert(!has_solve<Square, Fixed<double, 3>>);
+    static_assert(!has_solve<Square, Fixed<double, 4, 3, 1>>);
+    static_assert(!has_solve<Square, double>);
+    static_assert(has_solve<Square, Rect>);
+    static_assert(has_solve<Fixed<double, 4, 2, 2>, Vec>);
+    static_assert(has_inv<Square> && has_cholesky<Square>);
+}
+
+TEST(FactorizationShape, RejectBeforeWriting) {
+    // NumPy 2.3.5 requires square A and matching RHS rows. Shape errors
+    // are separate from the per-matrix numerical validity flag.
+    using Matrix = md::tensor<double, md::dims<2>>;
+    using Vector = md::tensor<double, md::dims<1>>;
+    const Matrix rect{{4., 0., 8., 0., 9., 7.}, 2, 3};
+    const Matrix a{{4., 0., 0., 9.}, 2, 2};
+    const Vector b{{4., 18.}, 2};
+    auto out = md::full(rect.extents(), 33.);
+    auto x = md::full(b.extents(), 33.);
+    EXPECT_THROW((void)la::inv(rect, out), std::invalid_argument);
+    EXPECT_MD_EQ(out, 33.);
+    EXPECT_THROW((void)la::cholesky(rect, true, out), std::invalid_argument);
+    EXPECT_MD_EQ(out, 33.);
+    EXPECT_THROW((void)la::solve(rect, b, x), std::invalid_argument);
+    EXPECT_MD_EQ(x, 33.);
+    for (std::size_t rows : {1u, 3u}) {
+        const auto rhs = md::full(rows, 4.);
+        auto result = md::full(rows, 33.);
+        EXPECT_THROW((void)la::solve(a, rhs, result), std::invalid_argument);
+        EXPECT_MD_EQ(result, 33.);
+        const auto batch = md::full(md::dims<3>{2, rows, 3}, 4.);
+        auto dst = md::full(batch.extents(), 33.);
+        EXPECT_THROW((void)la::solve(a, batch, md::noalias(dst)),
+                     std::invalid_argument);
+        EXPECT_MD_EQ(dst, 33.);
+    }
+}
+
+TEST(FactorizationShape, RhsColumnCountUsesItsOwnIndexType) {
+    const md::tensor<double, md::extents<std::uint8_t, 1, 1>> a{{2.}};
+    const auto rhs = md::full(md::dims<2>{1, 257}, 4.);
+    auto out = md::full(rhs.extents(), 33.);
+    const auto [result, ok] = la::solve(a, rhs, out);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(result.data_handle(), out.data());
+    EXPECT_MD_EQ(out, 2.);
+}
+
+constexpr bool modular_contractions(std::int32_t x) {
+    // NumPy 2.3.5, int32. The first case overflows in the product and
+    // the second only in the sum of two representable products.
+    using I = std::int32_t;
+    const Fixed<I, 1, 1> m{{x}};
+    const Fixed<I, 1> v{{x}};
+    constexpr I product = -1794967296;
+    const Fixed<I, 1, 2> row{{std::numeric_limits<I>::max(), 1}};
+    const Fixed<I, 2, 1> col{{1, 1}};
+    const Fixed<I, 2> ones{{1, 1}};
+    constexpr I sum = std::numeric_limits<I>::min();
+    return md::dot(m, m)(0, 0) == product &&
+           md::matmul(m, m)(0, 0) == product &&
+           md::matvec(m, v)(0) == product && md::vecmat(v, m)(0) == product &&
+           md::matmul(row, col)(0, 0) == sum && md::matvec(row, ones)(0) == sum &&
+           md::vecmat(ones, md::transpose(row))(0) == sum;
+}
+
+TEST(Contraction, ModularProductsAndSums) {
+    static_assert(modular_contractions(50000));
+    EXPECT_TRUE(modular_contractions(50000));
+
+    constexpr Fixed<std::uint16_t, 1, 1> u{{65535}};
+    static_assert(md::matmul(u, u)(0, 0) == 1);
+    constexpr Fixed<bool, 1, 2> b{{true, true}};
+    static_assert(md::matmul(b, md::transpose(b))(0, 0));
+    static_assert(md::matmul<int>(b, md::transpose(b))(0, 0) == 2);
+}
+
+TEST(Norm, SimdSupportsStridesEmptyAxesAndOverlap) {
+    constexpr auto simd = md::Backend::SIMD;
+    Fixed<double, 2, 2> a{{3., 0., 4., 5.}};
+    EXPECT_MD_EQ((la::norm<void, simd>(md::transpose(a))), 5.);
+    const auto empty = md::full(md::dims<2>{2, 0}, 0.);
+    EXPECT_MD_EQ((la::norm<void, simd>(empty)), 0.);
+    auto dst = md::submdspan(a, 1, md::full_extent);
+    const auto expected = la::norm(a);
+    static_cast<void>(la::norm<void, simd>(a, dst));
+    EXPECT_MD_NEAR(dst, expected, 1e-14);
+}
+} // namespace

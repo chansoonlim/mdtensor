@@ -128,3 +128,11 @@ TEST(ReshapeCopyMode, SameDynamicShapeAndMixedExtentsShareStorage) {
     EXPECT_EQ(input(1, 1), 8);
     EXPECT_EQ(mixed(1, 1), 8);
 }
+
+TEST(ReshapeCopyMode, RejectsNarrowTargetBeforeBuildingView) {
+    md::tensor<int, md::dims<1>> values(md::dims<1>{400});
+    const auto target = md::dims<2, std::uint8_t>{20, 20};
+    EXPECT_THROW(static_cast<void>(
+                     md::reshape<md::core::CopyMode::FALSE>(values, target)),
+                 std::length_error);
+}

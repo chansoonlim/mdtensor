@@ -9,37 +9,60 @@
 
 #pragma once
 
+#include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
 
 namespace mdtensor {
 namespace detail {
 
-template <typename calc_t, core::mdspan_c view_t>
-constexpr void linspace_impl(calc_t first, calc_t last, const view_t &samples,
-                             bool endpoint) {
-    using index_t = typename view_t::index_type;
-    const index_t num = samples.extent(0);
-    if (num == 1) {
-        samples(0) = first;
-        return;
+// NumPy floors integer samples, including negative fractions. Keep the
+// computation floating until the final conversion, even with a wider out.
+template <typename Result, std::floating_point F>
+[[nodiscard]] constexpr Result linspace_cast(F x) {
+    if constexpr (core::floating_c<Result>) {
+        return x;
+    } else if constexpr (core::bool_c<Result>) {
+        return core::checked_integer_cast<bool>(x);
+    } else {
+        if constexpr (std::is_unsigned_v<Result>) {
+            if (x < 0) {
+                // Convert the floored signed integer modulo the output width.
+                return static_cast<Result>(linspace_cast<std::intmax_t>(x));
+            }
+        }
+        auto value = core::checked_integer_cast<Result>(x);
+        if (x < static_cast<F>(value)) {
+            if (value == std::numeric_limits<Result>::lowest()) {
+                throw std::invalid_argument("linspace sample outside dtype");
+            }
+            --value;
+        }
+        return value;
     }
+}
 
-    const index_t intervals = endpoint ? num - 1 : num;
-    const calc_t divisor = static_cast<calc_t>(intervals);
-    const calc_t delta = last - first;
-    const calc_t step = delta / divisor;
+template <typename Result, std::floating_point F, typename Index>
+[[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
+                                               bool endpoint) {
+    const Index intervals = endpoint ? num - 1 : num;
+    const F delta = num == 1 ? F{0} : last - first;
+    const F divisor = num == 1 ? F{1} : static_cast<F>(intervals);
+    const F step = delta / divisor;
 
-    // Index each sample independently of previous writes and the output dtype.
-    // If step underflows, scale the index before multiplying by delta.
-    for (index_t i = 0; i < intervals; ++i) {
-        const auto index = static_cast<calc_t>(i);
-        const calc_t offset = step == 0 ? (index / divisor) * delta
-                                        : index * step;
-        samples(i) = first + offset;
-    }
-    if (endpoint) {
-        samples(intervals) = last;
-    }
+    return [=](Index i) {
+        if (i == 0) {
+            return linspace_cast<Result>(first);
+        }
+        if (i == intervals) {
+            return linspace_cast<Result>(last);
+        }
+
+        // Scale the index before multiplying if the step underflows.
+        const F index = static_cast<F>(i);
+        const F offset =
+            step == 0 ? (index / divisor) * delta : index * step;
+        return linspace_cast<Result>(first + offset);
+    };
 }
 
 } // namespace detail
@@ -67,10 +90,16 @@ template <std::int64_t axis = 0, typename dtype = void,
     constexpr auto baxis =
         static_cast<std::size_t>(core::bounding_index(axis, rank));
 
-    using calc_t = core::floating_calc_type_t<dtype, decltype(start_mds),
-                                              decltype(stop_mds)>;
+    using inferred_t = core::calc_type_t<void, decltype(start_mds),
+                                         decltype(stop_mds)>;
+    using calc_t = std::conditional_t<
+        core::integral_c<dtype>,
+        std::conditional_t<core::integral_c<inferred_t>, double, inferred_t>,
+        core::floating_calc_type_t<dtype, decltype(start_mds),
+                                   decltype(stop_mds)>>;
+    using result_t = core::calc_type_t<dtype, calc_t>;
 
-    auto out_md = core::resolve_output<calc_t>(
+    auto out_md = core::resolve_output<result_t>(
         core::forward_output<out_t>(out),
         core::compose_extents(core::slice_extents_from_left<baxis>(bexts), exts,
                               core::slice_extents_from_right<rank - baxis>(bexts)));
@@ -91,11 +120,35 @@ template <std::int64_t axis = 0, typename dtype = void,
         }
     }(std::make_index_sequence<rank>{});
 
+    const auto num = exts.extent(0);
+    const auto samples = [num, endpoint](const auto &a, const auto &b) {
+        return detail::linspace_samples<result_t>(
+            static_cast<calc_t>(a), static_cast<calc_t>(b), num, endpoint);
+    };
+    if constexpr (core::integral_c<result_t>) {
+        // The interpolated sequence is monotone. Check its extremes and any
+        // explicit endpoint before the first write or parallel dispatch.
+        core::batch(
+            [&](const auto &a, const auto &b) {
+                const auto sample = samples(a, b);
+                static_cast<void>(sample(0));
+                static_cast<void>(sample(num - 1));
+                if (endpoint && num > 2) {
+                    static_cast<void>(sample(num - 2));
+                }
+            },
+            std::integer_sequence<bool, true, true>{}, start_mds, stop_mds);
+    }
+
     constexpr auto policy = core::alias_mode_v<out_t>;
     core::batch<backend, policy>(
-        [endpoint](const auto &a, const auto &b, const auto &line) {
-            detail::linspace_impl(static_cast<calc_t>(a),
-                                  static_cast<calc_t>(b), line, endpoint);
+        [samples](const auto &a, const auto &b, const auto &line) {
+            const auto sample = samples(a, b);
+            using line_t = std::remove_cvref_t<decltype(line)>;
+            using index_t = typename line_t::index_type;
+            for (index_t i = 0; i < line.extent(0); ++i) {
+                line(i) = sample(i);
+            }
         },
         std::index_sequence<0, 0, 1>{},
         std::integer_sequence<bool, true, true, false>{}, start_mds, stop_mds,

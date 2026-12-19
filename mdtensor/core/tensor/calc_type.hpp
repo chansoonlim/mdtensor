@@ -59,7 +59,10 @@ template <typename dtype, typename... Ts>
 using signed_calc_type_t =
     promote_type_t<calc_type_t<dtype, Ts...>, std::int8_t>;
 
+// Combine the original inputs with float. An explicit dtype bypasses those
+// inputs, so the outer promotion also enforces the minimum floating type.
 template <typename dtype, typename... Ts>
-using floating_calc_type_t = promote_type_t<calc_type_t<dtype, Ts...>, float>;
+using floating_calc_type_t =
+    promote_type_t<calc_type_t<dtype, float, Ts...>, float>;
 
 } // namespace mdtensor::core

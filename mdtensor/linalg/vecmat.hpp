@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "../core/core.hpp"
+#include "detail/contract.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -30,8 +30,7 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         calc_t acc{};
 
         for (in1_index_t j = 0; j < in1_mds.extent(0); j++) {
-            acc += static_cast<calc_t>(in1_mds(j)) *
-                   static_cast<calc_t>(in2_mds(j, i));
+            detail::accumulate_product(acc, in1_mds(j), in2_mds(j, i));
         }
 
         out_mds(i) = acc;

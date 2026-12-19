@@ -10,8 +10,10 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <tuple>
 #include <type_traits>
@@ -70,6 +72,24 @@ constexpr bool advance(std::array<std::size_t, N> &index,
     return false;
 }
 
+// Keep this oracle independent of mdtensor. Under finite-math-only the
+// compiler can fold x != x to false even for a NaN passed by the caller.
+template <class T> constexpr bool is_nan(T value) {
+    if constexpr (!std::is_floating_point_v<T>) {
+        return false;
+    } else if constexpr (std::numeric_limits<T>::is_iec559 &&
+                         (sizeof(T) == 4 || sizeof(T) == 8)) {
+        using bits =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+        constexpr bits mask = std::numeric_limits<bits>::max() >> 1;
+        constexpr bits inf =
+            std::bit_cast<bits>(std::numeric_limits<T>::infinity());
+        return (std::bit_cast<bits>(value) & mask) > inf;
+    } else {
+        return value != value;
+    }
+}
+
 template <class A, class B>
 constexpr std::partial_ordering order(A a, B b) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
@@ -80,6 +100,7 @@ constexpr std::partial_ordering order(A a, B b) {
         return std::cmp_less(+a, +b) ? std::partial_ordering::less
                                       : std::partial_ordering::greater;
     } else {
+        if (is_nan(a) || is_nan(b)) return std::partial_ordering::unordered;
         // Compare mixed integer/float pairs at least in double precision.
         using real = std::common_type_t<double, A, B>;
         return static_cast<real>(a) <=> static_cast<real>(b);
@@ -101,10 +122,13 @@ constexpr double distance(double a, double b) {
 }
 
 constexpr bool close(double a, double b, tolerance t, bool absolute_only) {
-    if (a != a || b != b) {
-        return t.equal_nan && a != a && b != b;
+    if (is_nan(a) || is_nan(b)) {
+        return t.equal_nan && is_nan(a) && is_nan(b);
     }
-    if (a == b) {
+    // A comparison against a constant infinity can also be folded to
+    // false under finite-math-only. NaN pairs have already been handled.
+    using bytes = std::array<unsigned char, sizeof(double)>;
+    if (a == b || std::bit_cast<bytes>(a) == std::bit_cast<bytes>(b)) {
         return true;
     }
     if (absolute_only) {
@@ -144,7 +168,7 @@ constexpr bool matches(A a, B b, tolerance t) {
         if constexpr (Op == op::ge) return cmp >= 0;
         if constexpr (Op == op::eq_nan && std::is_floating_point_v<A> &&
                       std::is_floating_point_v<B>) {
-            return cmp == 0 || (a != a && b != b);
+            return cmp == 0 || (is_nan(a) && is_nan(b));
         }
         return cmp == 0;
     }
@@ -189,7 +213,8 @@ template <op Op, class L, class R>
             }
         }
         if constexpr (Op == op::near_abs || Op == op::close) {
-            if (!(tol.atol >= 0.) || !(tol.rtol >= 0.)) {
+            if (detail::is_nan(tol.atol) || detail::is_nan(tol.rtol) ||
+                tol.atol < 0. || tol.rtol < 0.) {
                 out.reason = failure::invalid_tolerance;
                 return out;
             }

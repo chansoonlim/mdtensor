@@ -10,11 +10,16 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
 #include "../broadcast/broadcast.hpp"
 #include "overlap.hpp"
+
+#ifdef MDTENSOR_USE_OPENMP
+#include <omp.h>
+#endif
 
 namespace mdtensor::core {
 namespace detail {
@@ -88,39 +93,111 @@ constexpr void batch_impl_openmp(auto &&ufunc, io_t &&io, ios_t &&...ios) {
 template <Backend backend, std::size_t brank, bool has_escape = false>
 [[nodiscard]] constexpr decltype(auto) batch_impl(auto &&ufunc, auto &&...ios) {
 #ifdef MDTENSOR_USE_OPENMP
-    // TODO: assert when backend is not specified in each funciton call
-    // assert(backend != Backend::AUTO);
-    constexpr auto backend_real = [&]() {
-        if constexpr (backend == Backend::AUTO) {
-            return Backend::NATIVE; // temporary approach.
-
-        } else {
-            return backend;
+    if constexpr (backend == Backend::OPENMP) {
+        static_assert(!has_escape, "OpenMP cannot stop a batch early.");
+        if (!std::is_constant_evaluated()) {
+            batch_impl_openmp<brank>(
+                std::forward<decltype(ufunc)>(ufunc),
+                to_mdspan(std::forward<decltype(ios)>(ios))...);
+            return;
         }
-    }();
-#endif
-
-    if constexpr (
-#ifdef MDTENSOR_USE_OPENMP
-        backend_real == Backend::OPENMP
-#else
-        false
-#endif
-    ) {
-#ifdef MDTENSOR_USE_OPENMP
-        static_assert(!has_escape,
-                      "OpenMP backend does not support return value.");
-        batch_impl_openmp<brank>(
-            std::forward<decltype(ufunc)>(ufunc),
-            to_mdspan(std::forward<decltype(ios)>(ios))...);
-        return;
-#endif
-
-    } else {
-        return batch_impl_native<brank, has_escape>(
-            std::forward<decltype(ufunc)>(ufunc),
-            to_mdspan(std::forward<decltype(ios)>(ios))...);
     }
+#endif
+    return batch_impl_native<brank, has_escape>(
+        std::forward<decltype(ufunc)>(ufunc),
+        to_mdspan(std::forward<decltype(ios)>(ios))...);
+}
+
+// Used only by stateless built-in element-wise kernels after alias staging.
+// User callbacks, random engines and reductions keep their ordered execution.
+[[nodiscard]] inline Backend select_elementwise_backend(
+    Backend requested, std::size_t outer, std::size_t inner, std::size_t count) {
+    if (requested != Backend::AUTO) {
+        return requested;
+    }
+#ifdef MDTENSOR_USE_OPENMP
+    // Avoid forming a team for small batches or inside an existing team.
+    if (count >= 131072 && !omp_in_parallel()) {
+        const auto workers = static_cast<std::size_t>(omp_get_max_threads());
+        if (workers > 1 && outer >= workers && count / workers >= 32768) {
+            return Backend::OPENMP;
+        }
+    }
+#else
+    static_cast<void>(outer);
+    static_cast<void>(count);
+#endif
+    return inner >= 32 ? Backend::SIMD : Backend::NATIVE;
+}
+
+template <std::size_t Rank>
+inline void simd_loop(auto &op, const auto &first, const auto &...rest) {
+    const auto n = first.extent(0);
+    using index_t = std::remove_cv_t<decltype(n)>;
+    if constexpr (Rank == 1) {
+#ifdef _OPENMP
+#pragma omp simd
+#elif defined(REAL_GCC)
+#pragma GCC ivdep
+#endif
+        for (index_t i = 0; i < n; ++i) {
+            op(first(i), rest(i)...);
+        }
+    } else {
+        for (index_t i = 0; i < n; ++i) {
+            simd_loop<Rank - 1>(op, submdspan_from_left(first, i),
+                                submdspan_from_left(rest, i)...);
+        }
+    }
+}
+
+#ifdef MDTENSOR_USE_OPENMP
+// Keep the innermost loop available for vectorization on each worker.
+// The general batch loop also supports stateful callbacks and cannot do so.
+template <std::size_t Rank>
+inline void parallel_elementwise_loop(auto &op, const auto &first,
+                                      const auto &...rest) {
+    const auto n = first.extent(0);
+    using index_t = std::remove_cv_t<decltype(n)>;
+    if constexpr (Rank == 1) {
+#pragma omp parallel for simd schedule(static)
+        for (index_t i = 0; i < n; ++i) {
+            op(first(i), rest(i)...);
+        }
+    } else {
+#pragma omp parallel for schedule(static)
+        for (index_t i = 0; i < n; ++i) {
+            simd_loop<Rank - 1>(op, submdspan_from_left(first, i),
+                                submdspan_from_left(rest, i)...);
+        }
+    }
+}
+#endif
+
+template <Backend backend, typename Shape, bool... input, typename... Views>
+constexpr void run_builtin(auto &op, const Shape &shape,
+                           std::integer_sequence<bool, input...>,
+                           const Views &...views) {
+    constexpr auto rank = Shape::rank();
+    if constexpr (rank > 0 && backend != Backend::NATIVE &&
+                  (direct_view<Views> && ...)) {
+        if (!std::is_constant_evaluated() &&
+            ((input || views.is_unique()) && ...)) {
+            const auto selected = select_elementwise_backend(
+                backend, shape.extent(0), shape.extent(rank - 1),
+                extents_size(shape));
+#ifdef MDTENSOR_USE_OPENMP
+            if (selected == Backend::OPENMP) {
+                return parallel_elementwise_loop<rank>(op, views...);
+            }
+#endif
+            if (selected == Backend::SIMD) {
+                return simd_loop<rank>(op, views...);
+            }
+        }
+    }
+    // In particular, do not assume that custom accessors are thread-safe.
+    batch_impl_native<rank, false>(op, views...);
 }
 
 template <typename A, typename B>
@@ -212,6 +289,23 @@ template <bool Elementwise, typename In, typename Out>
 
 template <bool Masked, typename In, typename Tmp, typename Mask>
 constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
+    // The temporary is fresh and packed. Copy representations, including
+    // masked-off elements that must not be read as values.
+    if constexpr (direct_view<In> &&
+                  std::same_as<typename In::layout_type,
+                               typename Tmp::layout_type> &&
+                  std::is_trivially_copyable_v<typename In::value_type> &&
+                  !std::is_volatile_v<typename In::element_type>) {
+        if (!std::is_constant_evaluated()) {
+            const auto n = extents_size(tmp.extents());
+            if (n != 0) {
+                std::memcpy(tmp.data_handle(), in.data_handle(),
+                            n * sizeof(typename In::value_type));
+            }
+            return;
+        }
+    }
+
     if constexpr (Masked && arithmetic_md_c<Mask>) {
         // C++20 cannot memcpy an indeterminate element at compile time.
         // A broadcast input is needed if any corresponding mask entry is true.
@@ -356,18 +450,28 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
 // User callbacks may read an input after writing the corresponding output.
 // Only library kernels with a read-before-write contract can omit that copy.
 template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
-          bool Masked, std::size_t... uranks, bool... input>
+          bool Masked, bool Builtin = false, std::size_t... uranks,
+          bool... input>
 constexpr auto
 dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
                std::integer_sequence<bool, input...> flags, auto &&...ios) {
     static_assert(sizeof...(uranks) == sizeof...(ios));
     bool completed = true;
     const auto run = [&](auto &&...args) {
-        const auto [views, bexts] =
+        const auto result =
             broadcast(ranks, flags, std::forward<decltype(args)>(args)...);
+        const auto &views = std::get<0>(result);
+        const auto &bexts = std::get<1>(result);
         const auto apply = [&](const auto &...items) {
-            return batch_impl<backend, decltype(bexts)::rank(), Escape>(
-                std::forward<decltype(ufunc)>(ufunc), items...);
+            if constexpr (Builtin) {
+                static_assert(Elementwise && !Escape);
+                return run_builtin<backend>(ufunc, bexts, flags, items...);
+            } else {
+                return batch_impl<backend,
+                                  std::remove_cvref_t<decltype(bexts)>::rank(),
+                                  Escape>(
+                    std::forward<decltype(ufunc)>(ufunc), items...);
+            }
         };
         if constexpr (Escape) {
             completed = std::apply(apply, views);
@@ -385,6 +489,15 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
 
 template <bool... input>
 using scalar_ranks = std::index_sequence<(static_cast<void>(input), 0)...>;
+
+// Keep user-supplied elementwise_batch callbacks on the ordered path.
+template <Backend backend, AliasMode mode, bool... input>
+constexpr void builtin_elementwise_batch(
+    auto &kernel, std::integer_sequence<bool, input...> flags, auto &&...ios) {
+    dispatch_batch<backend, mode, false, true, true, true>(
+        kernel, scalar_ranks<input...>{}, flags,
+        std::forward<decltype(ios)>(ios)...);
+}
 
 // Without role flags only const elements are known to be inputs. Reject
 // overlapping writable arguments rather than guessing which one to copy.

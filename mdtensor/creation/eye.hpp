@@ -33,14 +33,17 @@ template <core::arithmetic value_t = std::int8_t,
           core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto eye(auto &&shape, const int k = 0,
-                                 out_t &&out = out_t{std::nullopt}) {
+                                 out_t &&out = out_t{std::nullopt})
+    requires ((core::integral_c<decltype(shape)> &&
+               !core::bool_c<decltype(shape)>) ||
+              (core::extents_c<decltype(shape)> &&
+               std::remove_cvref_t<decltype(shape)>::rank() >= 2))
+{
     using shape_t = std::remove_cvref_t<decltype(shape)>;
 
     if constexpr (core::extents_c<shape_t>) {
         const auto exts =
             core::to_extents(std::forward<decltype(shape)>(shape));
-
-        static_assert(decltype(exts)::rank() >= 2, "eye requires rank >= 2");
 
         auto out_md = core::resolve_output<value_t>(
             core::forward_output<out_t>(out), exts);
@@ -54,7 +57,7 @@ template <core::arithmetic value_t = std::int8_t,
 
         return out_md;
 
-    } else if constexpr (core::integral_c<shape_t>) {
+    } else {
         if (shape < shape_t{0}) {
             throw std::invalid_argument("exts must be non-negative");
         }

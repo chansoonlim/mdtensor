@@ -21,28 +21,17 @@
 #include <utility>
 
 #include "../base/base.hpp"
+#include "../broadcast/layout_broadcast.hpp"
 
 namespace mdtensor::core::detail {
 
-// A contiguous range along the innermost axis can yield a padded submdspan.
-template <typename Layout> inline constexpr bool is_padded_layout_v = false;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_left_padded<P>> = true;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_right_padded<P>> = true;
-
-// Only standard strided layouts with ordinary accessors permit reasoning
+// Only known strided layouts with ordinary accessors permit reasoning
 // about the addresses from the data handle alone.
 template <typename View>
 concept direct_view =
     std::same_as<typename View::accessor_type,
                  stdex::default_accessor<typename View::element_type>> &&
-    (std::same_as<typename View::layout_type, stdex::layout_right> ||
-     std::same_as<typename View::layout_type, stdex::layout_left> ||
-     std::same_as<typename View::layout_type, stdex::layout_stride> ||
-     is_padded_layout_v<typename View::layout_type>);
+    zero_origin_layout<typename View::layout_type>;
 
 enum class overlap_status { disjoint, overlap, unknown };
 

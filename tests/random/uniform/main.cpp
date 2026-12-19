@@ -9,6 +9,9 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <limits>
+#include <stdexcept>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -43,4 +46,22 @@ TEST(compile_time, 1) {
 
     STATIC_ASSERT_MD_GE(out, -1);
     STATIC_ASSERT_MD_LT(out, 0);
+}
+
+TEST(Uniform, PrevalidatesFiniteOrderedIntervals) {
+    namespace rng = md::random;
+    EXPECT_THROW(static_cast<void>(rng::uniform(4, -1e308, 1e308)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(rng::uniform(4, 1., 0.)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(rng::uniform(
+                     4, 0., std::numeric_limits<double>::infinity())),
+                 std::invalid_argument);
+    const md::tensor<double, md::dims<1>> hi{
+        {2., std::numeric_limits<double>::quiet_NaN()}, 2};
+    md::tensor<double, md::dims<1>> out{{7., 7.}, 2};
+    EXPECT_THROW(static_cast<void>(rng::uniform(2, 0., hi, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7.);
+    EXPECT_MD_EQ(rng::uniform(2, 3., 3.), 3.);
 }

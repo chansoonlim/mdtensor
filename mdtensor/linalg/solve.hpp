@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "../creation/empty_like.hpp"
 #include "../manipulation/copyto.hpp"
 
@@ -79,11 +81,11 @@ template <core::floating_c calc_t>
         }
 
     } else {
-        const index_t nrhs = b_mds.extent(1);
+        // A small coefficient matrix can have many right-hand sides.
+        using rhs_index_t = typename decltype(b_mds)::index_type;
+        const rhs_index_t nrhs = b_mds.extent(1);
 
-        assert(x_mds.extent(1) == nrhs);
-
-        for (index_t rhs = 0; rhs < nrhs; rhs++) {
+        for (rhs_index_t rhs = 0; rhs < nrhs; rhs++) {
             // initialize out
             for (index_t idx = 0; idx < n; idx++) {
                 x_mds(p_indices(idx), rhs) = b_mds(idx, rhs);
@@ -118,14 +120,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
-                                   out_t &&out = out_t{std::nullopt}) {
+                                   out_t &&out = out_t{std::nullopt})
+    requires detail::solve_inputs_c<decltype(a), decltype(b)>
+{
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
+    detail::check_square(a_mds, b_mds);
 
     using calc_t =
         detail::factorization_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
 
-    constexpr std::size_t rhs_rank = decltype(b_mds)::rank() == 1 ? 1 : 2;
+    constexpr auto rhs_rank = detail::rhs_rank_v<decltype(b_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), std::index_sequence<2, rhs_rank>{},
@@ -146,7 +151,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::integer_sequence<bool, true, true, false, false>{}, a_mds, b_mds,
         out_md, core::detail::scratch_output{valid});
 
-    return std::pair{out_md, valid};
+    return std::pair{std::move(out_md), std::move(valid)};
 }
 
 } // namespace mdtensor::linalg

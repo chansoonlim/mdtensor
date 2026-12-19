@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "../core/core.hpp"
+#include "../logic/isnan.hpp"
 
 namespace mdtensor {
 namespace ufunc {
@@ -33,8 +34,12 @@ maximum_ufunc(const core::arithmetic_c auto &in1,
     // Propagate a NaN from either side. Equal values use the second
     // operand so the sign of zero follows the NumPy element-wise loop.
     if constexpr (core::floating_c<calc_t>) {
-        if (in1_casted != in1_casted) {
+        if (mdtensor::detail::is_nan(in1_casted)) {
             out = in1_casted;
+            return;
+        }
+        if (mdtensor::detail::is_nan(in2_casted)) {
+            out = in2_casted;
             return;
         }
     }

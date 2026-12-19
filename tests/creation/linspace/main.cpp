@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -187,4 +189,37 @@ TEST(Linspace, OverlappingEndpointsAndStridedOutput) {
     static_cast<void>(md::linspace(3, start, out(0, 0), true, out));
     const Storage expected{{2, -1, 4, -1, 6, -1, 7, -1, 10, -1, 10, -1}};
     EXPECT_MD_EQ(storage, expected);
+}
+
+TEST(Linspace, IntegralDtypeFloorsBeforeStorage) {
+    // NumPy 2.3.5, np.linspace(-1., 1., 5, dtype=np.int32)
+    constexpr auto x = md::linspace<5, 0, int>(-1., 1.);
+    static_assert(std::is_same_v<typename decltype(x)::value_type, int>);
+    static_assert(x(0) == -1 && x(1) == -1 && x(2) == 0 &&
+                  x(3) == 0 && x(4) == 1);
+    constexpr auto one = md::linspace<1, 0, int>(-0.1, 3.);
+    static_assert(one(0) == -1);
+    constexpr auto bits = md::linspace<5, 0, bool>(-1., 1.);
+    static_assert(bits(1) && !bits(2) && bits(3));
+    EXPECT_MD_EQ((md::linspace<0, int>(5, -1., 1.)), x);
+    md::tensor<double, md::dims<1>> wide{md::dims<1>{5}};
+    static_cast<void>(md::linspace<0, int>(5, -1., 1., true, wide));
+    EXPECT_MD_EQ(wide, x);
+}
+
+TEST(Linspace, InvalidIntegerSamplesDoNotModifyOutput) {
+    using Shape = md::extents<std::size_t, 2, 2>;
+    const md::tensor<double, md::extents<std::size_t, 2>> end{{10., 128.}};
+    md::tensor<int, Shape> out{{7, 7, 7, 7}};
+    EXPECT_THROW(static_cast<void>(
+                     md::linspace<0, std::int8_t>(2, 0., end, true, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7);
+    const auto open = md::linspace<2, 0, std::int8_t>(0., 128., false);
+    EXPECT_EQ(open(1), 64);
+    EXPECT_THROW(static_cast<void>(md::linspace<1, 0, std::int8_t>(-128.5, 0.)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::linspace<1, 0, int>(
+                     std::numeric_limits<double>::infinity(), 0.)),
+                 std::invalid_argument);
 }

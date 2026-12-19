@@ -87,12 +87,18 @@ template <typename Accessor> struct read_only_accessor {
     }
 }
 
+// Arithmetic kernels write through a real mutable reference. A read-by-value
+// accessor can have a non-const element_type but has no writable destination.
+template <typename T>
+concept writable_reference_c =
+    std::same_as<typename std::remove_cvref_t<T>::reference,
+                 typename std::remove_cvref_t<T>::value_type &>;
+
 [[nodiscard]] constexpr auto to_output_mdspan(auto &&out) {
+    using view_t = decltype(to_mdspan(out));
+    static_assert(writable_reference_c<view_t>,
+                  "Output requires a mutable element reference.");
     if constexpr (mdspan_c<decltype(out)>) {
-        static_assert(
-            !std::is_const_v<
-                typename std::remove_reference_t<decltype(out)>::element_type>,
-            "Output mdspan must not be const");
 
         // If the output is already an mdspan, just return it as-is
         return std::forward<decltype(out)>(out);
@@ -124,7 +130,7 @@ template <mdspan_c in_t>
 }
 
 template <mdspan_c in_t>
-[[nodiscard]] constexpr bool is_c_contiguous(in_t &&in) noexcept {
+[[nodiscard]] constexpr bool is_c_contiguous(in_t &&in) {
     using base_t = std::remove_cvref_t<in_t>;
 
     if constexpr (base_t::rank() == 0) {

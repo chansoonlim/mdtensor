@@ -134,9 +134,22 @@ struct promote_type_impl<F1, F2> {
     using type = std::common_type_t<F1, F2>;
 };
 
+// NumPy evaluates each original operand against the floating loop. Folding
+// int16 and uint16 first would manufacture an int32 and widen float to double.
 template <typename T1, typename T2, typename... Ts>
-    requires(sizeof...(Ts) > 0 && std::is_arithmetic_v<T1> &&
-             std::is_arithmetic_v<T2> && (std::is_arithmetic_v<Ts> && ...))
+    requires(sizeof...(Ts) > 0 &&
+             (std::is_floating_point_v<T1> || std::is_floating_point_v<T2> ||
+              (std::is_floating_point_v<Ts> || ...)))
+struct promote_type_impl<T1, T2, Ts...> {
+    template <typename T>
+    using real_t = typename promote_type_impl<float, T>::type;
+
+    using type = std::common_type_t<real_t<T1>, real_t<T2>, real_t<Ts>...>;
+};
+
+template <typename T1, typename T2, typename... Ts>
+    requires(sizeof...(Ts) > 0 && std::is_integral_v<T1> &&
+             std::is_integral_v<T2> && (std::is_integral_v<Ts> && ...))
 struct promote_type_impl<T1, T2, Ts...> {
     using type =
         typename promote_type_impl<typename promote_type_impl<T1, T2>::type,

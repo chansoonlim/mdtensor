@@ -318,3 +318,28 @@ TEST(ArangeValues, WiderOutputOnlyChangesStorage) {
         ASSERT_EQ(wide(i), static_cast<double>(values(i)));
     }
 }
+
+TEST(ArangeLength, MixedPrecisionPreservesIntegerDistance) {
+    // NumPy 2.3.5, typed int32 endpoints and a float32 step.
+    const auto single = md::arange(16777216, 16777217, 1.f);
+    ASSERT_EQ(single.size(), 1u);
+    EXPECT_EQ(single(0), 16777216.);
+    EXPECT_EQ(md::arange(16777216, 16777219, 1.f).size(), 3u);
+    EXPECT_EQ(md::arange(0, 7, .7f).size(), 11u);
+    EXPECT_EQ(md::arange(7, 0, -.7f).size(), 11u);
+    EXPECT_EQ(md::arange(0.f, 7.f, .7f).size(), 10u);
+
+    constexpr auto x = std::int64_t{1} << 53;
+    static_assert(md::detail::arange_length(x, x + 1, 1.) == 1);
+    static_assert(md::detail::arange_length(x + 1, x, -1.) == 1);
+    static_assert(md::detail::arange_length(-2, 3u, 0.5f) == 10);
+}
+
+TEST(ArangeLength, UnderflowKeepsFirstSampleOnlyInRange) {
+    EXPECT_EQ(md::arange(0., 1e-200, 1e200).size(), 1u);
+    EXPECT_EQ(md::arange(0., -1e-200, -1e200).size(), 1u);
+    EXPECT_EQ(md::arange(0., -1e-200, 1e200).size(), 0u);
+    EXPECT_EQ(md::arange(0., 0., 1e200).size(), 0u);
+    EXPECT_THROW(static_cast<void>(md::arange<int>(1.e20, 2.e20, 1.e20)),
+                 std::invalid_argument);
+}

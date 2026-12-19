@@ -9,6 +9,8 @@
 
 #include "tests/common/cmath.hpp"
 
+#include <concepts>
+#include <cstdint>
 #include <limits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -115,4 +117,18 @@ TEST(static_input, 3) {
         const auto out = md::atan2(y, x);
         return md_test::compare<md_test::op::close>(out, expected).passed();
     });
+}
+
+TEST(Atan2, FloatingLoopUsesOriginalWidths) {
+    // NumPy 2.3.5 selects float32 for int16/uint16 and float64 for int32.
+    constexpr auto y = std::int16_t{1};
+    constexpr auto x = std::uint16_t{2};
+    static_assert(std::same_as<decltype(md::atan2(y, x)), float>);
+    static_assert(std::same_as<decltype(md::atan2(x, y)), float>);
+    static_assert(std::same_as<decltype(md::atan2(std::int32_t{1}, x)),
+                               double>);
+    static_assert(std::same_as<decltype(md::atan2<double>(y, x)), double>);
+    float out = 0.f;
+    static_cast<void>(md::atan2(y, x, out));
+    EXPECT_NEAR(out, 0.46364763f, 1e-7f);
 }

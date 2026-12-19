@@ -118,6 +118,9 @@ TEST(TensorAssertions, NonfiniteValues) {
     EXPECT_MD_NEAR(x, x, 0.);
     EXPECT_MD_NE(y, y);
     STATIC_ASSERT_MD_EQ_NAN(y, y);
+    EXPECT_MD_EQ_NAN(y, y);
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_EQ_NAN(y, x), "index=(1,)");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_EQ_NAN(x, y), "index=(1,)");
     EXPECT_MD_ALLCLOSE(y, y, 0., 0., true);
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_GE(y, x), "index=(1,)");
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(y, y), "index=(1,)");

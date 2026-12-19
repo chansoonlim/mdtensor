@@ -13,7 +13,8 @@
 
 namespace mdtensor {
 
-[[nodiscard]] constexpr auto broadcast(auto &&...ins) {
+[[nodiscard]] constexpr auto
+broadcast(core::detail::borrowed_source auto &&...ins) {
     return std::get<0>([&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return core::broadcast(
             std::index_sequence<((void)Is, 0)...>{},

@@ -11,6 +11,7 @@
 
 #include "../tensor/tensor.hpp"
 #include "../ufunc/ufunc.hpp"
+#include "view.hpp"
 
 namespace mdtensor::core {
 namespace detail {
@@ -22,19 +23,13 @@ template <extents_c exts_t>
     using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
     using new_exts_t = std::remove_cvref_t<exts_t>;
 
-    using out_mds_t =
-        mdspan<typename in_mds_t::element_type, new_exts_t, stdex::layout_right,
-               typename in_mds_t::accessor_type>;
-
     if constexpr (is_always_same_extents<typename in_mds_t::extents_type,
                                          new_exts_t>()) {
         return in_mds;
 
     } else {
-        return out_mds_t{
-            in_mds.data_handle(),
-            typename out_mds_t::mapping_type{std::forward<exts_t>(exts)},
-            in_mds.accessor()};
+        using mapping_t = stdex::layout_right::mapping<new_exts_t>;
+        return remap_view(in_mds, mapping_t{exts});
     }
 }
 
@@ -56,7 +51,10 @@ template <extents_c exts_t>
 } // namespace detail
 
 template <CopyMode copy = CopyMode::AUTO>
-[[nodiscard]] constexpr auto reshape(auto &&in, auto &&shape) {
+[[nodiscard]] constexpr auto reshape(auto &&in, auto &&shape)
+    requires(copy != CopyMode::FALSE ||
+             detail::borrowed_source<decltype(in)>)
+{
     const auto in_mds = to_mdspan(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 
@@ -66,17 +64,18 @@ template <CopyMode copy = CopyMode::AUTO>
 
     if constexpr (in_exts_t::rank_dynamic() == 0 &&
                   exts_t::rank_dynamic() == 0) {
-        static_assert(extents_size(in_exts_t{}) == extents_size(exts_t{}),
+        static_assert(extents_size(in_exts_t{}) ==
+                          detail::checked_size<typename exts_t::index_type>(exts_t{}),
                       "Reshape error: input and output extents "
                       "must have the same size.");
 
-    } else if (extents_size(in_mds.extents()) != extents_size(exts)) {
+    } else if (extents_size(in_mds.extents()) !=
+               detail::checked_size<typename exts_t::index_type>(exts)) {
         throw std::invalid_argument("Reshape error: input and output "
                                     "extents must have the same size.");
     }
 
-    constexpr bool can_borrow =
-        std::is_lvalue_reference_v<decltype(in)> || mdspan_c<decltype(in)>;
+    constexpr bool can_borrow = detail::borrowed_source<decltype(in)>;
 
     if constexpr (copy == CopyMode::AUTO) {
         if constexpr (can_borrow && is_always_c_contiguous<in_mds_t>()) {
@@ -90,9 +89,6 @@ template <CopyMode copy = CopyMode::AUTO>
         return detail::make_reshape_copy(in_mds, exts);
 
     } else if constexpr (copy == CopyMode::FALSE) {
-        static_assert(can_borrow, "Reshape error: zero-copy reshape cannot "
-                                  "bind to a temporary owning tensor.");
-
         if (!is_c_contiguous(in_mds)) {
             throw std::invalid_argument("Reshape error: zero-copy reshape "
                                         "requires a C-contiguous input.");

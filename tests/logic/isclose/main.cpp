@@ -446,3 +446,18 @@ TEST(IsClose, BroadcastInputsToOutput) {
     EXPECT_THROW(static_cast<void>(md::isclose(longer, 1, 0., 0., out)),
                  std::invalid_argument);
 }
+
+namespace {
+template <typename T>
+concept can_isclose_to = requires(T &out) {
+    md::isclose(1., 1., 0., 0., out);
+};
+
+TEST(IsClose, OutputRequiresWritableStorage) {
+    using Shape = md::extents<std::size_t, 2>;
+    static_assert(can_isclose_to<bool>);
+    static_assert(can_isclose_to<md::tensor<bool, Shape>>);
+    static_assert(!can_isclose_to<const bool>);
+    static_assert(!can_isclose_to<md::mdspan<const bool, Shape>>);
+}
+} // namespace

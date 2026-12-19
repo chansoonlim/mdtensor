@@ -32,15 +32,17 @@ template <std::integral value_t>
     return dextents<index_t, 1>{static_cast<index_t>(shape)};
 }
 
+// A derived shape can combine individually small axes into a much larger
+// dense result. Keep its static dimensions, widening only the index type.
+template <std::size_t Rank, typename... Indices>
+using derived_index_t = std::conditional_t<
+    (Rank > 1 && std::numeric_limits<std::common_type_t<Indices...>>::digits <
+                     std::numeric_limits<std::size_t>::digits),
+    std::size_t, std::common_type_t<Indices...>>;
+
 template <extents_c in_t>
-[[nodiscard]] constexpr std::size_t extents_size(const in_t &in) noexcept {
-    std::size_t size = 1;
-
-    for (std::size_t i = 0; i < in_t::rank(); i++) {
-        size *= static_cast<std::size_t>(in.extent(i));
-    }
-
-    return size;
+[[nodiscard]] constexpr std::size_t extents_size(const in_t &in) {
+    return detail::checked_size<std::size_t>(in);
 }
 
 template <extents_c first_t, extents_c... rest_t>
@@ -150,8 +152,9 @@ using slice_extents_from_right_t =
 template <extents_c in1_t, extents_c in2_t, extents_c... rest_t>
 [[nodiscard]] constexpr auto compose_extents(const in1_t &in1, const in2_t &in2,
                                              const rest_t &...rest) noexcept {
-    using index_t = std::common_type_t<typename in1_t::index_type,
-                                       typename in2_t::index_type>;
+    using index_t = derived_index_t<in1_t::rank() + in2_t::rank(),
+                                    typename in1_t::index_type,
+                                    typename in2_t::index_type>;
 
     const auto cexts =
         [&]<std::size_t... Is, std::size_t... Js>(std::index_sequence<Is...>,

@@ -32,31 +32,33 @@ template <typename Result, Backend backend, AliasMode mode,
           typename Kernel, typename Out, typename Where, typename... In>
 [[nodiscard]] constexpr auto apply_elementwise(
     Kernel kernel, Out &&out, const Where &where, const In &...in) {
-    // Keep the original evaluation order. The tuple holds scalar snapshots
-    // or non-owning views, never copies of the input tensors.
-    const auto inputs = std::tuple{core::ufunc_input(in)...};
-    const auto mask = core::ufunc_input(where);
     constexpr auto policy = alias_mode_v<Out, mode>;
+    const auto mask = core::ufunc_input(where);
 
+    // Check shape without reading scalar or rank-zero operands. A supplied
+    // destination already contains all of the masked-off values.
+    if constexpr (!nullopt_t_c<Out> && arithmetic_c<decltype(mask)> &&
+                  policy != AliasMode::ALWAYS_COPY) {
+        if (!where_enabled(mask)) {
+            return resolve_broadcasted_output<Result>(
+                forward_output<Out>(out), extents<std::uint8_t>{},
+                in..., mask, out);
+        }
+    }
+
+    // Snapshot scalars in input order before the first write. Higher ranks
+    // contribute non-owning views, never a copy of the tensor.
+    const auto inputs = std::tuple{core::ufunc_input(in)...};
     return std::apply(
         [&](const auto &...xs) {
             auto result = resolve_broadcasted_output<Result>(
                 forward_output<Out>(out), extents<std::uint8_t>{},
                 xs..., mask, out);
 
-            // Check shape before skipping overlap staging. A supplied
-            // destination already holds all of the masked-off values.
-            if constexpr (!nullopt_t_c<Out> && arithmetic_c<decltype(mask)> &&
-                          policy != AliasMode::ALWAYS_COPY) {
-                if (!where_enabled(mask)) {
-                    return result;
-                }
-            }
-
             // The last two arguments are always the output and the mask.
             using roles = std::integer_sequence<
                 bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-            elementwise_batch<backend, policy, true>(
+            builtin_elementwise_batch<backend, policy>(
                 kernel, roles{}, xs..., result, mask);
             return result;
         },

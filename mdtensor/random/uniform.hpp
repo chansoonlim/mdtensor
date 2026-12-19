@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "../core/base/checked_cast.hpp"
 #include "rand.hpp"
 
 namespace mdtensor::random {
@@ -43,6 +44,29 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         core::to_const_mdspan(std::forward<decltype(low)>(low));
     const auto high_mds =
         core::to_const_mdspan(std::forward<decltype(high)>(high));
+
+    // A finite pair can still have a nonrepresentable interval width.
+    const auto valid = [](const auto &lo, const auto &hi) {
+        const auto fits = [](auto x) {
+            if constexpr (core::floating_c<decltype(x)>) {
+                using limits = std::numeric_limits<value_t>;
+                return core::is_finite_value(x) && x >= limits::lowest() &&
+                       x <= limits::max();
+            } else {
+                return true;
+            }
+        };
+        if (!fits(lo) || !fits(hi) || core::cmp_greater(lo, hi)) {
+            return false;
+        }
+        const auto a = static_cast<value_t>(lo);
+        const auto b = static_cast<value_t>(hi);
+        return core::is_finite_value(static_cast<value_t>(b - a));
+    };
+    if (!core::batch_while(valid, low_mds, high_mds)) {
+        throw std::invalid_argument(
+            "uniform requires a finite nonnegative range");
+    }
 
     auto out_md = core::resolve_output<value_t>(
         core::forward_output<out_t>(out),

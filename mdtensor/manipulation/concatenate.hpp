@@ -15,6 +15,19 @@
 namespace mdtensor {
 namespace detail {
 
+template <typename... Sizes>
+[[nodiscard]] constexpr std::size_t concatenate_length(Sizes... sizes) {
+    std::size_t total = 0;
+    const auto add = [&](std::size_t n) {
+        if (n > std::numeric_limits<std::size_t>::max() - total) {
+            throw std::length_error("Concatenated axis is too large.");
+        }
+        total += n;
+    };
+    (add(static_cast<std::size_t>(sizes)), ...);
+    return total;
+}
+
 template <bool concatenate, std::size_t... Extents>
 [[nodiscard]] consteval std::size_t concatenate_static_extent() noexcept {
     static_assert(sizeof...(Extents) > 0,
@@ -25,7 +38,9 @@ template <bool concatenate, std::size_t... Extents>
             return core::dyn;
 
         } else {
-            return (Extents + ...);
+            constexpr auto sum = concatenate_length(Extents...);
+            static_assert(sum != core::dyn, "Static extent is too large.");
+            return sum;
         }
 
     } else {
@@ -51,7 +66,7 @@ template <bool concatenate, typename index_t,
                   "At least one extent must be provided for concatenation.");
 
     if constexpr (concatenate) {
-        return (exts + ...);
+        return concatenate_length(exts...);
 
     } else {
         const index_t cext = std::get<0>(std::forward_as_tuple(exts...));
@@ -70,8 +85,8 @@ template <std::int64_t axis, core::extents_c... ins_t>
     static_assert(sizeof...(ins) > 0,
                   "At least one extents must be provided for concatenation.");
 
-    using index_t =
-        std::common_type_t<typename std::remove_cvref_t<ins_t>::index_type...>;
+    // Concatenation can increase even a one-dimensional extent.
+    using index_t = std::size_t;
 
     constexpr std::size_t rank = std::remove_cvref_t<
         std::tuple_element_t<0, std::tuple<ins_t...>>>::rank();
@@ -80,7 +95,7 @@ template <std::int64_t axis, core::extents_c... ins_t>
                   "All input extents must have the same rank.");
 
     if constexpr (rank == 0) {
-        return core::extents<index_t>{};
+        static_assert(rank > 0, "Cannot concatenate zero-dimensional inputs.");
 
     } else {
         constexpr std::size_t baxis =

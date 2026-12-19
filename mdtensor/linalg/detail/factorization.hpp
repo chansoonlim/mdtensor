@@ -9,12 +9,43 @@
 
 #pragma once
 
+#include <cstddef>
 #include <limits>
 #include <type_traits>
 
 #include "../../core/core.hpp"
 
 namespace mdtensor::linalg::detail {
+
+// The final two axes of A must match one another and, for solve,
+// the row axis of B. The leading batch dimensions broadcast separately.
+template <typename T, std::size_t from_end>
+using trailing_axis_t = core::slice_extents_type_t<
+    std::remove_cvref_t<T>::rank() - from_end, 1,
+    typename std::remove_cvref_t<T>::extents_type>;
+
+template <typename A, typename... Rows>
+concept square_matrix_c =
+    core::arithmetic_md_c<A> && (std::remove_cvref_t<A>::rank() >= 2) &&
+    (!core::is_always_different_extents<trailing_axis_t<A, 2>,
+                                       trailing_axis_t<A, 1>, Rows...>());
+
+template <typename B>
+inline constexpr std::size_t rhs_rank_v =
+    std::remove_cvref_t<B>::rank() == 1 ? 1 : 2;
+
+template <typename A, typename B>
+concept solve_inputs_c =
+    core::arithmetic_md_c<B> && (std::remove_cvref_t<B>::rank() >= 1) &&
+    square_matrix_c<A, trailing_axis_t<B, rhs_rank_v<B>>>;
+
+template <core::mdspan_c A, core::mdspan_c... B>
+constexpr void check_square(const A &a, const B &...b) {
+    core::assert_same_extents(
+        core::slice_extents<A::rank() - 2, 1>(a.extents()),
+        core::slice_extents_from_right<1>(a.extents()),
+        core::slice_extents<B::rank() - rhs_rank_v<B>, 1>(b.extents())...);
+}
 
 // As in divide(), integral dtypes request floating division. Even a matrix
 // with an exact integer inverse can require fractional elimination steps.

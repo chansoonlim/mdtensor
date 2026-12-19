@@ -1,0 +1,160 @@
+/**
+ * @file
+ * @brief Reduction contracts shared by sum, extrema and logical reductions.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+#include "tests/common/gtest.hpp"
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+
+#ifdef MDTENSOR_USE_SINGLE_HEADER
+#include "mdtensor.hpp"
+#else
+#include "mdtensor/creation/full.hpp"
+#include "mdtensor/logic/all.hpp"
+#include "mdtensor/logic/any.hpp"
+#include "mdtensor/math/max.hpp"
+#include "mdtensor/math/min.hpp"
+#include "mdtensor/math/nanmax.hpp"
+#include "mdtensor/math/nanmin.hpp"
+#include "mdtensor/math/sum.hpp"
+#endif
+
+namespace {
+namespace md = mdtensor;
+template <typename T, std::size_t... D>
+using Fixed = md::tensor<T, md::extents<std::size_t, D...>>;
+constexpr auto last = md::axes<-1>{};
+
+template <typename T> concept accepts_scalar_axis =
+    requires(T x) { md::sum(x, md::axes<4>{}); } ||
+    requires(T x) { md::max(x, md::axes<4>{}); } ||
+    requires(T x) { md::nanmin(x, md::axes<4>{}); } ||
+    requires(T x) { md::all(x, md::axes<4>{}); };
+
+template <typename T> concept accepts_extreme_out =
+    requires(Fixed<double, 2> x, T &o) { md::max(x, last, o); } ||
+    requires(Fixed<double, 2> x, T &o) { md::min(x, last, o); } ||
+    requires(Fixed<double, 2> x, T &o) { md::nanmax(x, last, o); } ||
+    requires(Fixed<double, 2> x, T &o) { md::nanmin(x, last, o); };
+
+template <typename T> concept accepts_logical_out =
+    requires(Fixed<int, 2> x, T &o) { md::all(x, last, o); } ||
+    requires(Fixed<int, 2> x, T &o) { md::any(x, last, o); };
+
+TEST(ReductionContract, RejectsInvalidAxisAndStorage) {
+    static_assert(!accepts_scalar_axis<int>);
+    static_assert(!accepts_scalar_axis<md::mdspan<int, md::dims<0>>>);
+    static_assert(md::max(3, md::axes<>{}) == 3);
+    static_assert(!accepts_extreme_out<float>);
+    static_assert(!accepts_extreme_out<const double>);
+    static_assert(accepts_extreme_out<double>);
+    static_assert(!accepts_logical_out<const bool>);
+    static_assert(accepts_logical_out<bool>);
+}
+
+template <typename T> constexpr bool exact_comparison() {
+    constexpr auto max = std::numeric_limits<T>::max();
+    constexpr Fixed<T, 2, 2> x{{max, 0, 0, max}};
+    constexpr Fixed<bool, 2> mask{{true, true}};
+    Fixed<double, 2> out{};
+    static_cast<void>(md::max(x, last, out));
+    const auto rounded = static_cast<double>(max);
+    if (out(0) != rounded || out(1) != rounded) return false;
+    static_cast<void>(md::nanmin(x, last, out));
+    if (out(0) != 0 || out(1) != 0) return false;
+    static_cast<void>(md::nanmax(x, last, md::noalias(out), T{1}, mask));
+    if (out(0) != rounded || out(1) != rounded) return false;
+    static_cast<void>(md::min(x, last, md::always_copy(out), max, mask));
+    return out(0) == 0 && out(1) == 0;
+}
+
+TEST(ReductionContract, IntegerExtremaRoundOnlyOnce) {
+    static_assert(exact_comparison<std::int64_t>());
+    static_assert(exact_comparison<std::uint64_t>());
+    EXPECT_TRUE(exact_comparison<std::int64_t>());
+    EXPECT_TRUE(exact_comparison<std::uint64_t>());
+
+    // The final conversion must wait until unread inputs have been consumed.
+    Fixed<double, 2, 2> x{{0x1p62, 1., 2., 3.}};
+    auto out = md::submdspan(x, 1, md::full_extent);
+    static_cast<void>(md::max<std::int64_t>(x, last, out, 0.));
+    EXPECT_EQ(out(0), 0x1p62);
+    EXPECT_EQ(out(1), 3.);
+}
+
+TEST(ReductionContract, ChecksSeedsAndSelectedInputBeforeWriting) {
+    using limits = std::numeric_limits<double>;
+    const Fixed<int, 2, 2> x{{1, 2, 3, 4}};
+    const Fixed<double, 2> seeds{{2., limits::infinity()}};
+    Fixed<int, 2> out{{7, 8}};
+    EXPECT_THROW(static_cast<void>(md::min(x, last, out, seeds)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::max(x, last, out, limits::quiet_NaN())),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::nanmin(x, last, out, -limits::infinity())),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::nanmax(x, last, out, 0x1p31)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::sum<int>(x, last, out, seeds)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, (Fixed<int, 2>{{7, 8}}));
+
+    constexpr Fixed<double, 2> y{{3.5, limits::infinity()}};
+    constexpr Fixed<bool, 2> mask{{true, false}};
+    static_assert(md::sum<int>(y, 1.5, mask) == 4);
+    static_assert(md::min<int>(y, 8.5, mask) == 3);
+    EXPECT_THROW(static_cast<void>(md::sum<int>(y)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::nanmin<int>(y)), std::invalid_argument);
+}
+
+TEST(ReductionContract, EmptyBatchAndEmptyReducedAxis) {
+    const md::tensor<int, md::dims<2>> empty(md::dims<2>{0, 0});
+    const md::tensor<int, md::dims<2>> batch(md::dims<2>{0, 3});
+    EXPECT_THROW(static_cast<void>(md::max(empty, last)), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(md::min(empty, last)), std::runtime_error);
+    EXPECT_EQ(md::max(batch, last).size(), 0u);
+    EXPECT_EQ(md::min(empty, last, std::nullopt, 4).size(), 0u);
+}
+
+TEST(ReductionContract, EqualZeroTie) {
+    // NumPy 2.3.5, float64, axis=-1. min/max keep the last equal zero.
+    constexpr Fixed<double, 2> x{{0., -0.}};
+    static_assert(std::bit_cast<std::uint64_t>(md::max(x)) ==
+                  std::bit_cast<std::uint64_t>(-0.));
+    static_assert(std::bit_cast<std::uint64_t>(md::min(x)) ==
+                  std::bit_cast<std::uint64_t>(-0.));
+    static_assert(std::bit_cast<std::uint64_t>(md::nanmax(x)) == 0);
+    static_assert(std::bit_cast<std::uint64_t>(md::nanmin(x)) == 0);
+}
+
+TEST(ReductionContract, SumInLogicalOrderAndContiguousBlocks) {
+    // NumPy 2.3.5, float64, C order, axis=None and axis=(0,-1).
+    constexpr Fixed<double, 2, 2> x{{1e16, -1e16, 1., 1.}};
+    static_assert(md::sum(x) == 2.);
+    static_assert(md::sum(x, 0., true) == 2.);
+    constexpr Fixed<double, 2, 1, 2> y{{1e16, -1e16, 1., 1.}};
+    constexpr auto a = md::sum<void, true>(y, md::axes<0, -1>{});
+    static_assert(a(0, 0, 0) == 2.);
+    constexpr auto b = md::sum(y, md::axes<-1, 0>{});
+    static_assert(b(0) == 2.);
+
+    auto data = md::full<double>(257, 1.);
+    data(0) = 1e16;
+    data(256) = -1e16;
+    EXPECT_EQ(md::sum(data), 240.);
+    const auto kept = md::sum<void, true>(data, last);
+    EXPECT_EQ(kept(0), 240.);
+    static_cast<void>(md::sum(data, last, md::always_copy(data(256))));
+    EXPECT_EQ(data(256), 240.);
+}
+} // namespace

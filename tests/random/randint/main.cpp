@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -241,4 +243,45 @@ TEST(BoolRandint, UsesActualEngineRange) {
     for (std::size_t i = 0; i < bits.size(); i++) {
         EXPECT_EQ(bits(i), reference() > std::mt19937::max() / 2);
     }
+}
+
+TEST(Randint, AllowsExclusiveUpperOneBeyondMaximum) {
+    using Shape = md::extents<std::size_t, 8>;
+    using Engine = md::random::generator::SplitMix64;
+    constexpr auto seed = md::random::seed_t{31};
+    constexpr auto u = md::random::randint<std::uint8_t, Engine>(
+        Shape{}, 255, 256, std::nullopt, seed);
+    constexpr auto s = md::random::randint<std::int8_t, Engine>(
+        Shape{}, 127, 128u, std::nullopt, seed);
+    STATIC_ASSERT_MD_EQ(u, 255);
+    STATIC_ASSERT_MD_EQ(s, 127);
+    constexpr auto hi = std::uint64_t{1} << 63;
+    const auto top = md::random::randint<std::int64_t>(4, hi - 1, hi);
+    EXPECT_MD_EQ(top, std::numeric_limits<std::int64_t>::max());
+
+    const auto full = md::random::randint<std::int8_t>(
+        64, -128, 128, std::nullopt, seed);
+    const auto all = md::random::randint<std::int8_t>(
+        64, std::nullopt, std::nullopt, std::nullopt, seed);
+    EXPECT_MD_EQ(full, all);
+}
+
+TEST(Randint, InvalidIntervalRejectedBeforeWriting) {
+    md::tensor<int, md::dims<1>> high{{256, 257}, 2};
+    auto out = md::full<int>(md::dims<1>{2}, 7);
+    EXPECT_THROW(static_cast<void>(
+                     md::random::randint<std::uint8_t>(2, 0, high, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7);
+    EXPECT_THROW(static_cast<void>(md::random::randint<int>(4, 2, 2)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::random::randint<unsigned>(4, -1, 2)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::random::randint<std::uint8_t>(4, 257)),
+                 std::invalid_argument);
+    md::random::generator::EngineWrapper<> engine;
+    EXPECT_THROW(static_cast<void>(engine.get_bounded(0u)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(engine.get_bounded(9, 7)),
+                 std::invalid_argument);
 }

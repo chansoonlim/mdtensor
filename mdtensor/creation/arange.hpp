@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "../core/base/checked_cast.hpp"
 #include "empty.hpp"
 
 namespace mdtensor {
@@ -69,18 +70,19 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
     return negative ? 0 : static_cast<std::size_t>(units << shift);
 }
 
-template <typename T>
-[[nodiscard]] constexpr bool arange_is_finite(T value) noexcept {
-    using limits = std::numeric_limits<T>;
-    if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8)) {
-        // Fast-math can discard floating-point checks for NaN and infinity.
-        using bits_t = std::conditional_t<sizeof(T) == 4, std::uint32_t,
-                                          std::uint64_t>;
-        constexpr auto exponent = std::bit_cast<bits_t>(limits::infinity());
-        return (std::bit_cast<bits_t>(value) & exponent) != exponent;
-
+// For an integer pair, subtract before converting. Neighbouring integers
+// can become indistinguishable even when the resulting range has one item.
+template <typename T, typename A, typename B>
+[[nodiscard]] constexpr T arange_delta(A start, B stop) {
+    if constexpr (core::integral_c<A> && core::integral_c<B>) {
+        const auto a = arange_magnitude(start);
+        const auto b = arange_magnitude(stop);
+        const bool split = core::cmp_less(start, 0) != core::cmp_less(stop, 0);
+        const T distance = split ? static_cast<T>(a) + static_cast<T>(b)
+                                 : static_cast<T>(a > b ? a - b : b - a);
+        return core::cmp_less(stop, start) ? -distance : distance;
     } else {
-        return value >= limits::lowest() && value <= limits::max();
+        return static_cast<T>(stop) - static_cast<T>(start);
     }
 }
 
@@ -119,27 +121,29 @@ template <typename A, typename B, typename S>
         return arange_integer_length(qx + qy + carry, rem, d, negative);
 
     } else {
-        using T = std::common_type_t<A, B, S>;
+        using T = core::promote_type_t<A, B, S>;
         using index_limits = std::numeric_limits<std::ptrdiff_t>;
         constexpr auto lower = static_cast<T>(index_limits::min());
         constexpr auto upper = static_cast<T>(index_limits::max());
 
-        if (!arange_is_finite(static_cast<T>(step))) {
+        if (!core::is_finite_value(static_cast<T>(step))) {
             throw std::invalid_argument("arange step must be finite");
         }
 
-        const T n = (static_cast<T>(stop) - static_cast<T>(start)) /
-                    static_cast<T>(step);
+        const T delta = arange_delta<T>(start, stop);
+        const T n = delta / static_cast<T>(step);
 
         // Check ceil(n) before conversion. The cast of max() may round up
         // to -lower, while a value just below lower can still ceil to it.
-        if (!arange_is_finite(n) || n >= -lower || n > upper ||
+        if (!core::is_finite_value(n) || n >= -lower || n > upper ||
             (n < lower && n <= lower - 1)) {
             throw std::invalid_argument("invalid arange length");
         }
 
         if (n <= 0) {
-            return 0;
+            // A positive nonzero quotient may have underflowed to zero.
+            const bool forward = (delta < 0) == core::cmp_less(step, 0);
+            return n == 0 && delta != 0 && forward ? 1 : 0;
         }
 
         const auto whole = static_cast<std::size_t>(n);
@@ -205,7 +209,15 @@ template <typename dtype = void, core::extents_c exts_t,
         }
 
     } else {
-        const auto first = static_cast<calc_t>(start);
+        const auto convert = [](auto value) {
+            if constexpr (core::integral_c<calc_t> &&
+                          core::floating_c<decltype(value)>) {
+                return core::checked_integer_cast<calc_t>(value);
+            } else {
+                return static_cast<calc_t>(value);
+            }
+        };
+        const auto first = convert(start);
         if (out_md.extent(0) == 1) {
             out_md(0) = first;
             return out_md;
@@ -217,8 +229,8 @@ template <typename dtype = void, core::extents_c exts_t,
         using add_t = std::conditional_t<
             core::integral_c<start_t> && core::integral_c<step_t>, long double,
             core::calc_type_t<void, start_t, step_t>>;
-        const auto second = static_cast<calc_t>(static_cast<add_t>(start) +
-                                                static_cast<add_t>(step));
+        const auto second =
+            convert(static_cast<add_t>(start) + static_cast<add_t>(step));
 
         // Index from the first sample so neither rounding drift nor the
         // storage type of out feeds back into subsequent samples.

@@ -27,10 +27,18 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::linalg::norm<void, backend>(in));
+            auto result = md::linalg::norm<void, backend>(in);
+            benchmark::DoNotOptimize(result);
             benchmark::ClobberMemory();
         }
 
+#if defined(_OPENMP)
+        constexpr bool simd = backend == md::Backend::SIMD;
+#else
+        constexpr bool simd = false;
+#endif
+        benchmarking::label_backend(
+            state, simd ? md::Backend::SIMD : md::Backend::NATIVE);
         state.SetComplexityN(state.range(0));
     }
 };

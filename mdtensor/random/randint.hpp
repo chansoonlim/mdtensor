@@ -12,6 +12,7 @@
 #include <random>
 #include <stdexcept>
 
+#include "../core/base/checked_cast.hpp"
 #include "../creation/empty.hpp"
 #include "generator/generator.hpp"
 #include "seed.hpp"
@@ -19,6 +20,67 @@
 namespace mdtensor::random {
 
 using default_random_engine_t = std::mt19937_64;
+
+namespace detail {
+
+// Store the last drawable value. Check the original bound before narrowing
+// so that, for example, uint8_t can draw from [255, 256).
+template <std::integral T, bool upper>
+[[nodiscard]] constexpr T randint_bound(core::arithmetic_c auto x) {
+    using limits = std::numeric_limits<T>;
+    if constexpr (core::integral_c<decltype(x)>) {
+        if constexpr (upper) {
+            if (core::cmp_greater(x, limits::max()) &&
+                static_cast<std::uintmax_t>(x) - 1 ==
+                    static_cast<std::uintmax_t>(limits::max())) {
+                return limits::max();
+            }
+        }
+        if (core::cmp_less(x, limits::lowest()) ||
+            core::cmp_greater(x, limits::max())) {
+            throw std::invalid_argument("randint bound is outside dtype range");
+        }
+    } else {
+        if constexpr (upper) {
+            constexpr auto end = core::integer_limit_v<T, decltype(x)>;
+            if (x >= end && x - end < 1 && (!core::bool_c<T> || x == end)) {
+                return limits::max();
+            }
+        }
+        if (!core::integer_castable<T>(x) ||
+            (core::bool_c<T> && x != 0 && x != 1)) {
+            throw std::invalid_argument("Invalid floating randint bound");
+        }
+    }
+
+    const T value = static_cast<T>(x);
+    if constexpr (upper) {
+        if (value == limits::lowest()) {
+            throw std::invalid_argument("randint upper bound is too small");
+        }
+        return static_cast<T>(value - 1);
+    } else {
+        return value;
+    }
+}
+
+template <std::integral T>
+[[nodiscard]] constexpr auto randint_interval(const auto &low,
+                                               const auto &high) {
+    const auto bounds = [](auto start, auto stop) {
+        return std::pair{randint_bound<T, false>(start),
+                         randint_bound<T, true>(stop)};
+    };
+    if constexpr (core::nullopt_t_c<decltype(high)>) {
+        return bounds(0, low);
+    } else if constexpr (core::nullopt_t_c<decltype(low)>) {
+        return bounds(std::numeric_limits<T>::lowest(), high);
+    } else {
+        return bounds(low, high);
+    }
+}
+
+} // namespace detail
 
 namespace ufunc {
 
@@ -28,36 +90,13 @@ constexpr void randint_ufunc(core::integral_c auto &&out, auto &&low,
     using calc_t =
         core::calc_type_t<dtype, decltype(out), decltype(low), decltype(high)>;
 
-    static_assert(std::is_integral_v<calc_t>,
-                  "randint_ufunc requires integral calculation type.");
-
-    constexpr bool has_low =
-        !core::nullopt_t_c<std::remove_cvref_t<decltype(low)>>;
-    constexpr bool has_high =
-        !core::nullopt_t_c<std::remove_cvref_t<decltype(high)>>;
-
-    const auto draw = [&](const auto &first, const auto &last) {
-        if constexpr (core::bool_c<calc_t>) {
-            return core::cmp_equal(first, 1) ||
-                   (core::cmp_equal(last, 2) && engine.template get<bool>());
-
-        } else {
-            return engine.template get_bounded<calc_t>(
-                static_cast<calc_t>(first), static_cast<calc_t>(last));
-        }
-    };
-
-    if constexpr (has_low && has_high) {
-        out = draw(low, high);
-
-    } else if constexpr (has_low) {
-        out = draw(0, low);
-
-    } else if constexpr (has_high) {
-        out = draw(std::numeric_limits<calc_t>::lowest(), high);
-
-    } else {
+    if constexpr (core::nullopt_t_c<decltype(low)> &&
+                  core::nullopt_t_c<decltype(high)>) {
         out = engine.template get<calc_t>();
+    } else {
+        const auto [first, last] =
+            mdtensor::random::detail::randint_interval<calc_t>(low, high);
+        out = engine.get_closed(first, last);
     }
 }
 
@@ -77,28 +116,15 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
     const auto high_mds =
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
-    if constexpr (core::bool_c<value_t> &&
-                  !(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>)) {
+    // Validate the broadcast interval grid once before writing any output.
+    if constexpr (!(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>)) {
         const auto valid = [](const auto &lo, const auto &hi) {
-            const auto is_upper = [](const auto &x) {
-                return core::cmp_equal(x, 1) || core::cmp_equal(x, 2);
-            };
-
-            if constexpr (core::nullopt_t_c<decltype(lo)>) {
-                return is_upper(hi);
-
-            } else if constexpr (core::nullopt_t_c<decltype(hi)>) {
-                return is_upper(lo);
-
-            } else {
-                return (core::cmp_equal(lo, 0) && is_upper(hi)) ||
-                       (core::cmp_equal(lo, 1) && core::cmp_equal(hi, 2));
-            }
+            const auto [first, last] =
+                detail::randint_interval<value_t>(lo, hi);
+            return first <= last;
         };
-
         if (!core::batch_while(valid, low_mds, high_mds)) {
-            throw std::invalid_argument(
-                "randint<bool> requires integer bounds 0 <= low < high <= 2");
+            throw std::invalid_argument("randint requires low < high");
         }
     }
 

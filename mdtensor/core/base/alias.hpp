@@ -99,8 +99,7 @@ template <typename T>
 concept writable_output_c =
     (mdspan_c<T> ||
      (std::is_lvalue_reference_v<T> && (mdarray_c<T> || arithmetic_c<T>))) &&
-    !std::is_const_v<typename decltype(to_mdspan(
-        std::declval<T>()))::element_type>;
+    writable_reference_c<decltype(to_mdspan(std::declval<T>()))>;
 
 } // namespace mdtensor::core
 

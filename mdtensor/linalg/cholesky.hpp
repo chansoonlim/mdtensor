@@ -69,8 +69,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
-                                      out_t &&out = out_t{std::nullopt}) {
+                                      out_t &&out = out_t{std::nullopt})
+    requires detail::square_matrix_c<decltype(in)>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    detail::check_square(in_mds);
 
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 

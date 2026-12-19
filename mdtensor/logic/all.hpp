@@ -21,7 +21,11 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto all(auto &&in,
                                  std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
-                                 where_t &&where = where_t{std::nullopt}) {
+                                 where_t &&where = where_t{std::nullopt})
+    requires(core::reduction_input_c<decltype(in), sizeof...(axes)> &&
+             core::ufunc_optional_input_c<where_t> &&
+             core::ufunc_output_c<out_t, bool>)
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto where_mds =
         core::to_const_mdspan(std::forward<decltype(where)>(where));
@@ -65,8 +69,8 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename where_t = std::nullopt_t>
-    requires(!core::integer_sequence_c<where_t>)
-[[nodiscard]] constexpr bool all(auto &&in,
+    requires core::ufunc_optional_input_c<where_t>
+[[nodiscard]] constexpr bool all(core::arithmetic_tensor_c auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
     return all<false, backend, mode>(
         std::forward<decltype(in)>(in), axes<>{}, std::nullopt,

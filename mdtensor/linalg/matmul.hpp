@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "detail/contract.hpp"
 #include "dot.hpp"
 #include "matvec.hpp"
 #include "vecmat.hpp"
@@ -33,8 +34,7 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
             calc_t acc{};
 
             for (in1_index_t k = 0; k < in1_mds.extent(1); k++) {
-                acc += static_cast<calc_t>(in1_mds(i, k)) *
-                       static_cast<calc_t>(in2_mds(k, j));
+                detail::accumulate_product(acc, in1_mds(i, k), in2_mds(k, j));
             }
 
             out_mds(i, j) = acc;

@@ -29,6 +29,23 @@ namespace md = mdtensor;
 
 namespace benchmarking {
 
+// Keep the requested mode in the benchmark name. Record the loop selected
+// for the measured input separately, including runtime AUTO decisions.
+inline void label_backend(benchmark::State &state, md::Backend backend) {
+    switch (backend) {
+    case md::Backend::NATIVE:
+        return state.SetLabel("selected=native");
+    case md::Backend::SIMD:
+        return state.SetLabel("selected=simd");
+#ifdef MDTENSOR_USE_OPENMP
+    case md::Backend::OPENMP:
+        return state.SetLabel("selected=openmp");
+#endif
+    default:
+        throw std::invalid_argument("Expected a resolved benchmark backend.");
+    }
+}
+
 struct Options {
     std::string dtype = "ps";
     std::string backend = "none";

@@ -433,7 +433,7 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
         std::index_sequence<2, 2, 2>{},
         std::integer_sequence<bool, true, false, false>{}, in_mds, pl_md, u_md);
 
-    return std::tuple{pl_md, u_md};
+    return std::tuple{std::move(pl_md), std::move(u_md)};
 }
 
 template <bool permute_l = false, bool p_indices = false, typename dtype = void,

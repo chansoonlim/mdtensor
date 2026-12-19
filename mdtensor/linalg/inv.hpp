@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "../creation/copy.hpp"
 #include "../creation/empty_like.hpp"
 #include "../creation/eye.hpp"
@@ -102,8 +104,11 @@ template <core::floating_c calc_t>
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt}) {
+[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt})
+    requires detail::square_matrix_c<decltype(in)>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    detail::check_square(in_mds);
 
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
@@ -122,7 +127,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
         core::detail::scratch_output{valid});
 
-    return std::pair{out_md, valid};
+    return std::pair{std::move(out_md), std::move(valid)};
 }
 
 } // namespace mdtensor::linalg

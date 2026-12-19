@@ -61,3 +61,14 @@ TEST(compile_time, 2) {
         {0, 1, 0, 0, 0, 1, 0, 0, 0}};
     EXPECT_MD_EQ(out, expected);
 }
+
+namespace {
+template <typename T>
+concept eye_shape = requires(T shape) { md::eye(shape); };
+
+TEST(Eye, RejectUnsupportedShapeBeforeOverloadSelection) {
+    static_assert(eye_shape<unsigned> && eye_shape<md::dims<2>>);
+    static_assert(!eye_shape<double> && !eye_shape<bool>);
+    static_assert(!eye_shape<md::dims<1>>);
+}
+} // namespace
