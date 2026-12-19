@@ -167,3 +167,24 @@ TEST(AllClose, Float32DefaultTolerances) {
     static_assert(md::allclose(a, 25.176f));
     static_assert(!md::allclose(a, 25.176f, 1e-5, 1e-8));
 }
+
+TEST(AllClose, ConstexprOverflow) {
+    constexpr auto hi = std::numeric_limits<double>::max();
+    constexpr auto x = md::tensor<double, md::extents<std::size_t, 2>>{
+        {hi, -hi}};
+    static_assert(!md::allclose(x, hi, 0., 0.));
+    static_assert(md::allclose(x, hi, 1.5, 0.));
+}
+
+TEST(AllClose, MdspanAdapters) {
+    struct adapter {
+        float data;
+        auto to_mdspan() { return md::to_mdspan(data); }
+    };
+    adapter b{25.176f}, r{0.f}, t{1.f};
+    const auto x = md::tensor<float, md::extents<std::size_t, 2>>{
+        {25.176f, 25.176252f}};
+    EXPECT_TRUE(md::allclose(x, b));
+    EXPECT_FALSE(md::allclose(x, b, r));
+    EXPECT_TRUE(md::allclose(x, b, r, t));
+}

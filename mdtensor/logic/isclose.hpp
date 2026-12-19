@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -34,13 +35,81 @@ struct default_tolerance {
 };
 
 template <typename T, typename Tol>
-[[nodiscard]] constexpr decltype(auto) close_tolerance(const Tol &tol) {
-    if constexpr (std::is_same_v<Tol, default_tolerance>) {
+[[nodiscard]] constexpr decltype(auto) close_tolerance(Tol &tol) {
+    if constexpr (std::is_same_v<std::remove_cv_t<Tol>, default_tolerance>) {
         return static_cast<T>(tol.value);
 
     } else {
         return (tol);
     }
+}
+
+// Infer dtypes from the views so adapters only need to_mdspan(). Keep
+// default tolerance values alive for the entire batch.
+[[nodiscard]] constexpr auto with_close_inputs(auto &in1, auto &in2,
+                                                auto &rtol, auto &atol,
+                                                auto &&run) {
+    const auto in1_mds = core::to_const_mdspan(in1);
+    const auto in2_mds = core::to_const_mdspan(in2);
+    using ref_t = close_reference_t<typename decltype(in2_mds)::value_type>;
+
+    auto &&relative_tol = close_tolerance<ref_t>(rtol);
+    const auto rtol_mds = core::to_const_mdspan(relative_tol);
+    using scale_t =
+        core::promote_type_t<ref_t, typename decltype(rtol_mds)::value_type>;
+    auto &&absolute_tol = close_tolerance<scale_t>(atol);
+    const auto atol_mds = core::to_const_mdspan(absolute_tol);
+
+    return run(in1_mds, in2_mds, rtol_mds, atol_mds);
+}
+
+// C++20 rejects overflowing and invalid operations in constant expressions.
+// Reproduce the rounded result of each NumPy operation in its own dtype.
+template <core::floating_c T>
+[[nodiscard]] constexpr T close_add(T a, T b) noexcept {
+    if (std::is_constant_evaluated()) {
+        using limits = std::numeric_limits<T>;
+        constexpr T inf = limits::infinity();
+        if (a != a || b != b || ((a == inf || a == -inf) && b == -a)) {
+            return limits::quiet_NaN();
+        }
+
+        // A half-sized sum retains the rounding boundary at the top of
+        // the binary range, including max + a small finite increment.
+        constexpr T half_max = limits::max() / 2;
+        const T half = a / 2 + b / 2;
+        if (half > half_max) {
+            return inf;
+        }
+        if (half < -half_max) {
+            return -inf;
+        }
+    }
+    return a + b;
+}
+
+// The reference is finite here and magnitude is its absolute value.
+template <core::floating_c T>
+[[nodiscard]] constexpr T close_product(T rtol, T magnitude) noexcept {
+    if (std::is_constant_evaluated()) {
+        using limits = std::numeric_limits<T>;
+        constexpr T inf = limits::infinity();
+        const T r = rtol < 0 ? -rtol : rtol;
+        if (rtol != rtol || (r == inf && magnitude == 0)) {
+            return limits::quiet_NaN();
+        }
+
+        if (r > 1 && magnitude > 1) {
+            // Avoid overflowing even the half product. Division alone
+            // cannot decide the boundary because its result is rounded.
+            const T half = r / 2;
+            if (half >= limits::max() / magnitude ||
+                half * magnitude > limits::max() / 2) {
+                return rtol < 0 ? -inf : inf;
+            }
+        }
+    }
+    return rtol * magnitude;
 }
 
 } // namespace detail
@@ -69,17 +138,18 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 
     // Match the separate NumPy ufuncs. The tolerances do not widen x - y,
     // and atol does not widen the product rtol * abs(y).
-    const auto distance = absolute(x - static_cast<diff_t>(y));
-    const auto product =
-        static_cast<scale_t>(rtol) * static_cast<scale_t>(absolute(y));
+    const auto distance =
+        absolute(mdtensor::detail::close_add(x, -static_cast<diff_t>(y)));
+    const auto product = mdtensor::detail::close_product(
+        static_cast<scale_t>(rtol), static_cast<scale_t>(absolute(y)));
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
     // GCC can otherwise contract across statements into a single FMA.
     const auto scaled = __builtin_assoc_barrier(product);
 #else
     const auto scaled = product;
 #endif
-    const auto tolerance =
-        static_cast<tol_t>(atol) + static_cast<tol_t>(scaled);
+    const auto tolerance = mdtensor::detail::close_add(
+        static_cast<tol_t>(atol), static_cast<tol_t>(scaled));
     out = distance <= tolerance;
 }
 
@@ -94,32 +164,22 @@ template <core::Backend backend = core::Backend::AUTO,
 isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
         atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
         const bool equal_nan = false) {
-    using ref_t =
-        detail::close_reference_t<core::common_value_type_t<decltype(in2)>>;
-    const auto &r = detail::close_tolerance<ref_t>(rtol);
-    using scale_t = core::common_value_type_t<ref_t, decltype(r)>;
-    const auto &a = detail::close_tolerance<scale_t>(atol);
+    const auto run = [&](const auto &x, const auto &y, const auto &r,
+                         const auto &a) {
+        auto out_md = core::resolve_broadcasted_output<bool>(
+            core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+            x, y, r, a, out);
 
-    const auto in1_mds =
-        core::to_const_mdspan(std::forward<decltype(in1)>(in1));
-    const auto in2_mds =
-        core::to_const_mdspan(std::forward<decltype(in2)>(in2));
-    const auto rtol_mds = core::to_const_mdspan(r);
-    const auto atol_mds = core::to_const_mdspan(a);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, rtol_mds, atol_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
-        [&](auto &&...elems) {
-            ufunc::isclose_ufunc(std::forward<decltype(elems)>(elems)...,
-                                 equal_nan);
-        },
-        std::integer_sequence<bool, true, true, false, true, true>{}, in1_mds,
-        in2_mds, out_md, rtol_mds, atol_mds);
-
-    return out_md;
+        core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
+            [equal_nan](auto &&...elems) {
+                ufunc::isclose_ufunc(std::forward<decltype(elems)>(elems)...,
+                                     equal_nan);
+            },
+            std::integer_sequence<bool, true, true, false, true, true>{}, x, y,
+            out_md, r, a);
+        return out_md;
+    };
+    return detail::with_close_inputs(in1, in2, rtol, atol, run);
 }
 
 } // namespace mdtensor

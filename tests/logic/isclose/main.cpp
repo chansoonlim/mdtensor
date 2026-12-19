@@ -368,10 +368,54 @@ TEST(IsClose, InfiniteReference) {
     static_assert(!md::isclose(inf, 1));
 }
 
+TEST(IsClose, ConstexprOverflow) {
+    constexpr auto hi = std::numeric_limits<double>::max();
+    static_assert(!md::isclose(hi, -hi, 0., 0.));
+    static_assert(!md::isclose(hi, -hi, 1., 0.));
+    // Both sides round to infinity, via multiplication or addition.
+    static_assert(md::isclose(hi, -hi, 1.5, 0.));
+    static_assert(md::isclose(hi, -hi, 0.5, hi));
+    static_assert(!md::isclose(hi, -hi, -2., 0.));
+
+    // The last finite double plus less than half an ULP still rounds
+    // to max. At the midpoint it rounds to infinity.
+    static_assert(md::isclose(hi, -0x1p969, 0., hi));
+    static_assert(!md::isclose(hi, -0x1p970, 0., hi));
+
+    constexpr auto f = std::numeric_limits<float>::max();
+    static_assert(md::isclose(-f, f, 2.f, 0.f));
+    static_assert(!md::isclose(-f, f, 2., 0.));
+}
+
+TEST(IsClose, ConstexprNonFiniteTolerances) {
+    constexpr auto inf = std::numeric_limits<double>::infinity();
+    constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
+    static_assert(!md::isclose(1., 0., inf, 1.));
+    static_assert(!md::isclose(1., 2., inf, -inf));
+    static_assert(!md::isclose(2., 1., nan, 1.));
+    static_assert(md::isclose(1., 1., nan, 0.));
+}
+
 TEST(IsClose, Float32DefaultTolerances) {
     // NumPy's default tolerances follow a float32 reference.
     static_assert(md::isclose(25.176252f, 25.176f));
     static_assert(!md::isclose(25.176252f, 25.176f, 1e-5, 1e-8));
+}
+
+TEST(IsClose, MdspanAdapters) {
+    using shape = md::extents<std::size_t, 2>;
+    using mask = md::tensor<bool, shape>;
+    struct adapter {
+        float data[2];
+        auto to_mdspan() { return md::mdspan<float, shape>{data}; }
+    };
+    adapter b{{25.176f, 25.176f}};
+    adapter r{{1e-5f, 0.f}};
+    adapter t{{1e-8f, 1.f}};
+    constexpr float x = 25.176252f;
+    EXPECT_TRUE(md::array_equal(md::isclose(x, b), mask{{true, true}}));
+    EXPECT_TRUE(md::array_equal(md::isclose(x, b, r), mask{{true, false}}));
+    EXPECT_TRUE(md::array_equal(md::isclose(x, b, r, t), mask{{true, true}}));
 }
 
 TEST(IsClose, BroadcastToleranceDtypes) {
