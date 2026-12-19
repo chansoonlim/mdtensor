@@ -9,6 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -142,4 +145,16 @@ TEST(AllCloseInteger, UnsignedToleranceAndBooleanMasks) {
     EXPECT_TRUE(md::allclose(y, x, 0u, 1u));
     EXPECT_FALSE(md::allclose(x, y, 0u, 0u));
     EXPECT_FALSE(md::allclose(std::numeric_limits<unsigned>::max(), -1));
+}
+
+TEST(AllClose, MixedIntegerAndFloatingPoint) {
+    constexpr auto n = std::int64_t{1} << 53;
+    const auto x = md::tensor<std::int64_t, md::dims<1>>{
+        {n, n + 1}, md::dims<1>{2}};
+    EXPECT_FALSE(md::allclose(x, 0x1p53, 0., 0.));
+    EXPECT_FALSE(md::allclose(0x1p53, x, 0., 0.5));
+    EXPECT_TRUE(md::allclose(x, 0x1p53, 0., 1.));
+    EXPECT_FALSE(md::allclose(x, 0, 0, n));
+    EXPECT_FALSE(md::allclose(x, 0, 0., n));
+    EXPECT_FALSE(md::allclose(x, 0, 0., 0x1p53));
 }
