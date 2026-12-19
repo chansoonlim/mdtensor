@@ -4,7 +4,13 @@
 set -euo pipefail
 cat /etc/os-release
 g++ --version
-bazelisk --output_user_root=/ci/bazel-root version
+# The image selects a local binary, so Bazelisk no longer reads .bazelversion.
+bazel_info=$(bazelisk --output_user_root=/ci/bazel-root version)
+printf '%s\n' "$bazel_info"
+if ! grep -Fxq "Build label: $(<.bazelversion)" <<< "$bazel_info"; then
+    echo '::error::CI image Bazel version differs from .bazelversion. Rebuild the image.'
+    exit 1
+fi
 
 args=(
     test //tests/...

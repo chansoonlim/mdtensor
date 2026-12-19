@@ -16,9 +16,20 @@ def record(root):
     with gzip.open(root / "profiles/bazel.json.gz") as profile:
         events = json.load(profile)["traceEvents"]
 
-    timings = [int(env[k]) for k in ("START", "READY", "TEST_START", "END")]
-    start, ready, test_start, end = timings
-    restored = int(env["RESTORED"]) if env["PHASE"] == "warm" else ready
+    start, ready, test_start, end = (
+        int(env[k]) for k in ("START", "READY", "TEST_START", "END")
+    )
+    restore_start, restored, repo_ms = (
+        int(env[k]) for k in ("RESTORE_START", "RESTORED", "REPO_MS")
+    )
+    if not (
+        start <= ready <= test_start <= end
+        and start <= restore_start <= restored <= test_start
+        and 0 <= repo_ms <= restored - restore_start
+    ):
+        raise SystemExit("Invalid image or cache timing measurements")
+    # Count only the intersection of the image and cache intervals as overlap.
+    overlap = max(0, min(ready, restored) - restore_start)
     elapsed = re.search(r"Elapsed time: ([0-9.]+)s", log)
     hits = re.search(r"(\d+) disk cache hit", log)
     tests = re.search(r"Executed (\d+) out of (\d+) tests: (\d+) tests? pass", log)
@@ -51,8 +62,10 @@ def record(root):
         "image_bytes": info["Size"],
         "full_id": labels.get("io.mdtensor.llvm.full-id"),
         "base_layers": int(labels.get("io.mdtensor.llvm.base-layers", 0)),
-        "repo_s": (restored - ready) / 1000,
-        "image_s": (ready - start) / 1000, "restore_s": (test_start - ready) / 1000,
+        "prepare_s": (test_start - start) / 1000,
+        "image_s": (ready - start) / 1000, "repo_s": repo_ms / 1000,
+        "restore_s": (restored - restore_start) / 1000, "overlap_s": overlap / 1000,
+        "cache_wait_s": (restored - restore_start - overlap) / 1000,
         "container_s": (end - test_start) / 1000, "total_s": (end - start) / 1000,
         "bazel_s": float(elapsed[1]), "llvm_s": llvm / 1e6,
         "cache_hits": env["CACHE_HITS"].split(",").count("true"),
@@ -84,9 +97,12 @@ def report(root):
     if slim or all("image_bytes" in row for row in rows):
         print(f"| Local Docker image (MiB) | {a['image_bytes']/2**20:.1f} | {b['image_bytes']/2**20:.1f} |")
     for k, label in (
-        ("image_s", "Image preparation and identification"),
-        ("restore_s", "Actions cache restore"),
-        ("repo_s", "↳ Prepared repositories"),
+        ("prepare_s", "Preparation wall time"),
+        ("image_s", "↳ Image preparation and identification"),
+        ("restore_s", "↳ Actions cache restore (parallel)"),
+        ("repo_s", "↳ Prepared repositories within restore"),
+        ("overlap_s", "↳ Cache restore during image preparation"),
+        ("cache_wait_s", "↳ Cache restore after image ready"),
         ("container_s", "Test container"),
         ("bazel_s", "↳ Bazel test inside container"),
         ("llvm_s", "↳ LLVM fetch and extraction inside Bazel"),
@@ -97,7 +113,8 @@ def report(root):
                      ("compiles", "Observed test compiler invocations"),
                      ("tests", "Executed test targets")):
         print(f"| {label} | {a[k]} | {b[k]} |")
-    print("\nTotal runs from image preparation to test exit. Priming and uploads are excluded.\n")
+    print("\nTotal is preparation wall time plus test container time. "
+          "Overlapping work counts once. Priming and uploads are excluded.\n")
     # Full and slim are siblings. The slim label identifies the exact
     # source image. Only the layers from the common base should match.
     n = b["base_layers"] if slim else len(a["layers"])

@@ -10,6 +10,7 @@ on:
       - .github/ci/slim-llvm.sh
       - .github/workflows/ci-images.yml
       - MODULE.bazel
+      - .bazelversion
   workflow_dispatch:
 
 permissions:
