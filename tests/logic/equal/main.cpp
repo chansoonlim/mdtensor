@@ -9,6 +9,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -16,7 +18,9 @@
 #include "mdtensor/creation/arange.hpp"
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/logic/equal.hpp"
+#include "mdtensor/logic/greater.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -67,4 +71,19 @@ TEST(compile_time, 2) {
 
     static_assert(
         md::array_equal(c, md::tensor<bool, md::extents<index_t, 1>>{{true}}));
+}
+
+TEST(run_time, mixed_tensor_comparisons) {
+    using namespace md::operators;
+    using shape = md::extents<std::size_t, 2>;
+    const md::tensor<std::int32_t, shape> a{{16777216, 16777217}};
+    const md::tensor<float, shape> b{{0x1p24f, 0x1p24f}};
+    const md::tensor<bool, shape> expected{{true, false}};
+
+    EXPECT_TRUE(md::array_equal(md::equal(a, b), expected));
+    EXPECT_TRUE(md::array_equal(a == b, expected));
+    EXPECT_FALSE(md::array_equal(a, b));
+    EXPECT_FALSE(md::array_equiv(b, a));
+    EXPECT_TRUE(md::greater(a, b)(1));
+    EXPECT_TRUE((a > b)(1));
 }

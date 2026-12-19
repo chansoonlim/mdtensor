@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <compare>
 #include <cstdint>
 #include <limits>
 
@@ -97,4 +98,52 @@ TEST(compile_time, infinity) {
     static_assert(md::core::cmp_greater(inf, 0.0));
     static_assert(md::core::cmp_less(-inf, 0.0));
     static_assert(md::core::cmp_less(-inf, inf));
+}
+
+TEST(compile_time, mixed_integer_float) {
+    using order = std::partial_ordering;
+    constexpr auto check = [](auto a, auto b, order expected) {
+        return md::core::cmp_equal(a, b) == (expected == 0) &&
+               md::core::cmp_not_equal(a, b) == (expected != 0) &&
+               md::core::cmp_less(a, b) == (expected < 0) &&
+               md::core::cmp_less_equal(a, b) == (expected <= 0) &&
+               md::core::cmp_greater(a, b) == (expected > 0) &&
+               md::core::cmp_greater_equal(a, b) == (expected >= 0);
+    };
+    constexpr auto both = [=](auto a, auto b, order expected) {
+        return check(a, b, expected) && check(b, a, 0 <=> expected);
+    };
+
+    constexpr auto lo = std::numeric_limits<std::int64_t>::lowest();
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    constexpr auto umax = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto n = std::int64_t{1} << 53;
+
+    static_assert(both(std::int32_t{16777217}, 0x1p24f, order::greater));
+    static_assert(both(n + 1, 0x1p53, order::greater));
+    static_assert(both(-n - 1, -0x1p53, order::less));
+    static_assert(both(lo, -0x1p63, order::equivalent));
+    static_assert(both(hi, 0x1p63, order::less));
+    static_assert(both(umax, 0x1p64, order::less));
+    static_assert(both(0u, -0., order::equivalent));
+    static_assert(both(0u, -0.5, order::greater));
+    static_assert(both(-1, -1.5, order::greater));
+    static_assert(both(1, 1.5, order::less));
+    static_assert(both(lo, -std::numeric_limits<double>::infinity(),
+                       order::greater));
+    static_assert(both(umax, std::numeric_limits<double>::infinity(),
+                       order::less));
+    static_assert(both(hi, std::numeric_limits<double>::quiet_NaN(),
+                       order::unordered));
+}
+
+TEST(run_time, mixed_nan_is_unordered) {
+    volatile double input = std::numeric_limits<double>::quiet_NaN();
+    const double nan = input;
+    EXPECT_FALSE(md::core::cmp_equal(1, nan));
+    EXPECT_TRUE(md::core::cmp_not_equal(1, nan));
+    EXPECT_FALSE(md::core::cmp_less(1, nan));
+    EXPECT_FALSE(md::core::cmp_less_equal(1, nan));
+    EXPECT_FALSE(md::core::cmp_greater(nan, 1));
+    EXPECT_FALSE(md::core::cmp_greater_equal(nan, 1));
 }

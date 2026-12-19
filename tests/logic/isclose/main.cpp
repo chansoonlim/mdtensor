@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -291,4 +292,59 @@ TEST(IsCloseInteger, MixedSignsAndExtremeValues) {
     static_assert(md::isclose(lo, hi, 2u, 0u));
     static_assert(md::isclose(hi, lo, 3u, 0u));
     static_assert(!md::isclose(hi, lo, 2u, 0u));
+}
+
+TEST(IsClose, MixedIntegerAndFloatingPoint) {
+    constexpr std::int32_t x = (1 << 24) + 1;
+    constexpr std::int64_t y = (std::int64_t{1} << 53) + 1;
+    static_assert(!md::isclose(x, 0x1p24f, 0., 0.));
+    static_assert(!md::isclose(0x1p24f, x, 0., 0.5));
+    static_assert(md::isclose(x, 0x1p24f, 0., 1.));
+    static_assert(!md::isclose(y, 0x1p53, 0., 0.));
+    static_assert(!md::isclose(0x1p53, y, 0., 0.5));
+    static_assert(md::isclose(y, 0x1p53, 0., 1.));
+}
+
+TEST(IsCloseInteger, FloatingToleranceAtIntegerBoundary) {
+    constexpr auto n = std::int64_t{1} << 53;
+    constexpr auto hi = std::numeric_limits<std::uint64_t>::max();
+    static_assert(!md::isclose(n + 1, 0, 0, n));
+    static_assert(!md::isclose(n + 1, 0, 0., n));
+    static_assert(!md::isclose(n + 1, 0, 0., 0x1p53));
+    static_assert(md::isclose(n, 0, 0., 0x1p53));
+    static_assert(!md::isclose(hi, -1, 0., hi));
+    static_assert(md::isclose(hi - 1, -1, 0., hi));
+    static_assert(!md::isclose(hi, -2, 0., 0x1p64));
+    static_assert(!md::isclose(-1, 0x1p53, 0., n));
+    static_assert(!md::isclose(hi, 0x1p64, 0., 0.5));
+    static_assert(md::isclose(hi, 0x1p64, 0., 1.));
+}
+
+TEST(IsCloseInteger, RelativeToleranceAtIntegerBoundary) {
+    constexpr auto n = std::numeric_limits<std::int64_t>::max() - 2;
+    constexpr auto x = static_cast<std::uint64_t>(n) * 2 + 1;
+    // Distance exceeds 3*n by one, even though both round to the same value.
+    static_assert(!md::isclose(x, -n, 3, 0));
+    static_assert(!md::isclose(x, -n, 3., 0.));
+    static_assert(md::isclose(x, -n, 3., 1.));
+    static_assert(!md::isclose(-(n / 2) - 1, n, 1.5, 0.));
+
+    // The stored double 0.3 is just below 3/10. Multiplication alone
+    // rounds the threshold up to the observed integer distance.
+    constexpr std::int64_t ref = 2950741774321840LL;
+    constexpr std::int64_t val = 2065519242025288LL;
+    static_assert(!md::isclose(val, ref, 0.3, 0.));
+    EXPECT_FALSE(md::isclose(val, ref, 0.3, 0.));
+}
+
+TEST(IsClose, BroadcastInputsToOutput) {
+    const auto x = md::ones<int>(1);
+    auto out = md::zeros<bool>(2);
+    static_cast<void>(md::isclose(x, 1, 0., 0., out));
+    EXPECT_TRUE(out(0));
+    EXPECT_TRUE(out(1));
+
+    const auto longer = md::ones<int>(3);
+    EXPECT_THROW(static_cast<void>(md::isclose(longer, 1, 0., 0., out)),
+                 std::invalid_argument);
 }
