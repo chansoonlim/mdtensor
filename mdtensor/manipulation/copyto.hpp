@@ -9,6 +9,10 @@
 
 #pragma once
 
+#include <optional>
+#include <type_traits>
+#include <utility>
+
 #include "../core/core.hpp"
 
 namespace mdtensor {
@@ -32,23 +36,27 @@ constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename where_t = std::nullopt_t>
-constexpr void copyto(auto &&dst, auto &&src,
-                      where_t &&where = where_t{std::nullopt}) {
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+constexpr void copyto(core::ufunc_destination_c auto &&dst,
+                      core::arithmetic_tensor_c auto &&src,
+                      where_t &&where = where_t{std::nullopt})
+    requires core::same_kind_cast_c<
+        core::calc_type_t<dtype, decltype(src)>,
+        typename core::output_view_t<decltype(dst)>::value_type>
+{
     const auto dst_mds = core::to_mdspan(std::forward<decltype(dst)>(dst));
     const auto src_mds =
         core::to_const_mdspan(std::forward<decltype(src)>(src));
 
-    using calc_t =
-        core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
-
-    // The common batch path checks the destination shape in every mode.
+    // Copy directly unless an intermediate dtype was explicitly requested.
+    // A common dtype could round mixed int64/uint64 through double.
     constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
     core::elementwise_batch<backend, policy, true>(
         [](auto &&...elems) {
-            ufunc::copyto_ufunc<calc_t>(
+            ufunc::copyto_ufunc<dtype>(
                 std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,

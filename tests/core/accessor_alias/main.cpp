@@ -81,12 +81,12 @@ template <typename T> void check_reduction() {
 
     using Row = md::extents<std::size_t, 2>;
     md::tensor<int, Row> out{};
-    static_cast<void>(md::sum(in, rows, md::noalias(out)));
+    static_cast<void>(md::sum<int>(in, rows, md::noalias(out)));
     EXPECT_EQ(out(0), 4);
     EXPECT_EQ(out(1), 6);
 
     md::mdspan<int, Row> last(data + 3, Row{});
-    static_cast<void>(md::sum(in, rows, last));
+    static_cast<void>(md::sum<int>(in, rows, last));
     EXPECT_EQ(last(0), 4);
     EXPECT_EQ(last(1), 6);
 }

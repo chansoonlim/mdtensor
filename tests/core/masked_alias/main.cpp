@@ -94,7 +94,7 @@ constexpr bool sum_with_initial() {
     const md::mdspan<int, Matrix> in(a);
     const md::mdspan<int, Row> out(a + 2);
 
-    static_cast<void>(md::sum(in, rows, out, 5, mask));
+    static_cast<void>(md::sum<int>(in, rows, out, 5, mask));
     return out(0) == 10 && out(1) == 9;
 }
 

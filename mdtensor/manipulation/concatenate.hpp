@@ -140,9 +140,12 @@ template <std::int64_t axis = 0, typename dtype = void>
 
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
-                 copyto(core::submdspan_from_left<baxis>(
-                            out, core::stdex::extent_slice{offset, extent, 1}),
-                        in);
+                 // The caller may explicitly request a conversion such as
+                 // concatenate<0, bool> on integer tensors.
+                 copyto<value_t>(core::submdspan_from_left<baxis>(
+                                     out, core::stdex::extent_slice{
+                                              offset, extent, 1}),
+                                 in);
 
                  offset += extent;
              })(),

@@ -41,7 +41,7 @@ TEST(ReduceAlias, SumIntoUnreadRow) {
     tensor<int, 2, 2> a{{1, 2, 3, 4}};
     auto out = md::submdspan(a, 1, md::full_extent);
 
-    const auto result = md::sum(a, rows, out);
+    const auto result = md::sum<int>(a, rows, out);
 
     EXPECT_EQ(result.data_handle(), out.data_handle());
     EXPECT_MD_EQ(a, (tensor<int, 2, 2>{{1, 2, 4, 6}}));
@@ -51,7 +51,7 @@ TEST(ReduceAlias, BeforeInitialFill) {
     tensor<int, 2, 2> a{{1, 2, 3, 4}};
     auto out = md::submdspan(a, 1, md::full_extent);
 
-    static_cast<void>(md::sum(a, rows, out, a(1, 0)));
+    static_cast<void>(md::sum<int>(a, rows, out, a(1, 0)));
 
     EXPECT_MD_EQ(out, (tensor<int, 2>{{7, 9}}));
 }
@@ -60,7 +60,7 @@ TEST(ReduceAlias, BroadcastWhereIsOutput) {
     const tensor<int, 2, 2> a{{0, 0, 5, 8}};
     tensor<int, 2> mask{{1, 0}};
 
-    static_cast<void>(md::sum(a, rows, mask, 0, mask));
+    static_cast<void>(md::sum<int>(a, rows, mask, 0, mask));
 
     EXPECT_MD_EQ(mask, (tensor<int, 2>{{5, 0}}));
 }
@@ -70,14 +70,14 @@ TEST(ReduceAlias, StridedKeepdims) {
     auto out =
         md::submdspan(a, md::slice<1, 2>{}, md::full_extent, md::slice<1, 2>{});
 
-    static_cast<void>(md::sum<void, true>(a, std::index_sequence<0, 2>{}, out));
+    static_cast<void>(md::sum<int, true>(a, std::index_sequence<0, 2>{}, out));
 
     EXPECT_MD_EQ(out, (tensor<int, 1, 2, 1>{{14, 22}}));
 }
 
 TEST(ReduceAlias, FullReductionIntoLastElement) {
     tensor<int, 3> a{{1, 2, 4}};
-    static_cast<void>(md::sum(a, std::index_sequence<>{}, a(2)));
+    static_cast<void>(md::sum<int>(a, std::index_sequence<>{}, a(2)));
     EXPECT_EQ(a(2), 7);
 
     tensor<bool, 2> b{{false, true}};
@@ -130,10 +130,10 @@ TEST(ReduceAlias, EmptyInput) {
     const auto a = md::zeros<int>(md::dims<2>{0, 2});
     tensor<int, 2> out{{4, 5}};
 
-    static_cast<void>(md::sum(a, rows, out, 3));
+    static_cast<void>(md::sum<int>(a, rows, out, 3));
     EXPECT_MD_EQ(out, (tensor<int, 2>{{3, 3}}));
 
-    static_cast<void>(md::sum(a, rows, out));
+    static_cast<void>(md::sum<int>(a, rows, out));
     EXPECT_MD_EQ(out, (tensor<int, 2>{{0, 0}}));
 }
 
@@ -142,9 +142,9 @@ TEST(ReduceAlias, ExplicitModes) {
     auto row = md::submdspan(a, 1, md::full_extent);
     tensor<int, 2> out{};
 
-    static_cast<void>(md::sum(a, rows, md::noalias(out)));
+    static_cast<void>(md::sum<int>(a, rows, md::noalias(out)));
     static_cast<void>(
-        md::sum<void, false, md::Backend::NATIVE, md::AliasMode::ALWAYS_COPY>(
+        md::sum<int, false, md::Backend::NATIVE, md::AliasMode::ALWAYS_COPY>(
             a, rows, row));
 
     EXPECT_MD_EQ(out, (tensor<int, 2>{{4, 6}}));
@@ -167,7 +167,7 @@ TEST(ReduceAlias, ParallelSharedInputAndMask) {
     out(2) = 0;
 
     static_cast<void>(
-        md::sum<void, false, md::Backend::OPENMP>(a, rows, out, 0, out));
+        md::sum<int, false, md::Backend::OPENMP>(a, rows, out, 0, out));
 
     for (std::size_t i = 0; i < out.extent(0); i++) {
         EXPECT_EQ(out(i), i == 2 ? 0 : 3);

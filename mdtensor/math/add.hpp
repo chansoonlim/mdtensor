@@ -49,13 +49,23 @@ add_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto add(const core::arithmetic_tensor_c auto &in1,
                                  const core::arithmetic_tensor_c auto &in2,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
+                                 const where_t &where = std::nullopt)
+    requires (std::is_void_v<dtype> ||
+              (core::same_kind_cast_c<core::calc_type_t<void, decltype(in1)>,
+                                      dtype> &&
+               core::same_kind_cast_c<core::calc_type_t<void, decltype(in2)>,
+                                      dtype>)) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
     const auto in1_mds = core::ufunc_input(in1);
     const auto in2_mds = core::ufunc_input(in2);
     const auto where_mds = core::ufunc_input(where);

@@ -9,6 +9,10 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -99,3 +103,45 @@ TEST(compile_time, 3) {
         {0, 2, 4, 3, 5, 7, 6, 8, 10}};
     STATIC_ASSERT_MD_EQ(out, expected);
 }
+
+namespace {
+template <typename D, typename A, typename B, typename Out = std::nullopt_t,
+          typename Mask = std::nullopt_t>
+concept can_add = requires(const A &a, const B &b, Out &&out, const Mask &mask) {
+    md::add<D>(a, b, std::forward<Out>(out), mask);
+};
+
+TEST(AddDtype, ExplicitDtypeUsesSameKindInputs) {
+    // NumPy 2.3.5, np.add(float64, float64, dtype=int32) raises TypeError.
+    static_assert(!can_add<std::int32_t, double, double>);
+    static_assert(!can_add<std::int32_t, int, float>);
+    static_assert(!can_add<std::int32_t, float, int>);
+    static_assert(!can_add<unsigned, int, unsigned>);
+    static_assert(!can_add<bool, bool, int>);
+    static_assert(!can_add<std::nullptr_t, int, int>);
+    static_assert(!can_add<void, int, int, int &, std::index_sequence<0>>);
+    static_assert(can_add<std::int8_t, int, std::uint8_t>);
+    static_assert(can_add<float, double, int>);
+    static_assert(can_add<bool, bool, bool>);
+    static_assert(md::add<int>(static_cast<int>(1.7), static_cast<int>(1.7)) == 2);
+    EXPECT_EQ(md::add<std::int8_t>(130, 1), -125);
+}
+
+TEST(AddDtype, RequiresWritableCompatibleOutput) {
+    using Row = md::tensor<float, md::extents<std::size_t, 2>>;
+    using Tagged = decltype(md::noalias(std::declval<Row &>()));
+    static_assert(can_add<void, Row, float, Row &>);
+    static_assert(can_add<void, Row, float, Tagged>);
+    static_assert(!can_add<void, Row, double, Row &>);
+    static_assert(!can_add<void, Row, double, Tagged>);
+    static_assert(!can_add<void, Row, float, const Row &>);
+    static_assert(!can_add<void, Row, float, Row>);
+    static_assert(!can_add<void, double, double, float &>);
+    static_assert(!can_add<void, float, float, const double &>);
+
+    // A double destination cannot recover a value rounded in float32.
+    double wide = 0.;
+    static_cast<void>(md::add<float>(16777216., 1., md::noalias(wide)));
+    EXPECT_EQ(wide, 16777216.);
+}
+} // namespace

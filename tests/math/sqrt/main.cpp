@@ -9,6 +9,10 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -76,3 +80,32 @@ TEST(compile_time, 2) {
          std::numeric_limits<value_t>::infinity()}};
     STATIC_ASSERT_MD_ALLCLOSE(x_sqrt, expected, 1e-05, 1e-08, true);
 }
+
+namespace {
+template <typename D, typename In, typename Out = std::nullopt_t>
+concept can_sqrt = requires(const In &in, Out &&out) {
+    md::sqrt<D>(in, std::forward<Out>(out));
+};
+
+TEST(SqrtDtype, ExplicitDtypeRequiresFloatingPoint) {
+    // NumPy 2.3.5, np.sqrt(int32(2), dtype=int32) raises TypeError.
+    static_assert(!can_sqrt<std::int32_t, int>);
+    static_assert(!can_sqrt<bool, double>);
+    static_assert(can_sqrt<void, std::int32_t>);
+    static_assert(can_sqrt<float, double>);
+    static_assert(std::is_same_v<decltype(md::sqrt(std::int32_t{2})), double>);
+    static_assert(md::sqrt<double>(2) > 1.4);
+    EXPECT_DOUBLE_EQ(md::sqrt<double>(2), 1.4142135623730951);
+}
+
+TEST(SqrtDtype, ConstrainsStorageUsingTheFloatingResult) {
+    static_assert(!can_sqrt<std::nullptr_t, int>);
+    static_assert(!can_sqrt<void, std::int32_t, std::int32_t &>);
+    static_assert(!can_sqrt<void, std::int32_t, float &>);
+    static_assert(!can_sqrt<void, float, const double &>);
+    static_assert(can_sqrt<float, double, double &>);
+    double wide = 0.;
+    static_cast<void>(md::sqrt<float>(2., md::always_copy(wide)));
+    EXPECT_EQ(wide, static_cast<double>(md::sqrt<float>(2.)));
+}
+} // namespace

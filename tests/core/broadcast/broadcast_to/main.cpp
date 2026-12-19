@@ -146,7 +146,7 @@ TEST(BroadcastTo, WherePreservesOriginAcrossAliasModes) {
     EXPECT_TRUE(md::any(x, mask));
 
     constexpr auto axis = std::index_sequence<0>{};
-    int out = 0;
+    std::intptr_t out = 0;
     static_cast<void>(md::sum(x, axis, md::noalias(out), 0, mask));
     EXPECT_EQ(out, 5);
     out = 0;

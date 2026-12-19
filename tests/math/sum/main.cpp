@@ -9,6 +9,13 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -18,6 +25,8 @@
 #endif
 
 namespace md = mdtensor;
+using default_int_sum_t = std::conditional_t<
+    (sizeof(int) < sizeof(std::intptr_t)), std::intptr_t, int>;
 
 TEST(run_time, 1) {
     using value_t = double;
@@ -49,7 +58,8 @@ TEST(run_time, 3) {
         md::tensor<value_t, md::dims<1>>{{0, 1, 0, 5}, md::dims<1>{4}};
     const auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 default_int_sum_t>);
 
     EXPECT_EQ(b, 6);
 }
@@ -62,7 +72,8 @@ TEST(run_time, 4) {
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
     const auto b = md::sum(a, std::index_sequence<0>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
+    static_assert(std::is_same_v<typename decltype(b)::value_type,
+                                 default_int_sum_t>);
 
     const md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 6}};
     EXPECT_MD_EQ(b, expected);
@@ -76,7 +87,8 @@ TEST(run_time, 5) {
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
     const auto b = md::sum(a, std::index_sequence<1>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
+    static_assert(std::is_same_v<typename decltype(b)::value_type,
+                                 default_int_sum_t>);
 
     const md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 5}};
     EXPECT_MD_EQ(b, expected);
@@ -105,9 +117,11 @@ TEST(run_time, 7) {
     const auto a = md::ones<value_t>(128);
     const auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 std::intptr_t>);
 
-    EXPECT_EQ(b, -128);
+    EXPECT_EQ(b, 128);
+    EXPECT_EQ(md::sum<value_t>(a), -128);
 }
 
 TEST(run_time, 8) {
@@ -116,7 +130,8 @@ TEST(run_time, 8) {
     const auto a = md::tensor<value_t, md::dims<1>>{{10}, md::dims<1>{1}};
     const auto b = md::sum(a, 5);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 default_int_sum_t>);
 
     EXPECT_EQ(b, 15);
 }
@@ -154,7 +169,8 @@ TEST(compile_time, 3) {
         md::tensor<value_t, md::extents<index_t, 4>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 default_int_sum_t>);
 
     static_assert(b == 6);
 }
@@ -167,7 +183,8 @@ TEST(compile_time, 4) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a, std::index_sequence<0>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
+    static_assert(std::is_same_v<typename decltype(b)::value_type,
+                                 default_int_sum_t>);
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 6}};
     STATIC_ASSERT_MD_EQ(b, expected);
@@ -181,7 +198,8 @@ TEST(compile_time, 5) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a, std::index_sequence<1>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
+    static_assert(std::is_same_v<typename decltype(b)::value_type,
+                                 default_int_sum_t>);
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 5}};
     STATIC_ASSERT_MD_EQ(b, expected);
@@ -210,9 +228,11 @@ TEST(compile_time, 7) {
     constexpr auto a = md::ones<value_t>(md::extents<index_t, 128>{});
     constexpr auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 std::intptr_t>);
 
-    static_assert(b == -128);
+    static_assert(b == 128);
+    static_assert(md::sum<value_t>(a) == -128);
 }
 
 TEST(compile_time, 8) {
@@ -222,7 +242,107 @@ TEST(compile_time, 8) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 1>>{{10}};
     constexpr auto b = md::sum(a, 5);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>, value_t>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
+                                 default_int_sum_t>);
 
     static_assert(b == 15);
 }
+
+namespace {
+template <typename T, std::size_t... shape>
+using Fixed = md::tensor<T, md::extents<std::size_t, shape...>>;
+
+constexpr auto last = std::integer_sequence<int, -1>{};
+
+template <typename Dtype, typename Input, typename Output>
+concept CanSumInto = requires(const Input &x, Output &&out) {
+    md::sum<Dtype>(x, last, std::forward<Output>(out));
+};
+
+TEST(SumDtype, OutputMustAcceptTheAccumulator) {
+    using Bytes = Fixed<std::int8_t, 3>;
+    using Flags = Fixed<bool, 3>;
+    using Narrow = decltype(md::noalias(std::declval<std::int8_t &>()));
+    static_assert(!CanSumInto<void, Bytes, std::int8_t &>);
+    static_assert(!CanSumInto<void, Bytes, Narrow>);
+    static_assert(CanSumInto<void, Bytes, std::intptr_t &>);
+    static_assert(CanSumInto<std::int8_t, Bytes, std::int8_t &>);
+    static_assert(CanSumInto<std::int8_t, Bytes, Narrow>);
+    static_assert(CanSumInto<std::intptr_t, Bytes, std::intptr_t &>);
+    static_assert(!CanSumInto<std::intptr_t, Bytes, std::int8_t &>);
+    static_assert(!CanSumInto<std::intptr_t, Bytes, Narrow>);
+    static_assert(!CanSumInto<void, Bytes, const std::int8_t &>);
+    static_assert(!CanSumInto<void, Bytes, std::int8_t>);
+    static_assert(CanSumInto<void, Flags, std::intptr_t &>);
+    static_assert(!CanSumInto<void, Flags, bool &>);
+    static_assert(CanSumInto<bool, Flags, bool &>);
+}
+
+TEST(SumDtype, DefaultNeverNarrowsAnInteger) {
+    static_assert(std::is_same_v<decltype(md::sum(std::intptr_t{1})),
+                                 std::intptr_t>);
+    static_assert(std::is_same_v<decltype(md::sum(std::uintptr_t{1})),
+                                 std::uintptr_t>);
+    static_assert(std::is_same_v<decltype(md::sum(std::int64_t{1})),
+                                 std::int64_t>);
+    static_assert(std::is_same_v<decltype(md::sum(std::uint64_t{1})),
+                                 std::uint64_t>);
+    constexpr Fixed<std::uint16_t, 2> x{{65535, 1}};
+    static_assert(md::sum(x) == 65536);
+    static_assert(md::sum<std::uint16_t>(x) == 0);
+}
+
+TEST(SumDtype, WideByDefaultAndNarrowOnRequest) {
+    // NumPy 2.3.5, axis=-1, initial=5, where=[True, False, True].
+    // Signed int8 and unsigned uint8 widen independently. An explicit
+    // accumulator reproduces NumPy's dtype=x.dtype behavior.
+    constexpr Fixed<bool, 3> mask{{true, false, true}};
+    constexpr Fixed<std::int8_t, 2, 3> x{{120, 99, 5, 110, 88, 18}};
+    constexpr auto narrow =
+        md::sum<std::int8_t>(x, last, std::nullopt, 5, mask);
+    constexpr auto wide = md::sum(x, last, std::nullopt, 5, mask);
+    static_assert(std::is_same_v<typename decltype(narrow)::value_type,
+                                 std::int8_t>);
+    static_assert(std::is_same_v<typename decltype(wide)::value_type,
+                                 std::intptr_t>);
+    STATIC_ASSERT_MD_EQ(narrow, (Fixed<std::int8_t, 2>{{-126, -123}}));
+    STATIC_ASSERT_MD_EQ(wide, (Fixed<std::intptr_t, 2>{{130, 133}}));
+
+    const md::tensor<std::uint8_t, md::dims<2>> y{
+        {250, 99, 5, 247, 88, 18}, 2, 3};
+    const auto bytes = md::sum<std::uint8_t>(y, last, std::nullopt, 5, mask);
+    const auto counts = md::sum(y, last, std::nullopt, 5, mask);
+    static_assert(std::is_same_v<typename decltype(bytes)::value_type,
+                                 std::uint8_t>);
+    static_assert(std::is_same_v<typename decltype(counts)::value_type,
+                                 std::uintptr_t>);
+    EXPECT_MD_EQ(bytes, (Fixed<std::uint8_t, 2>{{4, 14}}));
+    EXPECT_MD_EQ(counts, (Fixed<std::uintptr_t, 2>{{260, 270}}));
+
+    Fixed<std::uintptr_t, 2> out{};
+    const auto view = md::sum(y, last, md::noalias(out), 5, mask);
+    EXPECT_EQ(view.data_handle(), out.data());
+    EXPECT_MD_EQ(out, counts);
+    static_cast<void>(md::sum<std::uint8_t>(y, last, out, 5, mask));
+    EXPECT_MD_EQ(out, bytes);
+}
+
+TEST(SumDtype, FloatingOutputConvertsOnlyCompletedIntegerSums) {
+    // 2^53 + 1 rounds in double, even though the final sums are exact.
+    constexpr auto n = std::int64_t{1} << 53;
+    constexpr Fixed<std::int64_t, 2, 3> x{{n, 1, -n, -n, -1, n}};
+    constexpr auto expected = md::sum(x, last);
+    static_assert(expected(0) == 1 && expected(1) == -1);
+    Fixed<double, 2> out{};
+    static_cast<void>(md::sum(x, last, out));
+    EXPECT_MD_EQ(out, expected);
+
+    constexpr auto scalar = [=] {
+        double value = 0.;
+        static_cast<void>(md::sum(Fixed<std::int64_t, 3>{{n, 1, -n}},
+                                  last, value));
+        return value;
+    }();
+    static_assert(scalar == 1.);
+}
+} // namespace

@@ -7,7 +7,9 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "tests/common/gtest.hpp"
+#include "tests/common/cmath.hpp"
+
+#include <limits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -66,55 +68,51 @@ TEST(run_time, 3) {
     ASSERT_MD_ALLCLOSE(out, expected);
 }
 
-#ifdef REAL_GCC // NOTE: std::cos is not constexpr in clang 16.
-
-TEST(compile_time, 1) {
+TEST(static_input, 1) {
     using value_t = double;
     using index_t = std::size_t;
 
-    constexpr auto x = md::tensor<int, md::extents<index_t, 4>>{{-1, 1, 1, -1}};
-    constexpr auto y = md::tensor<int, md::extents<index_t, 4>>{{-1, -1, 1, 1}};
-    constexpr auto out = md::rad2deg(md::atan2<value_t>(y, x));
-
-    std::cout << "out: " << md::to_string(out) << std::endl;
-
-    constexpr md::tensor<double, md::extents<index_t, 4>> expected{
+    using input_t = md::tensor<int, md::extents<index_t, 4>>;
+    static constexpr input_t x{{-1, 1, 1, -1}};
+    static constexpr input_t y{{-1, -1, 1, 1}};
+    static constexpr md::tensor<double, md::extents<index_t, 4>> expected{
         {-135., -45., 45., 135.}};
-    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
+
+    md_test::check_cmath([] { return std::atan2(1., -1.); }, [] {
+        const auto out = md::rad2deg(md::atan2<value_t>(y, x));
+        return md_test::compare<md_test::op::close>(out, expected).passed();
+    });
 }
 
-TEST(compile_time, 2) {
+TEST(static_input, 2) {
     using value_t = double;
     using index_t = std::size_t;
 
-    constexpr auto y = md::tensor<value_t, md::extents<index_t, 2>>{{1., -1.}};
-    constexpr auto x = md::tensor<value_t, md::extents<index_t, 2>>{{0., 0.}};
-    constexpr auto out = md::atan2(y, x);
-
-    std::cout << "out: " << md::to_string(out) << std::endl;
-
-    constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
+    using input_t = md::tensor<value_t, md::extents<index_t, 2>>;
+    static constexpr input_t y{{1., -1.}};
+    static constexpr input_t x{{0., 0.}};
+    static constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
         {1.57079633, -1.57079633}};
-    STATIC_ASSERT_MD_ALLCLOSE(out, expected);
+
+    md_test::check_cmath([] { return std::atan2(1., 0.); }, [] {
+        const auto out = md::atan2(y, x);
+        return md_test::compare<md_test::op::close>(out, expected).passed();
+    });
 }
 
-TEST(compile_time, 3) {
+TEST(static_input, 3) {
     using value_t = double;
     using index_t = std::size_t;
 
-    constexpr auto y = md::tensor<value_t, md::extents<index_t, 3>>{
-        {0., 0., std::numeric_limits<value_t>::infinity()}};
-    constexpr auto x = md::tensor<value_t, md::extents<index_t, 3>>{
-        {0., -0., std::numeric_limits<value_t>::infinity()}};
-
-    // NOTE: atan2(+Inf, +Inf) is not a constant expression.
-    const auto out = md::atan2(y, x);
-
-    std::cout << "out: " << md::to_string(out) << std::endl;
-
-    const md::tensor<value_t, md::extents<index_t, 3>> expected{
+    using input_t = md::tensor<value_t, md::extents<index_t, 3>>;
+    constexpr auto inf = std::numeric_limits<value_t>::infinity();
+    static constexpr input_t y{{0., 0., inf}};
+    static constexpr input_t x{{0., -0., inf}};
+    static constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {0., 3.14159265, 0.78539816}};
-    ASSERT_MD_ALLCLOSE(out, expected);
-}
 
-#endif
+    md_test::check_cmath([] { return std::atan2(inf, inf); }, [] {
+        const auto out = md::atan2(y, x);
+        return md_test::compare<md_test::op::close>(out, expected).passed();
+    });
+}

@@ -64,7 +64,7 @@ TEST(BoolCount, MaskedAxesInitialAndKeepdims) {
     EXPECT_EQ(out(1), 6);
 }
 
-TEST(BoolCount, ExplicitDtypeAndNonBooleanSumsKeepTheirSemantics) {
+TEST(BoolCount, ExplicitDtypeOverridesIntegerPromotion) {
     const md::tensor<bool, md::dims<2>> mask{
         {false, false, true, true}, md::dims<2>{2, 2}};
     static_assert(std::is_same_v<decltype(md::sum<bool>(mask)), bool>);
@@ -76,8 +76,11 @@ TEST(BoolCount, ExplicitDtypeAndNonBooleanSumsKeepTheirSemantics) {
     EXPECT_TRUE(flags(1));
 
     const auto bytes = md::ones<std::int8_t>(128);
-    static_assert(std::is_same_v<decltype(md::sum(bytes)), std::int8_t>);
-    EXPECT_EQ(md::sum(bytes), -128);
+    static_assert(std::is_same_v<decltype(md::sum(bytes)), Count>);
+    EXPECT_EQ(md::sum(bytes), 128);
+    static_assert(std::is_same_v<decltype(md::sum<std::int8_t>(bytes)),
+                                 std::int8_t>);
+    EXPECT_EQ(md::sum<std::int8_t>(bytes), -128);
 }
 
 TEST(BoolCount, InitialUsesAccumulatorTypeBeforeWidening) {

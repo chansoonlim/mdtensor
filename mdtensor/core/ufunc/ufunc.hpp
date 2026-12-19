@@ -11,6 +11,7 @@
 
 #include <concepts>
 #include <type_traits>
+#include <utility>
 
 #include "batch.hpp"
 #include "common_value_type.hpp"
@@ -25,6 +26,21 @@ namespace mdtensor::core {
     return unwrap_scalar(view);
 }
 
+template <typename T>
+concept ufunc_dtype_c = std::same_as<T, void> || std::is_arithmetic_v<T>;
+
+template <typename T>
+concept ufunc_optional_input_c = nullopt_t_c<T> || arithmetic_tensor_c<T>;
+
+// NumPy same_kind for the real arithmetic types supported here. Width can
+// decrease within a kind. This is separate from the ufunc out constraint.
+template <typename From, typename To>
+concept same_kind_cast_c =
+    arithmetic_c<From> && arithmetic_c<To> &&
+    (bool_c<From> || floating_c<To> ||
+     (integral_c<From> && !bool_c<To> &&
+      (std::is_unsigned_v<From> || std::is_signed_v<To>)));
+
 // Compound assignment must satisfy the same precision rule as resolve_output.
 template <typename out_t, typename result_t>
 concept ufunc_assignable_c =
@@ -32,5 +48,22 @@ concept ufunc_assignable_c =
     !std::is_const_v<typename out_t::element_type> &&
     std::same_as<promote_type_t<result_t, typename out_t::value_type>,
                  typename out_t::value_type>;
+
+// Inspect the underlying view so a tagged destination has exactly the same
+// element and precision requirements as an untagged one.
+template <typename T>
+using output_view_t = decltype(core::to_mdspan(std::declval<T>()));
+
+template <typename T>
+concept ufunc_destination_c =
+    (writable_output_c<T &&> || alias_output_c<T>) &&
+    arithmetic_md_c<output_view_t<T>> &&
+    !std::is_const_v<typename output_view_t<T>::element_type>;
+
+template <typename out_t, typename result_t>
+concept ufunc_output_c =
+    nullopt_t_c<out_t> ||
+    (ufunc_destination_c<out_t> &&
+     ufunc_assignable_c<output_view_t<out_t>, result_t>);
 
 } // namespace mdtensor::core
