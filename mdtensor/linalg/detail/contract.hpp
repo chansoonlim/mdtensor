@@ -198,9 +198,25 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     return std::bit_cast<T>(static_cast<bits_t>(bits | (word(negative) << sign)));
 }
 
-// A finite binary32 product is exact in binary64. Check for lost addends
-// with TwoSum before paying for integer accumulation. In particular, an
-// exactly orthogonal pair often needs no correction at all.
+// In the normal binary32 range, the rounding midpoint in the current
+// interval is obtained by replacing the bottom 29 binary64 fraction bits.
+// At a power of two the preceding interval can be half as wide. Reserve
+// a factor of two for that boundary. The subtraction is exact and no
+// trial float conversions can raise underflow or inexact exceptions.
+template <class Wide>
+constexpr bool same_float_rounding(Wide sum, Wide error) {
+    const Wide mag = sum < 0 ? -sum : sum;
+    if (mag < std::numeric_limits<float>::min() ||
+        mag > std::numeric_limits<float>::max()) return false;
+    constexpr std::uint64_t half = std::uint64_t{1} << 28;
+    const auto bits = std::bit_cast<std::uint64_t>(mag);
+    const auto mid = std::bit_cast<Wide>((bits & ~(2 * half - 1)) | half);
+    const Wide gap = mag > mid ? mag - mid : mid - mag;
+    return gap > 2 * error;
+}
+
+// A finite binary32 product is exact in binary64. Use TwoSum to bound
+// the actual lost addends before paying for integer accumulation.
 template <class Index>
 constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
 #if defined(__clang__)
@@ -213,19 +229,25 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
         return a;
 #endif
     };
-    double sum{};
+    double sum{}, lost{};
     for (Index i = 0; i < n; ++i) {
         const double a = static_cast<float>(x(i));
         const double b = static_cast<float>(y(i));
         const double term = a * b;
         const double next = rounded(sum + term);
         const double delta = rounded(next - sum);
-        if (delta != term || rounded(next - delta) != sum) {
-            return retry_product<float>(n, x, y, 0.f);
-        }
+        const double tail = rounded(rounded(sum - rounded(next - delta)) +
+                                    rounded(term - delta));
+        lost += tail < 0 ? -tail : tail;
         sum = next;
     }
-    return static_cast<float>(sum);
+    // Even the smallest nonzero residual is a multiple of 2^-298.
+    // For n*eps < 1/4 twice the rounded absolute sum bounds the loss.
+    if (lost == 0 || (n * std::numeric_limits<double>::epsilon() < 0.25 &&
+                      same_float_rounding(sum, 2 * lost))) {
+        return static_cast<float>(sum);
+    }
+    return retry_product<float>(n, x, y, 0.f);
 }
 
 // Float products and partial sums can overflow even when the final value
@@ -260,25 +282,26 @@ template <core::arithmetic_c T> class product_accumulator {
         }
     }
 
+    constexpr void merge(const product_accumulator &block)
+        requires std::same_as<T, float>
+    {
+        sum_ += block.sum_;
+        absolute_sum_ += block.absolute_sum_;
+    }
+
     template <class Index>
-    [[nodiscard]] constexpr T value(Index n, const auto &x, const auto &y) const {
+    [[nodiscard]] constexpr T value(Index n, const auto &x, const auto &y,
+                                    std::size_t depth = 0) const {
         if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
                       std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
-            // Enclose the true sum using the length and the rounded sum
-            // of magnitudes. If both ends round alike, cancellation and
-            // binary32 midpoints cannot affect the result. The factor 2
-            // covers rounding of the bound itself for n*eps < 1/4.
+            // Bound both sums by the longest path through the additions.
+            // Round the depth up to a power of two so computing the
+            // error bound only scales the sum of magnitudes exactly.
             if (n > 1 && absolute_sum_ != 0 && core::is_finite_value(sum_)) {
-                const double scale = n * std::numeric_limits<double>::epsilon();
-                const double error = 2 * scale * absolute_sum_;
-                // Compare encodings to distinguish two signed zeros. Do
-                // not overflow a trial conversion just to test the bound.
-                const auto bits = [](double v) {
-                    return std::bit_cast<std::uint32_t>(static_cast<T>(v));
-                };
-                const double mag = sum_ < 0 ? -sum_ : sum_;
-                if (scale >= 0.25 || mag + error > std::numeric_limits<T>::max() ||
-                    bits(sum_ - error) != bits(sum_ + error)) {
+                const double scale = 2 * std::numeric_limits<double>::epsilon() *
+                                     std::bit_floor(depth ? depth : std::size_t(n));
+                if (scale >= 0.25 ||
+                    !same_float_rounding(sum_, 2 * scale * absolute_sum_)) {
                     return refine_float_product(n, x, y);
                 }
             }
@@ -337,11 +360,11 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             return term;
         };
         // Dropping the sign bit gives an unsigned key ordered by magnitude.
-        // Tracking the largest product is independent of the ordered sum.
+        // Use products for short vectors and observed partial sums otherwise.
         using word = std::uint64_t;
         const auto key = [](T v) { return std::bit_cast<word>(v) << 1; };
         word peak{};
-        if (n < 8) {
+        if (n <= 8) {
             // Avoid a horizontal integer reduction for very short vectors.
             T largest{};
             for (Index i = 0; i < n; ++i) {
@@ -353,7 +376,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             peak = key(largest);
         } else {
             for (Index i = 0; i < n; ++i) {
-                peak = std::max(peak, key(add(i)));
+                add(i);
+                peak = std::max(peak, key(sum));
             }
         }
 
@@ -361,17 +385,19 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         // unsigned interval also excludes zero, subnormals, infinity and NaN.
         constexpr word normal = word{1} << 53;
         constexpr word infinity = 2047 * normal;
-        constexpr word gap = 26 * normal;
+        // A rounded product can be twice as large as the largest
+        // partial sum when a step changes sign.
+        const word gap = (n <= 8 ? 26 : 25) * normal;
         const word mag = key(sum);
         if (mag - normal < infinity - normal && (peak < gap || mag > peak - gap)) {
-            // Account for the growth of partial sums even at moderate
-            // lengths. The worst-case forward error scales as eps*n^2
-            // times the largest term. Reserve at least 20 reliable bits
-            // before accepting the ordinary sum on this estimate.
+            // If B bounds every rounded partial sum, the addition error
+            // is at most eps*B/2 and each rounded product has magnitude
+            // at most (2 + eps)*B. Thus 2*eps*n*B covers both roundings.
+            // Reserve 20 reliable bits without assuming quadratic growth.
             if (n <= 8) return sum;
             const T len = static_cast<T>(n);
-            const T scale = (0x1p20 * std::numeric_limits<T>::epsilon()) * len;
-            if (scale < 1 && std::bit_cast<T>(mag >> 1) / len >
+            const T scale = (0x1p21 * std::numeric_limits<T>::epsilon()) * len;
+            if (scale < 1 && std::bit_cast<T>(mag >> 1) >
                                  scale * std::bit_cast<T>(peak >> 1)) {
                 return sum;
             }
@@ -388,6 +414,25 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         return retry_product(n, x, y, sum);
     } else {
         product_accumulator<T> acc;
+        if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
+                      std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
+            // A two-level reduction bounds the error by the block length
+            // plus the number of blocks, even for million-element inputs.
+            constexpr std::size_t block = 256;
+            const auto len = std::size_t(n);
+            if (len > block) {
+                Index i = 0;
+                while (i < n) {
+                    product_accumulator<T> part;
+                    const auto count = std::min(block, len - std::size_t(i));
+                    for (std::size_t j = 0; j < count; ++j, ++i) {
+                        part.add(x(i), y(i));
+                    }
+                    acc.merge(part);
+                }
+                return acc.value(n, x, y, block + 1 + len / block);
+            }
+        }
         for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
         return acc.value(n, x, y);
     }

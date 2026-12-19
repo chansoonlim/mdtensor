@@ -106,6 +106,30 @@ TEST(compile_time, 3) {
     static_assert(!md::linalg::inv(a).second);
 }
 
+TEST(Inverse, SingletonColumnRecoversTheOriginalRowOrder) {
+    using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    constexpr M a{{1, 2, 0, 2, 1, 0, 3, 2, 3}};
+    constexpr M scaled{{-3, 6, 0, 6, -3, 0, -1, -4, 3}};
+    constexpr auto result = md::linalg::inv(a);
+    static_assert(result.second && result.first(0, 2) == 0 &&
+                  result.first(1, 2) == 0);
+    for (int col : {0, 1, 2}) {
+        auto m = a;
+        auto expected = scaled;
+        for (int i = 0; i < 3; ++i) {
+            std::swap(m(i, col), m(i, 2));
+            std::swap(expected(col, i), expected(2, i));
+        }
+        const auto [v, valid] = md::linalg::inv(m, m);
+        ASSERT_TRUE(valid);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                EXPECT_NEAR(v(i, j), expected(i, j) / 9., 1.e-14);
+            }
+        }
+    }
+}
+
 TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     // NumPy 2.3.5. Both matrices have condition number one. Subnormals
     // require gradual underflow, which some fast-math environments disable.

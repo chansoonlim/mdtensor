@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -401,6 +402,67 @@ TEST(Contraction, RoundDirectlyToFloatAtMidpoints) {
     // The same rounding hazard needs no large leading cancellation.
     constexpr Fixed<float, 3> a{{1, 0x1p-24f, 0x1p-54f}}, b{{1, 1, 1}};
     static_assert(md::dot(a, b) == 0x1.000002p0f);
+}
+
+TEST(Contraction, FloatRoundingChecksDoNotRaiseExceptions) {
+#if defined(FE_UNDERFLOW) && defined(FE_INEXACT)
+    const volatile float one = 1.f;
+    const Fixed<float, 2> y{{one, one}};
+    for (float v : {1.f, 0x1p-120f}) {
+        const Fixed<float, 2> x{{v, v == 1.f ? v : -v}};
+        std::fenv_t saved;
+        if (std::feholdexcept(&saved) != 0) GTEST_SKIP();
+        const volatile float result = md::dot(x, y);
+        const auto raised = std::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
+        ASSERT_EQ(std::fesetenv(&saved), 0);
+        EXPECT_EQ(raised, 0);
+        EXPECT_EQ(result, v == 1.f ? 2.f : 0.f);
+    }
+#else
+    GTEST_SKIP();
+#endif
+}
+
+template <class T> struct CountingReader {
+    using offset_policy = CountingReader;
+    using element_type = const T;
+    using reference = T;
+    using data_handle_type = const T *;
+    std::size_t *reads;
+    T access(const T *p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    const T *offset(const T *p, std::size_t i) const { return p + i; }
+};
+
+TEST(Contraction, LongAlternatingDotKeepsOnePass) {
+    // Count source reads instead of imposing a timing threshold.
+    const auto check = []<class T>(std::size_t n) {
+        using Shape = md::dims<1>;
+        using View = md::mdspan<const T, Shape, md::core::stdex::layout_right,
+                                CountingReader<T>>;
+        auto x = md::full(Shape{n}, T{1});
+        const auto y = md::full(Shape{n}, T{1});
+        if constexpr (std::same_as<T, float>) {
+            // A lost addend is far too small to affect float rounding.
+            x(1) = 0x1p-55f;
+            for (std::size_t i = 2; i < n; i += 2) x(i) = -1;
+        } else {
+            // Padding a bounded partial sum with zero changes no product.
+            for (std::size_t i = 1; i < n; i += 2) x(i) = -1;
+            if (n % 2 == 0) x(n - 1) = 0;
+        }
+        std::size_t reads = 0;
+        const View a(x.data(), typename View::mapping_type{Shape{n}},
+                     CountingReader<T>{&reads});
+        EXPECT_EQ(md::dot(a, y), T{1});
+        EXPECT_EQ(reads, n);
+    };
+    check.template operator()<float>(8192);
+    check.template operator()<float>(8194);
+    check.template operator()<double>(65535);
+    check.template operator()<double>(65536);
 }
 
 TEST(Contraction, AccumulationErrorGrowsWithLength) {

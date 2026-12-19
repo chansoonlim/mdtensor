@@ -313,6 +313,80 @@ TEST(Solve, IsolatedPivotAfterEliminatingLargerCoefficients) {
     });
 }
 
+TEST(Solve, SingletonColumnIsIndependentOfVariableOrder) {
+    using M = Fixed<double, 3, 3>;
+    using V = Fixed<double, 3>;
+    constexpr M a{{1, 2, 0, 2, 1, 0, 3, 2, 3}};
+    constexpr V b{{0, 0, 1}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) == 0 && x.first(1) == 0 &&
+                  x.first(2) == 1. / 3);
+
+    // The top-left block is invertible. Its homogeneous solution must
+    // stay zero even when the final division is inexact.
+    md_test::for_cases(0xb8abu, 128, [](auto &rng) {
+        const double i = rng.integer(1, 4), j = rng.integer(1, 4);
+        const double p = rng.integer(0, 4), q = rng.integer(1, 4);
+        M m{{i, j, 0, p, q, 0, 3, double(rng.integer(0, 4)), 3}};
+        const int col = rng.integer(0, 2);
+        for (int r = 0; r < 3; ++r) std::swap(m(r, col), m(r, 2));
+        V rhs{{0, 0, 1}};
+        const auto [v, ok] = md::linalg::solve(m, rhs, rhs);
+        ASSERT_EQ(bool(ok), i * q != j * p);
+        if (!ok) return;
+        for (int r = 0; r < 3; ++r) {
+            EXPECT_DOUBLE_EQ(v(r), r == col ? 1. / 3 : 0.);
+        }
+    });
+}
+
+TEST(Solve, ValidateEachEquationAtTheReturnedSolution) {
+    // Changing the third equation cannot change the unique solution of
+    // the first two. A large intermediate iterate must not relax their
+    // final residual test. Check both columns with an aliased output.
+    constexpr Fixed<double, 3, 3> a{{-3, 4, 0, -4, -1, 0, -3, 2, -3}};
+    constexpr Fixed<double, 3> b{{0, 0, 0x1p120}};
+    constexpr auto ref = md::linalg::solve(a, b);
+    static_assert(ref.second && ref.first(0) == 0 && ref.first(1) == 0);
+    for (int col : {0, 1, 2}) {
+        auto m = a;
+        for (int i = 0; i < 3; ++i) std::swap(m(i, col), m(i, 2));
+        Fixed<double, 3, 2> rhs{{0, 1, 0, -5, 0x1p120, 0x1p200}};
+        const auto [v, ok] = md::linalg::solve(m, rhs, rhs);
+        ASSERT_TRUE(ok);
+        for (int j : {0, 1}) {
+            for (int i = 0; i < 3; ++i) {
+                const double expected = i == col ? -(j ? 0x1p200 : 0x1p120) / 3
+                                                 : double(j);
+                EXPECT_DOUBLE_EQ(v(i, j), expected);
+            }
+        }
+    }
+}
+
+TEST(Solve, PreserveIndependentBlocksThroughRefinement) {
+    using M = Fixed<double, 4, 4>;
+    using V = Fixed<double, 4>;
+    // Pivoting column 3 exposes column 0 as the next singleton.
+    const M a{{0, 5, -3, 0, 0, 1, 5, 0, 3, 0, -4, 5, 5, -6, 6, 0}};
+    const auto [x, ok] = md::linalg::solve(a, V{{0, 0, 0, 1}});
+    ASSERT_TRUE(ok);
+    EXPECT_MD_NEAR(x, (V{{.2, 0, 0, -.12}}), 1.e-14);
+
+    // No singleton in either block. The small equations must not be
+    // disturbed by the rounding floor in the larger equations.
+    const M m{{5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
+    for (double h : {0., 1.}) {
+        const auto [y, valid] =
+            md::linalg::solve(m, V{{h, h, 0, 0x1p200}});
+        ASSERT_TRUE(valid);
+        EXPECT_NEAR(y(0), 6 * h / 23, 1.e-14);
+        EXPECT_NEAR(y(1), 7 * h / 23, 1.e-14);
+        EXPECT_NEAR(y(2) / 0x1p200, 5. / 28, 1.e-14);
+        EXPECT_NEAR(y(3) / 0x1p200, -3. / 28, 1.e-14);
+    }
+}
+
 TEST(Solve, UpperTriangularCancellationBeyondRoundoffBound) {
     // The product (1 + e) * m * (1 - e) is m - 1 before rounding.
     // The correction is needed even when the remaining tail exceeds 24.

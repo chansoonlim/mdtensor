@@ -906,3 +906,70 @@ TEST(Cholesky, IndependentDiagonalLeavesDenseBlockUnchanged) {
         }
     }
 }
+
+TEST(Cholesky, PreserveSmallTermsAcrossOpposingUpdates) {
+    // The contributions b^2/d and -b^2/d cancel. Each one has a low
+    // part much larger than the original entry t, or the intervening
+    // update x*x. Both residuals must survive the scaled LDL retry.
+    constexpr double s = 0x1p512, d = 0x1.0000000000001p512, b = s / 4;
+    constexpr double t = 0x1p256, x = 0x1p128;
+    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{{
+        d, 0, b, b, 0, d, b, -b, b, b, s, t, b, -b, t, s}};
+    constexpr auto lower = md::linalg::cholesky(a);
+    static_assert(lower.second && lower.first(3, 2) > 1.06904 &&
+                  lower.first(3, 2) < 1.06905);
+    const double want = t / std::sqrt(s - 2 * b * (b / d));
+    for (bool upper : {false, true}) {
+        auto m = a;
+        const auto [f, ok] = md::linalg::cholesky(m, upper, m);
+        ASSERT_TRUE(ok);
+        EXPECT_DOUBLE_EQ(upper ? f(2, 3) : f(3, 2), want);
+        EXPECT_EQ(upper ? f(3, 2) : f(2, 3), 0.);
+
+        md::tensor<double, md::dims<2>> c{{
+            d, 0, 0, b, b, 0, 1, 0, x, x, 0, 0, d, b, -b,
+            b, x, b, s, 0, b, x, -b, 0, s}, 5, 5};
+        const auto [g, valid] = md::linalg::cholesky(c, upper);
+        ASSERT_TRUE(valid);
+        EXPECT_DOUBLE_EQ(upper ? g(3, 4) : g(4, 3), -want);
+    }
+}
+
+TEST(Cholesky, IndependentPivotKeepsOnePassAtEitherOffset) {
+    using E = md::extents<std::size_t, 4, 4>;
+    using L = md::core::stdex::layout_right;
+    for (int p : {0, 1}) {
+        md::tensor<double, E> a{};
+        for (int i = 0; i < 4; ++i) a(i, i) = 1.;
+        a(p, p + 1) = a(p + 1, p) = a(p, p + 2) = a(p + 2, p) = .25;
+        a(p + 1, p + 2) = a(p + 2, p + 1) = .0625;
+        for (bool upper : {false, true}) {
+            int reads = 0;
+            const md::mdspan<const double, E, L, CountingReader> input(
+                a.data(), L::mapping<E>{}, CountingReader{&reads});
+            const auto [f, ok] = md::linalg::cholesky<
+                void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
+                input, upper);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(f(p + 2, p + 1), 0.);
+            EXPECT_EQ(f(p + 1, p + 2), 0.);
+            EXPECT_EQ(reads, 10);
+
+            // A root rounded to one does not certify a unit diagonal.
+            auto m = a;
+            const double d = m(p, p) = 1 + 0x1p-52;
+            const auto [g, valid] = md::linalg::cholesky(m, upper, m);
+            ASSERT_TRUE(valid);
+            EXPECT_DOUBLE_EQ(upper ? g(p + 1, p + 2) : g(p + 2, p + 1),
+                             0x1p-56 / d / std::sqrt(1 - .0625 / d));
+            EXPECT_EQ(upper ? g(p + 1, p) : g(p, p + 1), 0.);
+        }
+    }
+    // A shared column that itself depends on an earlier pivot must
+    // still include that earlier elimination in the update.
+    constexpr md::tensor<double, E> coupled{{
+        1, .5, 0, 0, .5, 1.25, .25, .25,
+        0, .25, 1, .0625, 0, .25, .0625, 1}};
+    constexpr auto f = md::linalg::cholesky(coupled, true);
+    static_assert(f.second && f.first(2, 3) == 0);
+}

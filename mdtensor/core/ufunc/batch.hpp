@@ -494,8 +494,8 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
     static_assert(sizeof...(uranks) == sizeof...(ios));
     bool completed = true;
     const auto run = [&](auto &&...args) {
-        const auto result =
-            broadcast(ranks, flags, std::forward<decltype(args)>(args)...);
+        // Dispatch consumes the views while temporary arguments are alive.
+        const auto result = broadcast(ranks, flags, args...);
         const auto &views = std::get<0>(result);
         const auto &bexts = std::get<1>(result);
         const auto apply = [&](const auto &...items) {

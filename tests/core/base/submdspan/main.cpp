@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -19,6 +20,8 @@
 #include "mdtensor/core/base/submdspan.hpp"
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/copy.hpp"
+#include "mdtensor/logic/array_equiv.hpp"
+#include "mdtensor/manipulation/broadcast.hpp"
 #include "mdtensor/manipulation/broadcast_to.hpp"
 #include "mdtensor/manipulation/expand_dims.hpp"
 #include "mdtensor/manipulation/reshape.hpp"
@@ -86,6 +89,7 @@ TEST(submdspan, UnqualifiedArrayConversions) {
     EXPECT_EQ(to_mdspan(std::as_const(a))(1, 1), 42);
 }
 
+using md::broadcast;
 using md::broadcast_to;
 using md::expand_dims;
 using md::reshape;
@@ -160,6 +164,43 @@ TEST(submdspan, TemporaryBorrowedStorageAndAliasTags) {
         md::to_output_mdspan(md::noalias(a))(0, 0) = 6;
         return v(0, 0) == 6 && r(0, 0) == 6 && a(0, 0) == 6;
     }());
+}
+
+template <typename In, typename Out>
+concept indexed_broadcast = requires {
+    broadcast(std::index_sequence<0, 0>{},
+              std::integer_sequence<bool, true, false>{}, std::declval<In>(),
+              std::declval<Out>());
+};
+
+TEST(submdspan, IndexedBroadcastRespectsOwnerLifetime) {
+    using A = md::tensor<int, md::dims<2>>;
+    static_assert(!indexed_broadcast<A, A &>);
+    static_assert(!indexed_broadcast<const A, A &>);
+    static_assert(!indexed_broadcast<A &, A>);
+    static_assert(!indexed_broadcast<int, A &>);
+    static_assert(indexed_broadcast<const A &, A &>);
+
+    using Borrow = md::core::mdarray<int, Shape, md::core::stdex::layout_right,
+                                     std::span<int>>;
+    constexpr auto flags = std::integer_sequence<bool, true, false>{};
+    int data[] = {1, 2, 3, 4};
+    Owner out{};
+    const auto result = broadcast(std::index_sequence<0, 0>{}, flags,
+                                  Borrow(Shape{}, std::span<int>{data}),
+                                  md::noalias(out));
+    const auto &[src, dst] = std::get<0>(result);
+    data[3] = 7;
+    dst(1, 1) = src(1, 1);
+    EXPECT_EQ(out(1, 1), 7);
+
+    // Eager consumers can safely use temporary owners and scalars.
+    EXPECT_TRUE(md::core::can_broadcast(std::index_sequence<0, 0>{}, flags,
+                                        Owner{}, out));
+    md::core::batch([](int x, int &y) { y = x; }, flags,
+                    Owner{{2, 2, 2, 2}}, md::noalias(out));
+    EXPECT_TRUE(md::array_equiv(Owner{{2, 2, 2, 2}}, 2));
+    EXPECT_TRUE(md::array_equiv(out, 2));
 }
 
 TEST(submdspan, UnqualifiedReshapeAndExpandDims) {

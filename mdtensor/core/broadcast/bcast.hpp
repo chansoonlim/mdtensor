@@ -67,10 +67,12 @@ always_cannot_broadcast(std::index_sequence<uranks...>,
             std::declval<ios_t>()))>::extents_type>{}...);
 }
 
+// ADL can expose this overload directly. Every returned view must also
+// be safe to retain after the call, including writable output lanes.
 template <std::size_t... uranks, bool... bcast>
-[[nodiscard]] constexpr auto broadcast(std::index_sequence<uranks...>,
-                                       std::integer_sequence<bool, bcast...>,
-                                       auto &&...ios) {
+[[nodiscard]] constexpr auto
+broadcast(std::index_sequence<uranks...>, std::integer_sequence<bool, bcast...>,
+          detail::borrowed_source auto &&...ios) {
     static_assert(sizeof...(uranks) == sizeof...(ios));
     static_assert(sizeof...(bcast) == sizeof...(ios));
 
@@ -130,7 +132,7 @@ can_broadcast(std::index_sequence<uranks...>,
     try {
         static_cast<void>(broadcast(std::index_sequence<uranks...>{},
                                     std::integer_sequence<bool, bcast...>{},
-                                    std::forward<decltype(ios)>(ios)...));
+                                    ios...));
         return true;
 
     } catch (const std::exception &e) {

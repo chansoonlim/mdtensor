@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -177,7 +178,49 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
     auto tmp = cholesky_storage<pair>(src);
     const auto rows = core::slice_extents_from_left<1>(src.extents());
     auto scale = core::make_tensor<T>(rows);
-    auto z = core::make_tensor<T>(rows);
+    // A partial sum of the off-diagonal updates can dwarf both Aij
+    // and the final answer. Keep a nonoverlapping expansion until all
+    // terms have been added. Each update contributes at most two parts.
+    // Reuse the same storage for the diagonal's triangular solve.
+    struct part { T value; int blocks; };
+    struct slot { part terms[2]; };
+    auto scratch = core::make_tensor<slot>(rows);
+    const auto at = [&](std::size_t k) -> part & {
+        return scratch(k / 2).terms[k % 2];
+    };
+    const auto z = [&](index_t k) -> T & { return scratch(k).terms[0].value; };
+    const auto add = [&](std::size_t &used, T value, int blocks) {
+        if (value == 0) return;
+        auto x = pair{value, 0, true, blocks}.normalized();
+        std::size_t out = 0;
+        for (std::size_t k = 0; k < used; ++k) {
+            const auto y = at(k);
+            if (x.hi == 0) {
+                x = pair{y.value, 0, true, y.blocks};
+                continue;
+            }
+            // Distant normalized blocks cannot overlap. Shifting them
+            // to a common exponent would risk flushing the smaller one.
+            if (x.blocks + 1 < y.blocks) {
+                at(out++) = {x.hi, x.blocks};
+                x = pair{y.value, 0, true, y.blocks};
+            } else if (y.blocks + 1 < x.blocks) {
+                at(out++) = y;
+            } else {
+                const int b = std::max(x.blocks, y.blocks);
+                const auto p = pair::sum(
+                    x.blocks == b ? x.hi : x.hi * 0x1p-256,
+                    y.blocks == b ? y.value : y.value * 0x1p-256);
+                if (p.lo != 0) {
+                    const auto lo = pair{p.lo, 0, true, b}.normalized();
+                    at(out++) = {lo.hi, lo.blocks};
+                }
+                x = pair{p.hi, 0, true, b}.normalized();
+            }
+        }
+        if (x.hi != 0) at(out++) = {x.hi, x.blocks};
+        used = out;
+    };
     const auto ld = [&](index_t i, index_t j) -> pair & {
         return tmp(cholesky_offset(i) + j);
     };
@@ -209,12 +252,27 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
             if (i == j) {
                 r = r.scaled(scale(i));
             }
+            std::size_t used = 0;
+            const bool expand = i != j && j > 1;
             for (index_t k = 0; k < j; ++k) {
                 const auto b = ld(j, k).scaled(scale(j));
                 const auto c = i == j ? b : ld(i, k);
-                r = r - pair::update(c, b, ld(k, k));
+                const auto term = pair::update(c, b, ld(k, k));
+                if (expand) {
+                    add(used, term.hi, term.blocks);
+                    add(used, term.lo, term.blocks);
+                    r.exact &= term.exact;
+                } else {
+                    r = r - term;
+                }
             }
             if (i != j) {
+                // Subtract largest first so leading cancellations expose
+                // the smaller parts before rounding to a pair.
+                while (used != 0) {
+                    const auto p = at(--used);
+                    r = r - pair{p.value, 0, true, p.blocks};
+                }
                 ld(i, j) = r;
                 continue;
             }
@@ -350,7 +408,10 @@ template <bool upper, core::floating_c calc_t>
                 constexpr work_t min_tol = sqrt(2 * limits::epsilon());
                 const work_t rel = 4 * limits::epsilon() * n;
                 const work_t check = sqrt(aii) * (rel / sqrt(min_tol));
+                // Keep original diagonals for independent pivots. Row
+                // zero and the final column are reserved for growth.
                 if (i == 0) first_diagonal = aii;
+                else if (i + 1 < n - 1) entry(dst, i, i + 1) = aii;
                 for (index_t j = 0; j <= i; ++j) {
                     work_t sum = 0;
                     for (index_t k = 0; k < j; ++k) {
@@ -369,7 +430,8 @@ template <bool upper, core::floating_c calc_t>
                         const work_t size = detail::magnitude(delta);
                         if (j && (size <= check * root || size <= tiny)) {
                             work_t weight = 0;
-                            bool later = false;
+                            index_t column = j;
+                            bool need_retry = false;
                             for (index_t k = 0; k < j; ++k) {
                                 const work_t u = work(i, k), v = work(j, k);
                                 if (u == 0 || v == 0) continue;
@@ -381,28 +443,35 @@ template <bool upper, core::floating_c calc_t>
                                         src, dst, entry);
                                 }
                                 weight += term;
-                                later |= k != 0;
+                                need_retry |= column != j;
+                                column = k;
                             }
                             if (weight > 0 && size <= rel * weight) {
-                                // A compensated product of rounded factors
-                                // cannot recover the earlier sqrt/division.
-                                // For the first column form A_i0*A_j0/A_00
-                                // directly. Later columns require the full
-                                // scaled LDL recurrence from the input.
-                                if (later) {
+                                // A single common column with no earlier
+                                // dependencies starts its own block. Form
+                                // A_ik*A_jk/A_kk before rounding its root.
+                                for (index_t k = 0; !need_retry && k < column;
+                                     ++k) {
+                                    need_retry = work(column, k) != 0;
+                                }
+                                if (need_retry) {
                                     return detail::cholesky_retry<calc_t, work_t>(
                                         src, dst, entry);
                                 }
                                 using pair = detail::cholesky_pair<work_t>;
+                                const work_t d = column == 0
+                                    ? first_diagonal
+                                    : entry(dst, column, column + 1);
                                 const auto original = [&](index_t row) {
-                                    const work_t x = first_diagonal == 1
-                                        ? work(row, 0)
-                                        : static_cast<calc_t>(entry(src, row, 0));
+                                    const work_t x = d == 1
+                                        ? work(row, column)
+                                        : static_cast<calc_t>(
+                                              entry(src, row, column));
                                     return pair{x}.normalized();
                                 };
                                 const auto term = pair::update(
                                     original(i), original(j),
-                                    pair{first_diagonal}.normalized());
+                                    pair{d}.normalized());
                                 const auto rem = pair{aij}.normalized() - term;
                                 delta = pair::restore(rem.hi, 2 * rem.blocks);
                                 if (rem.hi != 0 &&

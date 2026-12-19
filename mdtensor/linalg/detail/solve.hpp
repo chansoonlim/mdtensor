@@ -354,14 +354,73 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         const auto v = magnitude(lu(i, j));
         return rows(i).weight == 1 ? v : v / rows(i).weight;
     };
-    // An isolated pivot introduces no fill and preserves a small RHS
-    // beside a much larger one. Accept it even after an earlier, larger
-    // coefficient was eliminated, unless it needs a rank check.
     using rank_t = std::conditional_t<std::same_as<Calc, float>, double, Calc>;
     const work_t eps = n * std::numeric_limits<rank_t>::epsilon();
+    const auto safe_pivot = [&](work_t s) {
+        return s >= 1 || s * s > eps * norm;
+    };
+    std::optional<decltype(core::make_tensor<index_t>(axis))> columns;
+    const auto column_order = [&]() -> auto & {
+        if (!columns) {
+            columns.emplace(axis);
+            for (index_t j = 0; j < n; ++j) (*columns)(j) = j;
+        }
+        return *columns;
+    };
+    // Pivot singleton columns first. Their equations are solved last,
+    // so their RHS cannot contaminate independent subsystems. Removing
+    // a pivot row can expose another singleton. Track column counts in
+    // the spare row workspace to keep the search quadratic on sparse
+    // matrices. Dense columns need only a search for two nonzeros.
+    index_t singletons = 0;
+    for (index_t j = 0; j < n;) {
+        if (singletons && rows(j).source != 1) {
+            ++j;
+            continue;
+        }
+        index_t i = 0;
+        while (i < n && (lu(i, j) == 0 || rows(i).value != 0)) ++i;
+        if (i == n) return false;
+        if (!singletons) {
+            index_t k = i + 1;
+            while (k < n && lu(k, j) == 0) ++k;
+            if (k < n) {
+                ++j;
+                continue;
+            }
+        }
+        if (!safe_pivot(score(i, j))) {
+            ++j;
+            continue;
+        }
+        if (!singletons) {
+            // No row has moved yet. Borrow source for the number of
+            // active rows per column, and value for the removed-row flag.
+            for (index_t k = 0; k < n; ++k) rows(k).source = 0;
+            for (index_t r = 0; r < n; ++r) {
+                for (index_t k = 0; k < n; ++k) rows(k).source += lu(r, k) != 0;
+            }
+        }
+        rows(i).value = 1;
+        for (index_t k = singletons; k < n; ++k) rows(k).source -= lu(i, k) != 0;
+        if (singletons != j) {
+            auto &order = column_order();
+            for (index_t r = 0; r < n; ++r) {
+                std::swap(lu(r, singletons), lu(r, j));
+            }
+            std::swap(order(singletons), order(j));
+            std::swap(rows(singletons).source, rows(j).source);
+        }
+        j = ++singletons;
+    }
+    if (singletons) {
+        for (index_t j = 0; j < n; ++j) rows(j).source = j;
+    }
+    // An isolated row introduces no fill and preserves a small RHS
+    // beside a much larger one, even after eliminating a larger entry.
     const auto partial_score = [&](index_t i, index_t j) {
         const auto s = score(i, j);
-        if (s >= 1 || s * s > eps * norm) {
+        if (safe_pivot(s)) {
             for (index_t k = j + 1; k < n; ++k) {
                 if (lu(i, k) != 0) return s;
             }
@@ -388,7 +447,6 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         return needs_rank_check(lu, rows, eps * norm);
     };
-    std::optional<decltype(core::make_tensor<index_t>(axis))> columns;
     const auto variable = [&](index_t j) { return columns ? (*columns)(j) : j; };
     const auto coefficient = [&](index_t i, index_t j) -> long double {
         const long double v = static_cast<Calc>(a(rows(i).source, variable(j)));
@@ -410,16 +468,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     const bool growth = excessive_growth(lu, rows, max_entry, eps * norm);
     const bool sensitive = !growth && suspect_rank();
     if (growth || (sensitive && !certify())) {
-        // Reuse the LU buffer and the current row permutation.
-        columns.emplace(axis);
+        // Preserve structural pivots even if another block grew during
+        // elimination. Each has a single nonzero and no growth of its own.
+        auto &order = column_order();
         for (index_t i = 0; i < n; ++i) {
-            (*columns)(i) = i;
+            const auto r = rows(i).source;
             for (index_t j = 0; j < n; ++j) {
-                const auto r = rows(i).source;
-                lu(i, j) = static_cast<Calc>(a(r, j)) / rows(i).scale;
+                lu(i, j) = static_cast<Calc>(a(r, order(j))) / rows(i).scale;
             }
         }
-        tiny = factor_lu<check_range>(lu, rows, score, &*columns);
+        const auto complete_score = [&](index_t i, index_t j) {
+            if (j < singletons && lu(i, j) != 0) return limits::max();
+            return score(i, j);
+        };
+        tiny = factor_lu<check_range>(lu, rows, complete_score, &order);
         if constexpr (can_widen) {
             if (tiny) return std::nullopt;
         }
@@ -595,53 +657,73 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             if (acceptable(i, r)) {
                 continue;
             }
-            // A correction can move a tiny error to a previously
-            // exact zero row. Refine again in that case, retaining the
-            // scale history of each equation, never a global floor.
+            // A correction can move an error to a formerly exact row.
+            // Recompute every denominator at the current solution. Only
+            // correct unresolved rows, so an unavoidable rounding error
+            // in a large equation cannot swamp a smaller equation.
             auto &delta = workspace();
-            for (index_t j = 0; j < n; ++j) {
-                delta(j) = residual(j);
-            }
-            for (int step = 0; step < 3; ++step) {
-                substitute(lu, delta);
-                // A zero bound means both b and every contributing
-                // product were exactly zero. First try a correction
-                // preserving these zeros. Recheck every equation, then
-                // allow an unrestricted update if still necessary.
-                if (step == 0) {
-                    for (index_t k = 0; k < n; ++k) {
-                        if (delta(k).bound != 0) {
+            // Allow enough iterations to reduce a large scale disparity.
+            // Stop as soon as rounding prevents any further progress.
+            constexpr int max_corrections = 24;
+            for (int step = 0; step <= max_corrections; ++step) {
+                bool converged = true;
+                for (index_t j = 0; j < n; ++j) {
+                    auto &d = delta(j);
+                    d = residual(j);
+                    if (!core::is_finite_value(d.value)) return false;
+                    if (acceptable(j, d)) d.value = 0;
+                    else converged = false;
+                }
+                if (converged) return true;
+                if (step == max_corrections) break;
+
+                // Refinement can shrink a homogeneous subsystem towards
+                // zero forever without decreasing its relative residual.
+                // Try zeroing just the variables in failing homogeneous
+                // rows. Keep this candidate only if every equation passes.
+                if (step == 1) {
+                    bool changed = false;
+                    for (index_t j = 0; j < n; ++j) {
+                        delta(j).bound = rows(j).value;
+                    }
+                    for (index_t j = 0; j < n; ++j) {
+                        if (delta(j).value == 0 ||
+                            static_cast<Calc>(rhs(rows(j).source, col)) != 0) {
                             continue;
                         }
-                        for (index_t j = 0; j < n; ++j) {
-                            if (coefficient(k, j) != 0) {
-                                delta(j).value = 0;
+                        for (index_t k = 0; k < n; ++k) {
+                            if (coefficient(j, k) != 0) {
+                                rows(k).value = 0;
+                                changed = true;
                             }
                         }
                     }
+                    if (changed) {
+                        bool valid = true;
+                        for (index_t j = 0; j < n; ++j) {
+                            const auto test = residual(j);
+                            valid &= core::is_finite_value(test.value) &&
+                                     acceptable(j, test);
+                        }
+                        if (valid) return true;
+                        for (index_t j = 0; j < n; ++j) {
+                            rows(j).value = delta(j).bound;
+                        }
+                    }
                 }
+                substitute(lu, delta);
+                bool changed = false;
                 for (index_t j = 0; j < n; ++j) {
                     const auto v = rows(j).value + delta(j).value / shrink;
                     if (!core::is_finite_value(v) ||
                         magnitude(v) > std::numeric_limits<Calc>::max()) {
                         return false;
                     }
-                    rows(j).value = static_cast<Calc>(v);
+                    const auto next = static_cast<Calc>(v);
+                    changed |= next != rows(j).value;
+                    rows(j).value = next;
                 }
-                bool converged = true;
-                for (index_t j = 0; j < n; ++j) {
-                    const auto after = residual(j);
-                    if (!core::is_finite_value(after.value)) {
-                        return false;
-                    }
-                    auto &next = delta(j);
-                    next.value = after.value;
-                    next.bound = std::max(after.bound, next.bound);
-                    converged &= acceptable(j, next);
-                }
-                if (converged) {
-                    return true;
-                }
+                if (!changed && step != 0) return false;
             }
             return false;
         }
