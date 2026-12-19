@@ -11,11 +11,20 @@
 
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "../core/core.hpp"
+#include "../logic/isnan.hpp"
 
 namespace mdtensor {
+namespace detail {
+
+// An explicit sign<void> already requests signed promotion for integers.
+struct default_sign_dtype {};
+
+} // namespace detail
+
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
@@ -28,20 +37,25 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    // Compare before converting to the requested sign type. In particular,
-    // a fractional input must not be truncated to the default int8 dtype.
-    if constexpr (core::floating_c<decltype(in)> && core::floating_c<calc_t>) {
-        if (in != in) {
-            out = static_cast<calc_t>(in);
+    if constexpr (core::floating_c<decltype(in)>) {
+        if (mdtensor::detail::is_nan(in)) {
+            if constexpr (core::floating_c<calc_t>) {
+                out = static_cast<calc_t>(in);
+
+            } else {
+                out = calc_t{0}; // Preserve explicit integral sign results.
+            }
             return;
         }
     }
+
+    // Compare before conversion so an integral result retains fractional signs.
     out = static_cast<calc_t>(core::cmp_greater(in, 0) - core::cmp_less(in, 0));
 }
 
 } // namespace ufunc
 
-template <typename dtype = std::int8_t,
+template <typename dtype = detail::default_sign_dtype,
           core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
@@ -51,7 +65,13 @@ template <typename dtype = std::int8_t,
     const auto in_mds = core::ufunc_input(in);
     const auto where_mds = core::ufunc_input(where);
 
-    using calc_t = core::signed_calc_type_t<dtype, decltype(in_mds)>;
+    using default_t =
+        std::conditional_t<core::floating_tensor_c<decltype(in_mds)>, void,
+                           std::int8_t>;
+    using requested_t =
+        std::conditional_t<std::is_same_v<dtype, detail::default_sign_dtype>,
+                           default_t, dtype>;
+    using calc_t = core::signed_calc_type_t<requested_t, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
