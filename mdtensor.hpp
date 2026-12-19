@@ -4524,6 +4524,7 @@ constexpr auto operator>>=(const alias_output<Mode, View> &out,
  */
 
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -4562,6 +4563,63 @@ arange_magnitude(core::integral_c auto x) {
     return core::cmp_less(x, 0) ? std::uintmax_t{0} - bits : bits;
 }
 
+// NumPy with Python integers rounds the exact quotient to binary64 before
+// taking its ceiling. Keep the remainder to avoid rounding either operand.
+[[nodiscard]] constexpr std::size_t
+arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
+                      std::uintmax_t divisor, bool negative) {
+    if (whole == 0) {
+        return !negative && rem != 0 ? 1 : 0;
+    }
+
+    constexpr int precision = 53; // binary64 significand bits
+    const int bits = std::bit_width(whole);
+    const int shift = bits > precision ? bits - precision : 0;
+    auto units = whole >> shift;
+
+    if (bits < precision) {
+        // Integers here have an even significand. A fraction up to half
+        // the spacing rounds back to the integer, including an exact tie.
+        const auto cutoff = divisor >> (precision + 1 - bits);
+        // For a negative quotient, ceil(-x) = -floor(x).
+        units += negative ? divisor - rem <= cutoff : rem > cutoff;
+
+    } else if (bits == precision) {
+        // Adjacent binary64 values are one integer apart. Round ties to even.
+        units += rem > divisor - rem ||
+                 (rem == divisor - rem && (units & 1) != 0);
+
+    } else {
+        // The spacing is now 2^shift. A nonzero remainder breaks a tie.
+        const auto half = std::uintmax_t{1} << (shift - 1);
+        const auto low = whole % (half * 2);
+        units += low > half || (low == half && (rem != 0 || (units & 1) != 0));
+    }
+
+    // NumPy checks the signed index range before clamping negative lengths.
+    constexpr auto limit =
+        static_cast<std::uintmax_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    if (units > ((limit + negative) >> shift)) {
+        throw std::invalid_argument("arange length too large");
+    }
+    return negative ? 0 : static_cast<std::size_t>(units << shift);
+}
+
+template <typename T>
+[[nodiscard]] constexpr bool arange_is_finite(T value) noexcept {
+    using limits = std::numeric_limits<T>;
+    if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8)) {
+        // Fast-math can discard floating-point checks for NaN and infinity.
+        using bits_t = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                          std::uint64_t>;
+        constexpr auto exponent = std::bit_cast<bits_t>(limits::infinity());
+        return (std::bit_cast<bits_t>(value) & exponent) != exponent;
+
+    } else {
+        return value >= limits::lowest() && value <= limits::max();
+    }
+}
+
 // Count the half-open progression before applying the destination dtype.
 template <typename A, typename B, typename S>
 [[nodiscard]] constexpr std::size_t arange_length(A start, B stop, S step) {
@@ -4569,16 +4627,14 @@ template <typename A, typename B, typename S>
         throw std::invalid_argument("arange step must be nonzero");
     }
 
-    constexpr auto limit =
-        static_cast<std::uintmax_t>(std::numeric_limits<std::ptrdiff_t>::max());
-
     if constexpr (core::integral_c<A> && core::integral_c<B> &&
                   core::integral_c<S>) {
-        if (core::cmp_less(step, 0) ? core::cmp_less(start, stop)
-                                    : core::cmp_less(stop, start)) {
-            throw std::invalid_argument("negative arange length");
-        }
+        const bool negative = core::cmp_less(step, 0)
+                                  ? core::cmp_less(start, stop)
+                                  : core::cmp_less(stop, start);
 
+        // Crossing zero can require one more bit than uintmax_t. Divide
+        // the magnitudes separately and combine their remainders exactly.
         const auto a = arange_magnitude(start);
         const auto b = arange_magnitude(stop);
         const auto d = arange_magnitude(step);
@@ -4586,39 +4642,43 @@ template <typename A, typename B, typename S>
         const auto x = split ? a : (a > b ? a - b : b - a);
         const auto y = split ? b : 0;
 
-        if (x / d > limit || y / d > limit - x / d) {
-            throw std::invalid_argument("arange length too large");
-        }
-
-        const auto n = x / d + y / d;
         const auto r = x % d;
         const auto t = y % d;
-
-        const auto extra = (r != 0 || t != 0) + (r > d - t);
-
-        if (n + extra > limit) {
+        const bool carry = r >= d - t;
+        const auto rem = carry ? r - (d - t) : r + t;
+        const auto qx = x / d;
+        const auto qy = y / d;
+        if (qx > std::numeric_limits<std::uintmax_t>::max() - qy - carry) {
             throw std::invalid_argument("arange length too large");
         }
 
-        return static_cast<std::size_t>(n + extra);
+        return arange_integer_length(qx + qy + carry, rem, d, negative);
 
     } else {
         using T = std::common_type_t<A, B, S>;
+        using index_limits = std::numeric_limits<std::ptrdiff_t>;
+        constexpr auto lower = static_cast<T>(index_limits::min());
+        constexpr auto upper = static_cast<T>(index_limits::max());
 
-        if (!(step <= std::numeric_limits<T>::max() &&
-              step >= std::numeric_limits<T>::lowest())) {
+        if (!arange_is_finite(static_cast<T>(step))) {
             throw std::invalid_argument("arange step must be finite");
         }
 
         const T n = (static_cast<T>(stop) - static_cast<T>(start)) /
                     static_cast<T>(step);
 
-        if (!(n >= 0 && n < static_cast<T>(limit + 1))) {
+        // Check ceil(n) before conversion. The cast of max() may round up
+        // to -lower, while a value just below lower can still ceil to it.
+        if (!arange_is_finite(n) || n >= -lower || n > upper ||
+            (n < lower && n <= lower - 1)) {
             throw std::invalid_argument("invalid arange length");
         }
 
-        const auto whole = static_cast<std::size_t>(n);
+        if (n <= 0) {
+            return 0;
+        }
 
+        const auto whole = static_cast<std::size_t>(n);
         return whole + (n > static_cast<T>(whole));
     }
 }
