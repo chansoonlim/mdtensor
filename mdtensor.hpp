@@ -7684,14 +7684,66 @@ template <core::Backend backend = core::Backend::AUTO,
  */
 
 
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 
 namespace mdtensor {
+namespace detail {
+
+// Reductions and element-wise kernels need a scalar test without building
+// a mask. Fast-math may fold floating comparisons against NaNs to false.
+template <core::arithmetic_c T>
+[[nodiscard]] constexpr bool is_nan(const T &value) noexcept {
+    using limits = std::numeric_limits<T>;
+    if constexpr (core::integral_c<T>) {
+        return false;
+
+    } else if constexpr (limits::is_iec559 &&
+                         (sizeof(T) == 4 || sizeof(T) == 8)) {
+        using bits_t =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+        constexpr auto infinity = std::bit_cast<bits_t>(limits::infinity());
+        constexpr auto magnitude = std::numeric_limits<bits_t>::max() >> 1;
+        return (std::bit_cast<bits_t>(value) & magnitude) > infinity;
+
+    } else if constexpr (limits::is_iec559 && limits::max_exponent == 16384 &&
+                         (limits::digits == 64 || limits::digits == 113) &&
+                         std::endian::native == std::endian::little) {
+        // x87 extended and binary128 have a 15-bit exponent. Inspect only
+        // the value bytes, skipping x87 padding and the explicit integer bit.
+        constexpr std::size_t n = limits::digits == 64 ? 8 : 14;
+        const auto bytes =
+            std::bit_cast<std::array<unsigned char, sizeof(T)>>(value);
+
+        if ((bytes[n + 1] & 0x7f) != 0x7f || bytes[n] != 0xff) {
+            return false;
+        }
+
+        for (std::size_t i = 0; i < n - 1; ++i) {
+            if (bytes[i] != 0) {
+                return true;
+            }
+        }
+
+        constexpr auto mask = limits::digits == 64 ? 0x7f : 0xff;
+        return (bytes[n - 1] & mask) != 0;
+
+    } else {
+        return std::is_constant_evaluated() ? value != value
+                                            : std::isnan(value);
+    }
+}
+
+} // namespace detail
+
 namespace ufunc {
 
 constexpr void
@@ -7703,15 +7755,7 @@ isnan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    if constexpr (core::integral_c<decltype(in)>) {
-        out = false;
-
-    } else if (std::is_constant_evaluated()) {
-        out = in != in;
-
-    } else {
-        out = std::isnan(in);
-    }
+    out = mdtensor::detail::is_nan(in);
 }
 
 } // namespace ufunc
@@ -10072,13 +10116,147 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #include <optional>
 #include <utility>
 
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/detail/nan_extreme.hpp
+/**
+ * @file
+ * @brief Shared NaN-aware maximum and minimum reduction.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+
+namespace mdtensor::detail {
+
+// Return whether the slice has a representable result. Check the mask
+// before reading value, which can be indeterminate in a masked position.
+template <bool maximum, typename calc_t>
+constexpr bool update_nan_extreme(const auto &value, auto &best, bool ready,
+                                  const auto &selected) {
+    if constexpr (!core::nullopt_t_c<decltype(selected)>) {
+        if (!static_cast<bool>(selected)) {
+            return ready;
+        }
+    }
+
+    if (is_nan(value)) {
+        if constexpr (core::floating_c<calc_t>) {
+            if (!ready) {
+                best = static_cast<calc_t>(value);
+                return true;
+            }
+        }
+        return ready;
+    }
+
+    const auto x = static_cast<calc_t>(value);
+    if (!ready || is_nan(best) ||
+        (maximum ? x > static_cast<calc_t>(best)
+                 : x < static_cast<calc_t>(best))) {
+        best = x;
+    }
+    return true;
+}
+
+template <bool maximum, typename dtype, bool keepdims, core::Backend backend,
+          core::AliasMode mode, typename Axes, typename out_t,
+          typename initial_t, typename where_t>
+[[nodiscard]] constexpr auto nan_extreme(const auto &in, Axes axes, out_t &&out,
+                                         const initial_t &initial,
+                                         const where_t &where) {
+    const auto values = core::to_const_mdspan(in);
+    const auto mask = core::to_const_mdspan(where);
+    static_cast<void>(core::broadcast_to(mask, values.extents()));
+
+    using calc_t = core::calc_type_t<dtype, decltype(values)>;
+    constexpr bool seeded = !core::nullopt_t_c<initial_t>;
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+
+    // A zero-length reduced axis needs an initial. An empty batch of
+    // nonempty slices, e.g. (0, 3) reduced on axis 1, is valid.
+    constexpr auto rank = decltype(values)::rank();
+    if constexpr (!seeded && rank > 0) {
+        constexpr auto reduced =
+            core::get_sorted_axes<rank>(Axes{}, std::less<>{});
+        if ((Axes::size() == 0 && values.size() == 0) ||
+            std::any_of(reduced.begin(), reduced.end(),
+                        [&](auto axis) { return values.extent(axis) == 0; })) {
+            throw std::runtime_error("Empty reduction axis without initial.");
+        }
+    }
+
+    if constexpr (seeded && core::integral_c<calc_t> &&
+                  core::floating_tensor_c<initial_t>) {
+        if (!core::batch_while([](const auto &v) { return !is_nan(v); },
+                               std::integer_sequence<bool, true>{}, initial)) {
+            throw std::invalid_argument(
+                "NaN initial cannot be represented by an integer.");
+        }
+    }
+
+    auto result = core::resolve_reduced_output<calc_t, keepdims>(
+        core::forward_output<out_t>(out), axes, core::extents<std::uint8_t>{},
+        values);
+
+    if constexpr (seeded ||
+                  (core::floating_c<calc_t> && core::nullopt_t_c<where_t>)) {
+        // Each slice has a seed or at least one selected floating result.
+        // Initialize the output only after staging overlapping inputs.
+        core::detail::reduce_masked<keepdims, backend, policy>(
+            [&] {
+                if constexpr (seeded) {
+                    static_cast<void>(full<calc_t, backend, policy>(
+                        core::to_mdspan(result).extents(), initial, result));
+                } else {
+                    constexpr auto nan =
+                        std::numeric_limits<calc_t>::quiet_NaN();
+                    fill<backend>(result, nan);
+                }
+            },
+            [](const auto &x, auto &best, const auto &use) {
+                update_nan_extreme<maximum, calc_t>(x, best, true, use);
+            },
+            axes, std::integer_sequence<bool, true, false, true>{}, values,
+            result, mask);
+    } else {
+        // An unseeded mask can select no values. An integral result cannot
+        // use NaN as a sentinel, even when the floating input is unmasked.
+        auto initialized = full_like<bool, backend>(result, false);
+        core::detail::reduce_masked<keepdims, backend, policy>(
+            [] {},
+            [](const auto &x, auto &best, auto &ready, const auto &use) {
+                ready =
+                    update_nan_extreme<maximum, calc_t>(x, best, ready, use);
+            },
+            axes, std::integer_sequence<bool, true, false, false, true>{},
+            values, result, core::detail::scratch_output{initialized}, mask);
+        if (!all(initialized)) {
+            throw std::runtime_error(
+                maximum ? "mdtensor::nanmax: no value for a reduction slice."
+                        : "mdtensor::nanmin: no value for a reduction slice.");
+        }
+    }
+    return result;
+}
+
+} // namespace mdtensor::detail
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/detail/nan_extreme.hpp
 
 namespace mdtensor {
 
 template <typename dtype = void, bool keepdims = false,
           core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
+          core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
@@ -10086,21 +10264,9 @@ template <typename dtype = void, bool keepdims = false,
                                     out_t &&out = out_t{std::nullopt},
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto mask = [&]() {
-        if constexpr (core::nullopt_t_c<where_t>) {
-            return logical_not(isnan(in_mds));
-        } else {
-            // Excluded elements may be uninitialized, including in constexpr.
-            auto invalid = full_like<bool>(in_mds, true);
-            static_cast<void>(isnan(in_mds, invalid, where));
-            return logical_not(invalid);
-        }
-    }();
-
-    return max<dtype, keepdims, backend, mode>(
-        in_mds, std::integer_sequence<axes_t, axes...>{},
-        std::forward<out_t>(out), initial, mask);
+    return detail::nan_extreme<true, dtype, keepdims, backend, mode>(
+        in, std::integer_sequence<axes_t, axes...>{}, std::forward<out_t>(out),
+        initial, where);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -10111,8 +10277,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    return nanmax<dtype, false, backend, mode>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+    return nanmax<dtype, false, backend, mode>(in, std::index_sequence<>{},
+                                               std::nullopt, initial, where);
 }
 
 } // namespace mdtensor
@@ -10136,8 +10302,8 @@ namespace mdtensor {
 
 template <typename dtype = void, bool keepdims = false,
           core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
+          core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
@@ -10145,21 +10311,9 @@ template <typename dtype = void, bool keepdims = false,
                                     out_t &&out = out_t{std::nullopt},
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto mask = [&]() {
-        if constexpr (core::nullopt_t_c<where_t>) {
-            return logical_not(isnan(in_mds));
-        } else {
-            // Excluded elements may be uninitialized, including in constexpr.
-            auto invalid = full_like<bool>(in_mds, true);
-            static_cast<void>(isnan(in_mds, invalid, where));
-            return logical_not(invalid);
-        }
-    }();
-
-    return min<dtype, keepdims, backend, mode>(
-        in_mds, std::integer_sequence<axes_t, axes...>{},
-        std::forward<out_t>(out), initial, mask);
+    return detail::nan_extreme<false, dtype, keepdims, backend, mode>(
+        in, std::integer_sequence<axes_t, axes...>{}, std::forward<out_t>(out),
+        initial, where);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -10170,8 +10324,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    return nanmin<dtype, false, backend, mode>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+    return nanmin<dtype, false, backend, mode>(in, std::index_sequence<>{},
+                                               std::nullopt, initial, where);
 }
 
 } // namespace mdtensor
@@ -10541,10 +10695,18 @@ constexpr auto operator%=(const alias_output<Mode, View> &out, const Rhs &rhs) {
 
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 
 namespace mdtensor {
+namespace detail {
+
+// An explicit sign<void> already requests signed promotion for integers.
+struct default_sign_dtype {};
+
+} // namespace detail
+
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
@@ -10557,20 +10719,25 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    // Compare before converting to the requested sign type. In particular,
-    // a fractional input must not be truncated to the default int8 dtype.
-    if constexpr (core::floating_c<decltype(in)> && core::floating_c<calc_t>) {
-        if (in != in) {
-            out = static_cast<calc_t>(in);
+    if constexpr (core::floating_c<decltype(in)>) {
+        if (mdtensor::detail::is_nan(in)) {
+            if constexpr (core::floating_c<calc_t>) {
+                out = static_cast<calc_t>(in);
+
+            } else {
+                out = calc_t{0}; // Preserve explicit integral sign results.
+            }
             return;
         }
     }
+
+    // Compare before conversion so an integral result retains fractional signs.
     out = static_cast<calc_t>(core::cmp_greater(in, 0) - core::cmp_less(in, 0));
 }
 
 } // namespace ufunc
 
-template <typename dtype = std::int8_t,
+template <typename dtype = detail::default_sign_dtype,
           core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
@@ -10580,7 +10747,13 @@ template <typename dtype = std::int8_t,
     const auto in_mds = core::ufunc_input(in);
     const auto where_mds = core::ufunc_input(where);
 
-    using calc_t = core::signed_calc_type_t<dtype, decltype(in_mds)>;
+    using default_t =
+        std::conditional_t<core::floating_tensor_c<decltype(in_mds)>, void,
+                           std::int8_t>;
+    using requested_t =
+        std::conditional_t<std::is_same_v<dtype, detail::default_sign_dtype>,
+                           default_t, dtype>;
+    using calc_t = core::signed_calc_type_t<requested_t, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
