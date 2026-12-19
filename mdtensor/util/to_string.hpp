@@ -15,7 +15,9 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include "../core/core.hpp"
@@ -207,4 +209,13 @@ template <typename in_t>
     return str + "]";
 }
 
+namespace operators {
+
+template <typename in_t>
+    requires(core::md_c<in_t> || core::extents_c<in_t>)
+inline std::ostream &operator<<(std::ostream &os, const in_t &in) {
+    return os << mdtensor::to_string(in);
+}
+
+} // namespace operators
 } // namespace mdtensor

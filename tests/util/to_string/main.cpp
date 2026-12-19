@@ -9,9 +9,13 @@
 
 #include <gtest/gtest.h>
 
+#include <iomanip>
+#include <sstream>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
+#include "mdtensor/bitwise/left_shift.hpp"
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
@@ -73,4 +77,34 @@ TEST(run_time, 4) {
     EXPECT_EQ(md::to_string(a), "[[[1, 2]], [[3, 4]]]");
     EXPECT_EQ(md::to_string(a.extents()), "(2, 1, 2)");
     EXPECT_EQ(a.rank(), 3);
+}
+
+TEST(StreamInsertion, TensorAndExtents) {
+    using md::operators::operator<<;
+    const md::tensor<int, md::extents<std::size_t, 2, 2>> a{{1, 2, 3, 4}};
+    std::ostringstream os;
+    auto &result = os << a.extents() << ' ' << a << '\n';
+
+    EXPECT_EQ(&result, &os);
+    EXPECT_EQ(os.str(), "(2, 2) [[1, 2], [3, 4]]\n");
+}
+
+TEST(StreamInsertion, ScalarViewAndDynamicMask) {
+    using namespace md::operators;
+    const double value = 1.25;
+    const md::mdspan<const double, md::extents<std::size_t>> view{&value};
+    const md::tensor<bool, md::dims<1>> mask{{true, false}, 2};
+
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(3) << view.extents() << ' ' << view
+       << ' ' << mask.extents() << ' ' << mask << ' ' << value;
+    EXPECT_EQ(os.str(), "() 1.25 (2,) [true, false] 1.250");
+}
+
+TEST(StreamInsertion, CoexistsWithLeftShift) {
+    using namespace md::operators;
+    const md::tensor<int, md::extents<std::size_t, 2>> a{{1, 3}};
+    std::ostringstream os;
+    os << (a << 1) << ' ' << (1 << a) << ' ' << (1 << 3);
+    EXPECT_EQ(os.str(), "[2, 6] [2, 8] 8");
 }
