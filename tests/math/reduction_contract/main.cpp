@@ -732,6 +732,40 @@ TEST(ReductionContract, SumKeepsRowOrderForTensorSeedsAndAccessors) {
     EXPECT_EQ(out(0), 0.);
 }
 
+TEST(ReductionContract, MaskPrecedesAccessorInValidationSnapshotsAndReductions) {
+    using E = md::extents<std::size_t, 2, 2>;
+    using L = md::core::stdex::layout_right;
+    constexpr auto check = []<md::core::AliasMode mode>() {
+        int reads = 0;
+        const int data[]{1, 42, 3, 99};
+        const md::mdspan<const int, E, L, SumReader<int>> a(
+            data, L::mapping<E>{}, SumReader<int>{&reads});
+        const Fixed<bool, 2> mask{{true, false}};
+        Fixed<int, 2> out{};
+        static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
+            a, last, out, 0, mask));
+        if (reads != 2 || out(0) != 1 || out(1) != 3) return false;
+
+        // No read is allowed in either the integer cast preflight or the sum.
+        reads = 0;
+        const double values[]{1., 2., 3., 4.};
+        const md::mdspan<const double, E, L, SumReader<double>> b(
+            values, L::mapping<E>{}, SumReader<double>{&reads});
+        static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
+            b, last, out, 7, false));
+        if (reads || out(0) != 7 || out(1) != 7) return false;
+        const auto scalar = md::submdspan(b, 0, 0);
+        const auto r = md::sum<void, md::Backend::NATIVE, mode>(scalar, 8., false);
+        return r == 8. && md::min(a, 9, false) == 9 &&
+               md::all(a, false) && !md::any(a, false) && reads == 0;
+    };
+    using enum md::core::AliasMode;
+    static_assert(check.template operator()<ALWAYS_COPY>());
+    EXPECT_TRUE(check.template operator()<ALWAYS_COPY>());
+    EXPECT_TRUE(check.template operator()<AUTO>());
+    EXPECT_TRUE(check.template operator()<NO_ALIAS>());
+}
+
 struct SumEntry {
     double value;
     constexpr explicit SumEntry(double v) : value(v) {}
@@ -759,6 +793,21 @@ TEST(ReductionContract, SumReadsNoncopyableProxyValues) {
     const View input(values);
     EXPECT_EQ(md::sum(input), 10.5);
     EXPECT_EQ(md::sum<int>(input), 10);
+}
+
+TEST(ReductionContract, NanExtremaConvertProxyBeforeCheckingNan) {
+    using View = md::mdspan<const double, md::extents<std::size_t, 2, 2>,
+                             md::core::stdex::layout_right, SumProxy>;
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const SumEntry values[]{SumEntry(nan), SumEntry(2.5), SumEntry(3.), SumEntry(4.)};
+    const View input(values);
+    EXPECT_EQ(md::nanmin(input), 2.5);
+    EXPECT_EQ(md::nanmax(input), 4.);
+    Fixed<int, 2> out{};
+    static_cast<void>(md::nanmax<int>(input, last, out));
+    EXPECT_MD_EQ(out, (Fixed<int, 2>{{2, 4}}));
+    static_cast<void>(md::nanmin<int>(input, last, md::noalias(out)));
+    EXPECT_MD_EQ(out, (Fixed<int, 2>{{2, 3}}));
 }
 
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {

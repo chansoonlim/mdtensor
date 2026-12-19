@@ -290,6 +290,27 @@ TEST(Contraction, FiniteProductsCanHideCancellation) {
     });
 }
 
+TEST(Contraction, FiniteRemainderCanHaveTheWrongSign) {
+    // The first two products sum to -1 exactly, but to zero if rounded
+    // separately. A nonzero tail must not hide the lost product bits.
+    constexpr double e = 0x1p-27, m = 0x1p54;
+    constexpr Fixed<double, 3> x{{-m, m * (1 + e), .5}}, y{{1, 1 - e, 1}};
+    static_assert(md::dot(x, y) == -.5);
+    check_products(x, y, -.5);
+
+    md_test::for_cases(0xc01du, 48, [&](auto &rng) {
+        const double s = std::ldexp(rng.integer(0, 1) ? 1. : -1.,
+                                    rng.integer(-950, 950));
+        const double tail = s * rng.integer(1, 15) / 8;
+        const Fixed<double, 3> a{{-m * s, m * s * (1 + e), tail}};
+        check_products(a, y, tail - s);
+        // Exercise a lost addend with exactly representable products.
+        const Fixed<double, 4> b{{m * s, s, -m * s, -tail}};
+        const Fixed<double, 4> ones{{1, 1, 1, 1}};
+        check_products(b, ones, s - tail);
+    });
+}
+
 TEST(Contraction, ReassociationCannotHidePartialOverflow) {
     // NumPy 2.3.5 (local BLAS). The small term is nonzero even when
     // vector lanes cancel large terms before combining partial sums.

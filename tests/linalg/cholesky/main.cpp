@@ -11,6 +11,7 @@
 #include "tests/common/property.hpp"
 
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -741,4 +742,45 @@ TEST(Cholesky, ExactQuotientAfterTwoComponentProduct) {
     md_test::for_cases(0xED32u, 32, [&](auto &rng) {
         check(2 * rng.integer(1 << 24, 1 << 25) - 1);
     });
+}
+
+TEST(Cholesky, PreserveCrossProductBeforeDivision) {
+    // All inputs are normal. The cross product x * 2^-500 can round to
+    // zero, but dividing it by the second diagonal recovers -x.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    const auto make = [](double x) {
+        return Matrix{{1, x, 0x1p-500, x, 0x1p-1000, 0, 0x1p-500, 0, 1}};
+    };
+    constexpr auto lower = md::linalg::cholesky(make(0x1p-600));
+    static_assert(lower.second && lower.first(2, 1) == -0x1p-600);
+    for (bool upper : {false, true}) {
+        for (double x : {0x1p-600, -0x1.4p-574, 0x1.8p-1000}) {
+            auto a = make(x);
+            const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(upper ? f(1, 2) : f(2, 1), -x);
+            EXPECT_EQ(upper ? f(2, 1) : f(1, 2), 0.);
+        }
+    }
+}
+
+TEST(Cholesky, FinitePivotAfterOverflowingSquare) {
+    // sqrt(1 + 2^-52) rounds to 1, so squaring the first off-diagonal
+    // would overflow. The exact last pivot is (2^971 - 2^919)/(1+2^-52).
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    constexpr Matrix a{{1 + 0x1p-52, 0x1p512, 0x1p512,
+                        std::numeric_limits<double>::max()}};
+    constexpr auto upper = md::linalg::cholesky(a, true);
+    static_assert(upper.second && upper.first(1, 1) > 0x1p485 &&
+                  upper.first(1, 1) < 0x1p486);
+    for (bool use_upper : {false, true}) {
+        auto b = a;
+        b(use_upper ? 1 : 0, use_upper ? 0 : 1) = 0;
+        const auto [f, ok] = md::linalg::cholesky(b, use_upper, b);
+        ASSERT_TRUE(ok);
+        EXPECT_DOUBLE_EQ(f(1, 1), std::sqrt((0x1p971 - 0x1p919) / a(0, 0)));
+        auto negative = a;
+        negative(0, 0) = 1.;
+        EXPECT_FALSE(md::linalg::cholesky(negative, use_upper).second);
+    }
 }

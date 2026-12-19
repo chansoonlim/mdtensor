@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -64,8 +65,10 @@ template <core::floating_c T>
 // Public LU uses unscaled rows. Solvers equilibrate their private copy
 // first and move the row scales with the permutation.
 // An optional column permutation enables complete pivoting on retry.
-template <typename Score, typename Columns = std::nullptr_t>
-constexpr void factor_lu(auto &lu, auto &rows, const Score &score,
+// Solvers can request a range check for the products used in elimination.
+// Public LU only needs the factors in the requested storage type.
+template <bool CheckRange = false, typename Score, typename Columns = std::nullptr_t>
+constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
                          Columns *columns = nullptr) {
 #if defined(__clang__) && __clang_major__ >= 12
     // A shared reciprocal rounds 3/5 upwards under fast-math, changing
@@ -73,7 +76,9 @@ constexpr void factor_lu(auto &lu, auto &rows, const Score &score,
 #pragma float_control(precise, on)
 #endif
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
+    using value_t = typename std::remove_cvref_t<decltype(lu)>::value_type;
     const index_t m = lu.extent(0), n = lu.extent(1);
+    bool tiny = false;
     for (index_t i = 0; i < std::min(m, n); ++i) {
         index_t pivot = i;
         for (index_t j = i + 1; j < m; ++j) {
@@ -111,18 +116,37 @@ constexpr void factor_lu(auto &lu, auto &rows, const Score &score,
             continue;
         }
 
+        // Each update is an outer product. Its smallest nonzero term
+        // uses the smallest nonzero magnitude in each factor. Check the
+        // row once per pivot, keeping the innermost loop unchanged.
+        value_t threshold{};
+        if constexpr (CheckRange) {
+            value_t least = 1;
+            for (index_t k = i + 1; k < n; ++k) {
+                const auto v = magnitude(lu(i, k));
+                if (v != 0) least = std::min(least, v);
+            }
+            threshold = std::numeric_limits<value_t>::min() / least;
+        }
         for (index_t j = i + 1; j < m; ++j) {
-            lu(j, i) /= lu(i, i);
-            const auto multiplier = lu(j, i);
+            const auto entry = lu(j, i);
+            const auto multiplier = entry / lu(i, i);
+            if constexpr (CheckRange) {
+                tiny |= entry != 0 && magnitude(multiplier) < threshold;
+            }
+            lu(j, i) = multiplier;
             for (index_t k = i + 1; k < n; ++k) {
                 lu(j, k) -= multiplier * lu(i, k);
             }
         }
     }
+    return tiny;
 }
 
-constexpr void factor_lu(auto &lu, auto &rows) {
-    factor_lu(lu, rows, [&](auto i, auto j) { return magnitude(lu(i, j)); });
+template <bool CheckRange = false>
+constexpr bool factor_lu(auto &lu, auto &rows) {
+    return factor_lu<CheckRange>(lu, rows,
+        [&](auto i, auto j) { return magnitude(lu(i, j)); });
 }
 
 } // namespace mdtensor::linalg::detail

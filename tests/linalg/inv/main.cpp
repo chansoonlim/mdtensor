@@ -205,6 +205,23 @@ TEST(Inverse, LargeFiniteEliminationWithASmallCoefficient) {
     }
 }
 
+TEST(Inverse, TinyLuUpdateContributesToNormalEntries) {
+    // A(2,0) * A(0,1) underflows in double before division by A(1,1)
+    // restores it to a normal number in the inverse.
+    using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    constexpr M a{{1, 0x1p-500, 0, 0, 0x1p-1000, 0, 0x1p-600, 0, 1}};
+    constexpr auto result = md::linalg::inv(a);
+    static_assert(result.second && result.first(2, 1) == 0x1p-100);
+    md_test::for_cases(0x9135u, 32, [](auto &rng) {
+        const int k = rng.integer(750, 1022);
+        const auto sign = rng.integer(0, 1) ? 1. : -1.;
+        M m{{1, 0x1p-500, 0, 0, std::ldexp(sign, -k), 0, 0x1p-600, 0, 1}};
+        const auto [v, ok] = md::linalg::inv(m, m);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(v(2, 1), std::ldexp(sign, k - 1100));
+    });
+}
+
 TEST(Inverse, ExactDependenceIsIndependentOfPermutationScaleAndRhs) {
     md_test::for_cases(0x4a11u, 96, [](auto &rng) {
         using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;

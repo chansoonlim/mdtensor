@@ -9,8 +9,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -96,7 +98,7 @@ concept product_inputs_c =
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
     product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
 
-// Revisit nonfinite binary64 sums and cancellation to zero. Rescaling
+// Revisit nonfinite binary64 sums and severe cancellation. Rescaling
 // can discard small terms between products as large as DBL_MAX^2.
 // Sum integer significands in units of 2^-2148, even if long double has
 // the same exponent range. Only this exceptional path needs the scratch.
@@ -237,7 +239,11 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
      defined(__FAST_MATH__))
 #pragma clang fp exceptions(strict)
 #endif
-        T sum{};
+        const auto abs_value = [](T v) {
+            if (std::is_constant_evaluated()) return v < 0 ? -v : v;
+            return std::abs(v);
+        };
+        T sum{}, peak{};
         for (Index i = 0; i < n; ++i) {
             const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
             // Below these bounds |a*b| and |sum| are each below 2^1022.
@@ -263,26 +269,27 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
 #else
             sum += a * b;
 #endif
+            peak = std::max(peak, abs_value(sum));
         }
-        // One unsigned range check catches zeros (via wraparound),
-        // infinities and NaNs, without treating subnormal sums as zero.
-        constexpr auto inf = std::uint64_t{0x7ff0000000000000};
-        const auto mag = std::bit_cast<std::uint64_t>(sum) & 0x7fffffffffffffffULL;
-        if (mag - 1 >= inf - 1) [[unlikely]] {
-            // Rounded products can cancel while their exact sum is nonzero.
-            // Skip the exact accumulator for structural zeros.
-            if (!mag) {
-                if (n < 2) return sum;
+        if (core::is_finite_value(sum)) {
+            if (n < 2) return sum;
+            // Two consecutive partial sums differ by at most 2*peak.
+            // Allow for rounding both that product and the addition.
+            // Tracking the peak avoids overflowing a sum of magnitudes.
+            constexpr T eps = std::numeric_limits<T>::epsilon();
+            const T scale = std::max(peak, std::numeric_limits<T>::min());
+            const T relative = (2 * eps) * static_cast<T>(n);
+            if (relative < 1 && abs_value(sum) > relative * scale) return sum;
+            // A zero peak may indicate either structural zeros or a
+            // sequence of products that individually underflowed.
+            if (peak == 0) {
                 Index i = 0;
                 while (i < n && (static_cast<T>(x(i)) == 0 ||
-                                 static_cast<T>(y(i)) == 0)) {
-                    ++i;
-                }
+                                 static_cast<T>(y(i)) == 0)) ++i;
                 if (i == n) return sum;
             }
-            return retry_product(n, x, y, sum);
         }
-        return sum;
+        return retry_product(n, x, y, sum);
     } else {
         product_accumulator<T> acc;
         for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));

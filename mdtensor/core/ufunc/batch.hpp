@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "../broadcast/broadcast.hpp"
@@ -24,11 +25,38 @@
 namespace mdtensor::core {
 namespace detail {
 
-template <std::size_t brank, bool has_escape, mdspan_c io_t, mdspan_c... ios_t>
+// A custom accessor may perform a read when it is invoked. Inspect the
+// last lane first and reuse its value when calling a selected scalar kernel.
+template <bool has_escape, mdspan_c... Views>
+constexpr std::conditional_t<has_escape, bool, void>
+apply_selected(auto &op, const Views &...views) {
+    constexpr auto last = sizeof...(Views) - 1;
+    const auto args = std::tie(views...);
+    const auto &mask = std::get<last>(args);
+    using mask_t = typename std::remove_cvref_t<decltype(mask)>::value_type;
+    const auto use = static_cast<mask_t>(mask());
+    if constexpr (!nullopt_t_c<mask_t>) {
+        if (!static_cast<bool>(use)) {
+            if constexpr (has_escape) {
+                return true;
+            } else {
+                return;
+            }
+        }
+    }
+    return [&]<std::size_t... I>(std::index_sequence<I...>) -> decltype(auto) {
+        return op(std::get<I>(args)()..., use);
+    }(std::make_index_sequence<last>{});
+}
+
+template <std::size_t brank, bool has_escape, bool mask_first = false,
+          mdspan_c io_t, mdspan_c... ios_t>
 [[nodiscard]] constexpr decltype(auto)
 batch_impl_native(auto &&ufunc, io_t &&io, ios_t &&...ios) {
     if constexpr (brank == 0) {
-        if constexpr (has_escape) {
+        if constexpr (mask_first) {
+            return apply_selected<has_escape>(ufunc, io, ios...);
+        } else if constexpr (has_escape) {
             return ufunc(unwrap_scalar(std::forward<io_t>(io)),
                          unwrap_scalar(std::forward<ios_t>(ios))...);
 
@@ -43,7 +71,7 @@ batch_impl_native(auto &&ufunc, io_t &&io, ios_t &&...ios) {
 
         if constexpr (has_escape) {
             for (index_t i = 0; i < io.extent(0); i++) {
-                if (!batch_impl_native<brank - 1, has_escape>(
+                if (!batch_impl_native<brank - 1, has_escape, mask_first>(
                         std::forward<decltype(ufunc)>(ufunc),
                         submdspan_from_left(std::forward<io_t>(io), i),
                         submdspan_from_left(std::forward<ios_t>(ios), i)...)) {
@@ -54,7 +82,7 @@ batch_impl_native(auto &&ufunc, io_t &&io, ios_t &&...ios) {
 
         } else {
             for (index_t i = 0; i < io.extent(0); i++) {
-                batch_impl_native<brank - 1, has_escape>(
+                batch_impl_native<brank - 1, has_escape, mask_first>(
                     std::forward<decltype(ufunc)>(ufunc),
                     submdspan_from_left(std::forward<io_t>(io), i),
                     submdspan_from_left(std::forward<ios_t>(ios), i)...);
@@ -66,21 +94,22 @@ batch_impl_native(auto &&ufunc, io_t &&io, ios_t &&...ios) {
 
 #ifdef MDTENSOR_USE_OPENMP
 
-template <std::size_t brank, mdspan_c io_t, mdspan_c... ios_t>
+template <std::size_t brank, bool mask_first, mdspan_c io_t, mdspan_c... ios_t>
 constexpr void batch_impl_openmp(auto &&ufunc, io_t &&io, ios_t &&...ios) {
     // NOTE: OpenMP does not support return value from parallel region.
     // NOTE: Parallelize only the outermost batch axis.
 
     if constexpr (brank == 0) {
-        ufunc(unwrap_scalar(std::forward<io_t>(io)),
-              unwrap_scalar(std::forward<ios_t>(ios))...);
+        batch_impl_native<0, false, mask_first>(
+            std::forward<decltype(ufunc)>(ufunc), std::forward<io_t>(io),
+            std::forward<ios_t>(ios)...);
 
     } else {
         using index_t = typename std::remove_cvref_t<io_t>::index_type;
 
 #pragma omp parallel for
         for (index_t i = 0; i < io.extent(0); i++) {
-            batch_impl_native<brank - 1, false>(
+            batch_impl_native<brank - 1, false, mask_first>(
                 std::forward<decltype(ufunc)>(ufunc),
                 submdspan_from_left(std::forward<io_t>(io), i),
                 submdspan_from_left(std::forward<ios_t>(ios), i)...);
@@ -90,20 +119,21 @@ constexpr void batch_impl_openmp(auto &&ufunc, io_t &&io, ios_t &&...ios) {
 
 #endif
 
-template <Backend backend, std::size_t brank, bool has_escape = false>
+template <Backend backend, std::size_t brank, bool has_escape = false,
+          bool mask_first = false>
 [[nodiscard]] constexpr decltype(auto) batch_impl(auto &&ufunc, auto &&...ios) {
 #ifdef MDTENSOR_USE_OPENMP
     if constexpr (backend == Backend::OPENMP) {
         static_assert(!has_escape, "OpenMP cannot stop a batch early.");
         if (!std::is_constant_evaluated()) {
-            batch_impl_openmp<brank>(
+            batch_impl_openmp<brank, mask_first>(
                 std::forward<decltype(ufunc)>(ufunc),
                 to_mdspan(std::forward<decltype(ios)>(ios))...);
             return;
         }
     }
 #endif
-    return batch_impl_native<brank, has_escape>(
+    return batch_impl_native<brank, has_escape, mask_first>(
         std::forward<decltype(ufunc)>(ufunc),
         to_mdspan(std::forward<decltype(ios)>(ios))...);
 }
@@ -289,7 +319,7 @@ template <bool Elementwise, typename In, typename Out>
     }
 }
 
-template <bool Masked, typename In, typename Tmp, typename Mask>
+template <bool Masked, bool Elementwise, typename In, typename Tmp, typename Mask>
 constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     // The temporary is fresh and packed. Copy representations, including
     // masked-off elements that must not be read as values.
@@ -311,14 +341,15 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     if constexpr (Masked && arithmetic_md_c<Mask>) {
         // C++20 cannot memcpy an indeterminate element at compile time.
         // A broadcast input is needed if any corresponding mask entry is true.
-        if (std::is_constant_evaluated()) {
+        // At runtime, reductions must skip masked custom reads even when
+        // staged. Preserve the full snapshot for elementwise ALWAYS_COPY.
+        if (std::is_constant_evaluated() || (!Elementwise && !direct_view<In>)) {
             const auto shape = broadcast_extents(in.extents(), mask.extents());
-            batch_impl_native<decltype(shape)::rank(), false>(
+            batch_impl_native<decltype(shape)::rank(), false, true>(
                 [data = tmp.data_handle()](const auto &src, const auto &dst,
-                                           const auto &use) {
-                    if (static_cast<bool>(use)) {
-                        data[std::addressof(dst) - data] = src;
-                    }
+                                           const auto &) {
+                    data[std::addressof(dst) - data] =
+                        static_cast<typename In::value_type>(src);
                 },
                 broadcast_to(in, shape), broadcast_to(tmp, shape),
                 broadcast_to(mask, shape));
@@ -372,8 +403,8 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
                 const mdspan<value_t, exts_t, layout_t> tmp(data, in.extents());
 
                 constexpr auto last = std::tuple_size_v<Views> - 1;
-                snapshot_input<Masked && i != last>(in, tmp,
-                                                    std::get<last>(views));
+                snapshot_input<Masked && i != last, Elementwise>(
+                    in, tmp, std::get<last>(views));
 
                 if constexpr (direct_view<in_t> &&
                               !is_padded_layout_v<typename in_t::layout_type>) {
@@ -471,7 +502,7 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
             } else {
                 return batch_impl<backend,
                                   std::remove_cvref_t<decltype(bexts)>::rank(),
-                                  Escape>(
+                                  Escape, Masked && Escape>(
                     std::forward<decltype(ufunc)>(ufunc), items...);
             }
         };

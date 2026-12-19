@@ -202,6 +202,70 @@ TEST(Solve, ScaleRightHandSidesIndependently) {
     static_assert(z.second && z.first(1) == tiny);
 }
 
+TEST(Solve, IndependentRowsAllowSubnormalRounding) {
+    // A large first component used to invalidate the second equation.
+    // 2^-1022 / 48 rounds to a subnormal whose relative residual exceeds
+    // the ordinary tolerance even at the nearest representable answer.
+    constexpr Fixed<double, 2, 2> a{{.75, 0, 0, 48}};
+    constexpr Fixed<double, 2> b{{0x1p1023, 0x1p-1022}};
+    constexpr auto x = md::linalg::solve(a, b);
+    constexpr double small = 0x0.0555555555555p-1022;
+    static_assert(x.second && x.first(0) == b(0) / .75 && x.first(1) == small);
+
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    if (tiny == 0.) return; // Some fast-math runtimes flush subnormals.
+    for (const double first : {1., 0x1p1023, -0x1p1023}) {
+        const Fixed<double, 2> v{{first, b(1)}};
+        const auto [d, ok] = md::linalg::solve(a, v);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(d(1), small);
+
+        // A coupled leading block also exercises general residual checks.
+        const Fixed<double, 3, 3> block{{.75, 0, 0, .5, 1, 0, 0, 0, 48}};
+        const Fixed<double, 3> rhs{{first, 0, -b(1)}};
+        const auto [y, valid] = md::linalg::solve(block, rhs);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(y(0), first / .75);
+        EXPECT_EQ(y(1), -.5 * y(0));
+        EXPECT_EQ(y(2), -small);
+    }
+}
+
+TEST(Solve, PreserveTinyColumnBeforeSubstitution) {
+    // Each equilibrated right-hand side is half a subnormal unit.
+    // Subtraction recovers one full unit, even with binary64 long double.
+    constexpr Fixed<double, 2, 2> a{{0x1p512, -0x1p511, 0x1p512, 0x1p511}};
+    constexpr Fixed<double, 2> b{{0x1p-563, -0x1p-563}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) == 0 && x.first(1) == -0x1p-1074);
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    if (tiny != 0.) {
+        const auto [y, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(y(0), 0.);
+        EXPECT_EQ(y(1), -tiny);
+    }
+}
+
+TEST(Solve, PreserveProductsBelowTheWorkingRange) {
+    // Elimination creates -2^-1100, yet every nonzero solution entry
+    // is normal. The coefficient matrix is close to the identity.
+    constexpr Fixed<double, 3, 3> a{{1, 0x1p-500, 0, 0, 1, 0, 0x1p-600, 0, 1}};
+    constexpr Fixed<double, 3> b{{0, 0x1p100, 0}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(result.second && result.first(2) == 0x1p-1000);
+    md_test::for_cases(0x9134u, 32, [](auto &rng) {
+        const int p = rng.integer(480, 600), q = rng.integer(600, 700);
+        const auto sign = rng.integer(0, 1) ? 1. : -1.;
+        const double u = std::ldexp(sign, -p), v = std::ldexp(1., -q);
+        const Fixed<double, 3, 3> m{{1, u, 0, 0, 1, 0, v, 0, 1}};
+        Fixed<double, 3> rhs{{0, std::ldexp(1., p + q - 1000), 0}};
+        const auto [x, ok] = md::linalg::solve(m, rhs, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(2), sign * 0x1p-1000);
+    });
+}
+
 TEST(Solve, PreserveTinyCoefficientsBeforeBackSubstitution) {
     // NumPy 2.3.5. A normwise check alone cannot see the missing x[0].
     constexpr Fixed<double, 2, 2> a{{1.e18, 1.e-307, 0., 1.e18}};

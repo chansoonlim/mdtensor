@@ -345,6 +345,66 @@ TEST(ShapeRange, BorrowOnlyLiveStorage) {
     check.template operator()<ex::layout_stride, std::dynamic_extent>();
 }
 
+TEST(ShapeRange, SpanChecksRequiredStorageInBothArgumentOrders) {
+    using E = md::dims<2>;
+    using View = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    using Read = md::core::mdarray<const int, E, ex::layout_right,
+                                    std::span<const int>>;
+    constexpr E shape{2, 2};
+    std::vector<int> data(3);
+    EXPECT_THROW(static_cast<void>(View(shape, data)), std::length_error);
+    EXPECT_THROW(static_cast<void>(View(data, shape)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Read(shape, std::as_const(data))),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(Read(std::as_const(data), shape)),
+                 std::length_error);
+    int small[3]{};
+    EXPECT_THROW(static_cast<void>(View(shape, small)), std::length_error);
+    using Strided = md::core::mdarray<int, E, ex::layout_stride, std::span<int>>;
+    const Strided::mapping_type map{shape, std::array{3, 1}};
+    data.resize(4);
+    EXPECT_THROW(static_cast<void>(Strided(map, data)), std::length_error);
+    EXPECT_EQ(View(shape, data).data(), data.data());
+    EXPECT_EQ(View(data, shape).data(), data.data());
+    data.resize(5);
+    EXPECT_EQ(Strided(map, data).data(), data.data());
+    EXPECT_EQ(View(shape, data).container().size(), 5u);
+    EXPECT_EQ(Read(shape, std::as_const(data)).data(), data.data());
+}
+
+template <typename T>
+concept has_member_view = requires(T &&x) { std::forward<T>(x).to_mdspan(); };
+
+TEST(ShapeRange, OnlyBorrowedStorageExposesViewsFromRvalues) {
+    using E = md::dims<2>;
+    using Owner = md::tensor<int, E>;
+    using Borrow = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    using View = md::mdspan<int, E>;
+    using Read = md::mdspan<const int, E>;
+    using Strided = md::mdspan<const int, E, ex::layout_stride>;
+    static_assert(!has_member_view<Owner> && !has_member_view<const Owner>);
+    static_assert(!std::is_convertible_v<Owner &&, View>);
+    static_assert(!std::is_convertible_v<Owner &&, Read>);
+    static_assert(!std::is_convertible_v<const Owner &&, Read>);
+    static_assert(!std::is_convertible_v<Owner &&, Strided>);
+    static_assert(!std::is_convertible_v<const Owner &, View>);
+    static_assert(has_member_view<Borrow> && has_member_view<const Borrow>);
+    static_assert(std::is_convertible_v<const Borrow &&, Read>);
+    Owner owner(2, 2);
+    const View v = owner;
+    const Strided s = std::as_const(owner);
+    EXPECT_EQ(v.data_handle(), owner.data());
+    EXPECT_EQ(s.data_handle(), owner.data());
+    EXPECT_EQ(owner.to_mdspan(ex::default_accessor<int>{}).data_handle(),
+              owner.data());
+    int data[4]{};
+    const View from_member = Borrow(E{2, 2}, data).to_mdspan();
+    const View converted = Borrow(E{2, 2}, data);
+    from_member(1, 1) = 9;
+    EXPECT_EQ(converted(1, 1), 9);
+    EXPECT_EQ(data[3], 9);
+}
+
 TEST(ShapeRange, FixedSpanRequiresExactStorageBeforeAssignment) {
     using E = md::dims<2>;
     const auto check = []<class From, class To>(std::size_t n) {

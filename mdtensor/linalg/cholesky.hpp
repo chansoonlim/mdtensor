@@ -204,6 +204,7 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         // units avoids losing small, representable off-diagonal factors.
         for (index_t j = 0; j <= i; ++j) {
             const T a = static_cast<calc_t>(entry(src, i, j));
+            if (!core::is_finite_value(a)) return false;
             pair r = pair{a}.normalized().scaled(scale(j));
             if (i == j) {
                 r = r.scaled(scale(i));
@@ -333,8 +334,13 @@ template <bool upper, core::floating_c calc_t>
                 }
                 pivot = work(i, i);
             } else {
-                // Direct Cholesky avoids products outside the exponent
-                // range when no wider workspace is available.
+                // Each off-diagonal factor participates in later products.
+                // Check it once, outside the inner loop. Keep squares normal
+                // and leave enough headroom to sum up to n products.
+                using limits = std::numeric_limits<work_t>;
+                constexpr work_t low = sqrt(limits::min());
+                constexpr work_t high = sqrt(limits::max());
+                const work_t bound = high / static_cast<work_t>(n);
                 for (index_t j = 0; j <= i; ++j) {
                     work_t sum = 0;
                     for (index_t k = 0; k < j; ++k) {
@@ -343,8 +349,19 @@ template <bool upper, core::floating_c calc_t>
                     }
                     if (i != j) {
                         const work_t aij = static_cast<calc_t>(entry(src, i, j));
-                        work(i, j) =
-                            (aij - sum) / static_cast<work_t>(work(j, j));
+                        const work_t root = work(j, j);
+                        // Guard both operations before constant evaluation.
+                        if (!(detail::magnitude(aij) <= limits::max() / 2) ||
+                            detail::magnitude(aij - sum) > bound * root) {
+                            return detail::cholesky_retry<calc_t, work_t>(
+                                src, dst, entry);
+                        }
+                        const work_t x = (aij - sum) / root;
+                        if (aij != sum && detail::magnitude(x) < low) {
+                            return detail::cholesky_retry<calc_t, work_t>(
+                                src, dst, entry);
+                        }
+                        work(i, j) = x;
                     } else {
                         pivot -= sum;
                     }

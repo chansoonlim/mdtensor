@@ -79,6 +79,7 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                                             const where_t &where) {
     const auto values = core::to_const_mdspan(in);
     const auto mask = core::to_const_mdspan(where);
+    using value_t = typename decltype(values)::value_type;
     using calc_t = core::calc_type_t<dtype, decltype(values)>;
     constexpr bool seeded = !core::nullopt_t_c<initial_t>;
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
@@ -125,7 +126,7 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                     return;
                 }
                 if constexpr (can_skip_all) {
-                    if (is_nan(x)) {
+                    if (is_nan(static_cast<value_t>(x))) {
                         return;
                     }
                 }
@@ -149,8 +150,8 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                     }
                 },
                 [](const auto &x, auto &best, const auto &use) {
-                    update_extreme<maximum, ignore_nan, calc_t>(x, best, true,
-                                                               use);
+                    update_extreme<maximum, ignore_nan, calc_t>(
+                        static_cast<value_t>(x), best, true, use);
                 },
                 axes, std::integer_sequence<bool, true, false, true>{}, values,
                 acc, mask);
@@ -160,7 +161,7 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                 [] {},
                 [](const auto &x, auto &best, auto &ready, const auto &use) {
                     ready = update_extreme<maximum, ignore_nan, calc_t>(
-                        x, best, ready, use);
+                        static_cast<value_t>(x), best, ready, use);
                 },
                 axes, std::integer_sequence<bool, true, false, false, true>{},
                 values, acc, core::detail::scratch_output{initialized}, mask);

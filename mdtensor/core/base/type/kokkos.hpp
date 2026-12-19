@@ -201,12 +201,15 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
+    // A span<int> can borrow a vector<int>& but not a const vector<int>&.
+    // Preserve the source's constness and include built-in arrays.
     template <typename T>
-    static constexpr bool too_small(const T &arg, std::size_t required) {
-        if constexpr (std::same_as<T, container_type> ||
-                      (std::is_constructible_v<container_type, const T &> &&
-                       requires { arg.size(); })) {
+    static constexpr bool too_small(T &arg, std::size_t required) {
+        if constexpr (std::same_as<std::remove_cv_t<T>, container_type>) {
             return arg.size() < required;
+        } else if constexpr (std::is_constructible_v<container_type, T &> &&
+                             requires { std::ranges::size(arg); }) {
+            return std::ranges::size(arg) < required;
         }
         return false; // Allocator argument.
     }
@@ -310,10 +313,12 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     // A temporary owner cannot keep a span alive. Moving an existing
     // span is fine because the lifetime of its elements is independent.
+    static constexpr bool borrowed_storage =
+        std::ranges::enable_borrowed_range<container_type>;
+
     template <typename Source>
     static constexpr bool safe_storage =
-        !std::ranges::enable_borrowed_range<container_type> ||
-        std::is_lvalue_reference_v<Source> ||
+        !borrowed_storage || std::is_lvalue_reference_v<Source> ||
         std::ranges::enable_borrowed_range<std::remove_cvref_t<Source>>;
 
     template <typename Alloc>
@@ -419,7 +424,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     // Validate before Kokkos can allocate or take ownership of the buffer.
     template <typename Shape, typename... Args>
-    static constexpr decltype(auto) checked(Shape &&shape, const Args &...args) {
+    static constexpr decltype(auto) checked(Shape &&shape, Args &&...args) {
         [[maybe_unused]] const auto required = required_storage(shape);
         if ((too_small(args, required) || ...)) {
             throw std::length_error("Insufficient tensor storage.");
@@ -491,6 +496,60 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     constexpr mdarray &operator=(const mdarray &) = default;
     constexpr mdarray &operator=(mdarray &&) = default;
+
+    // Kokkos permits a temporary owner to convert to a view. Cover both
+    // member calls and conversions to compatible extents or layouts.
+    // A deleted const && overload blocks the const & fallback on rvalues.
+    template <class T, class E, class L, class A>
+        requires std::is_convertible_v<typename base_type::mdspan_type,
+                                       mdspan<T, E, L, A>>
+    constexpr operator mdspan<T, E, L, A>() & {
+        return this->to_mdspan();
+    }
+
+    template <class T, class E, class L, class A>
+        requires std::is_convertible_v<typename base_type::const_mdspan_type,
+                                       mdspan<T, E, L, A>>
+    constexpr operator mdspan<T, E, L, A>() const & {
+        return this->to_mdspan();
+    }
+
+    template <class T, class E, class L, class A>
+        requires(borrowed_storage &&
+                 std::is_convertible_v<typename base_type::mdspan_type,
+                                       mdspan<T, E, L, A>>)
+    constexpr operator mdspan<T, E, L, A>() && {
+        return this->to_mdspan();
+    }
+
+    template <class T, class E, class L, class A>
+        requires(!borrowed_storage)
+    operator mdspan<T, E, L, A>() const && = delete;
+
+    template <class A = stdex::default_accessor<ElementType>>
+        requires std::same_as<typename A::element_type, ElementType>
+    [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) & {
+        return mdspan<ElementType, Extents, LayoutPolicy, A>(
+            this->data(), this->mapping(), a);
+    }
+
+    template <class A = stdex::default_accessor<const ElementType>>
+        requires std::same_as<typename A::element_type, const ElementType>
+    [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) const & {
+        return mdspan<const ElementType, Extents, LayoutPolicy, A>(
+            this->data(), this->mapping(), a);
+    }
+
+    template <class A = stdex::default_accessor<ElementType>>
+        requires(borrowed_storage &&
+                 std::same_as<typename A::element_type, ElementType>)
+    [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) && {
+        return this->to_mdspan(a);
+    }
+
+    template <class A = stdex::default_accessor<const ElementType>>
+        requires(!borrowed_storage)
+    void to_mdspan(const A & = {}) const && = delete;
 
     // An inherited base assignment can implicitly convert the source mapping
     // before validation. Check the original axes and span before any move.

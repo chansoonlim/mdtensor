@@ -58,7 +58,11 @@ template <bool keepdims, bool has_escape, bool row_major, std::size_t removed,
 [[nodiscard]] constexpr decltype(auto)
 batch_reduced(auto &&func, bext_t &&, std::index_sequence<>,
               std::integer_sequence<bool, is_input...>, ios_t &&...ios) {
-    if constexpr (has_escape) {
+    if constexpr (row_major) {
+        // The built-in slice loop must see the mask before any scalar read,
+        // even when reducing every axis or processing a rank-zero input.
+        return func(std::forward<ios_t>(ios)...);
+    } else if constexpr (has_escape) {
         return func(unwrap_scalar(std::forward<ios_t>(ios))...);
 
     } else {
@@ -249,8 +253,8 @@ reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
 template <Backend backend>
 constexpr void batch_slice(auto &&func, auto &&first, auto &&...rest) {
     constexpr auto rank = decltype(to_mdspan(first))::rank();
-    batch_impl<backend, rank>(std::forward<decltype(func)>(func), first,
-                              rest...);
+    batch_impl<backend, rank, false, true>(std::forward<decltype(func)>(func),
+                                           first, rest...);
 }
 
 template <bool keepdims, Backend backend, AliasMode mode, typename Axes,

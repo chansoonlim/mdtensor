@@ -295,15 +295,46 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         norm = std::max(norm, sum);
     }
+    const col_t count = X::rank() == 1 ? col_t{1} : x.extent(1);
+    const auto store = [&](index_t i, col_t col, work_t v) {
+        if constexpr (X::rank() == 1) {
+            x(i) = static_cast<Calc>(v);
+        } else {
+            x(i, col) = static_cast<Calc>(v);
+        }
+    };
+    if (diagonal) {
+        // Independent equations need no shared scaling or refinement.
+        // Divide once in the original units, even when a different row
+        // has a very large right-hand side or the quotient is subnormal.
+        for (col_t col = 0; col < count; ++col) {
+            for (index_t i = 0; i < n; ++i) {
+                const work_t b = static_cast<Calc>(rhs(i, col));
+                const work_t d = static_cast<Calc>(a(i, i));
+                constexpr auto top = std::numeric_limits<Calc>::max();
+                if (!core::is_finite_value(b) ||
+                    (magnitude(d) < 1 && magnitude(b) > top * magnitude(d))) {
+                    return false;
+                }
+                rows(i).value = b / d;
+            }
+            for (index_t i = 0; i < n; ++i) store(i, col, rows(i).value);
+        }
+        return true;
+    }
     // Compare candidates in equilibrated units even when one row
     // needs a smaller divisor.
     const auto score = [&](index_t i, index_t j) {
         return magnitude(lu(i, j)) / rows(i).weight;
     };
-    if (weighted) {
-        factor_lu(lu, rows, score);
-    } else {
-        factor_lu(lu, rows);
+    // A tiny LU update can reappear as a normal solution component
+    // after substitution. Recompute before any column has been written.
+    constexpr bool check_range = std::same_as<work_t, double> &&
+                                 std::same_as<Calc, double>;
+    bool tiny = weighted ? factor_lu<check_range>(lu, rows, score)
+                         : factor_lu<check_range>(lu, rows);
+    if constexpr (can_widen) {
+        if (tiny) return std::nullopt;
     }
 
     // Extra exponent range must not relax the original rank policy.
@@ -337,9 +368,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // Complete pivoting can destroy an exact cancellation. Keep the
     // partial factors if their inverse passes the independent check
     // against A. Excessive growth always warrants refactorization.
-    const bool growth =
-        !diagonal && excessive_growth(lu, rows, max_entry, eps * norm);
-    const bool sensitive = !diagonal && !growth && suspect_rank();
+    const bool growth = excessive_growth(lu, rows, max_entry, eps * norm);
+    const bool sensitive = !growth && suspect_rank();
     if (growth || (sensitive && !certify())) {
         // Reuse the LU buffer and the current row permutation.
         columns.emplace(axis);
@@ -350,24 +380,21 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 lu(i, j) = static_cast<Calc>(a(r, j)) / rows(i).scale;
             }
         }
-        factor_lu(lu, rows, score, &*columns);
+        tiny = factor_lu<check_range>(lu, rows, score, &*columns);
+        if constexpr (can_widen) {
+            if (tiny) return std::nullopt;
+        }
         if (suspect_rank() && !certify()) {
             return false;
         }
     }
-    // A diagonal solve has no intermediate sums. Avoid shrinking a
-    // representable subnormal just because another component is large.
-    work_t room = diagonal ? 1 : 8 * row_scale(work_t(n));
-    if (!diagonal) {
-        // U can grow much faster than the dimension of the system.
-        // Use its largest pivot as additional binary headroom.
-        work_t peak = 1;
-        for (index_t i = 0; i < n; ++i) {
-            peak = std::max(peak, score(i, i));
-        }
-        room *= row_scale(peak);
+    // U can grow much faster than the dimension of the system.
+    // Use its largest pivot as additional binary headroom.
+    work_t peak = 1;
+    for (index_t i = 0; i < n; ++i) {
+        peak = std::max(peak, score(i, i));
     }
-    const col_t count = X::rank() == 1 ? col_t{1} : x.extent(1);
+    const work_t room = 8 * row_scale(work_t(n)) * row_scale(peak);
     struct correction {
         long double value;
         long double bound;
@@ -450,12 +477,28 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             return correction{r, bound};
         };
         const auto tol = (2.L * n + 1) * std::numeric_limits<Calc>::epsilon();
+        const auto acceptable = [&](index_t i, const correction &r) {
+            const auto relative = tol * r.bound;
+            if (magnitude(r.value) <= relative) return true;
+            // Rounding a solution component below the normal range can
+            // cost half a subnormal unit. Apply that allowance only to
+            // equations containing the component, in residual units.
+            using result_limits = std::numeric_limits<Calc>;
+            long double weight{};
+            for (index_t j = 0; j < n; ++j) {
+                if (magnitude(rows(j).value) < result_limits::min()) {
+                    weight += magnitude(coefficient(i, j));
+                }
+            }
+            const auto rounding = weight * shrink * result_limits::denorm_min() / 2;
+            return magnitude(r.value) <= relative + rounding;
+        };
         for (index_t i = 0; i < n; ++i) {
             const auto r = residual(i);
             if (!core::is_finite_value(r.value)) {
                 return false;
             }
-            if (magnitude(r.value) <= tol * r.bound) {
+            if (acceptable(i, r)) {
                 continue;
             }
             // A correction can move a tiny error to a previously
@@ -500,7 +543,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     auto &next = delta(j);
                     next.value = after.value;
                     next.bound = std::max(after.bound, next.bound);
-                    converged &= magnitude(next.value) <= tol * next.bound;
+                    converged &= acceptable(j, next);
                 }
                 if (converged) {
                     return true;
@@ -514,6 +557,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         // A normalized RHS can exceed max() even when every component of
         // the solution fits. Leave room for sums of n normalized terms.
         work_t down = 1;
+        bool small_rhs = false;
         const auto needs_scale = [&](index_t i) {
             const auto scale = rows(i).scale;
             return scale < room &&
@@ -527,9 +571,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             rows(i).value = b;
             if constexpr (std::same_as<work_t, Calc>) {
                 if (needs_scale(i)) {
-                    // A diagonal entry can still be up to twice its scale.
-                    down = diagonal ? work_t{0.5} : 1 / room;
+                    down = 1 / room;
                 }
+            }
+            if constexpr (std::same_as<work_t, Calc> && std::same_as<Calc, double>) {
+                const auto scale = rows(i).scale;
+                small_rhs |= b != 0 && scale > 1 &&
+                             magnitude(b) < limits::min() * scale;
             }
         }
         // Without a wider exponent format, scale only connected LU
@@ -559,6 +607,23 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 }
             }
         }
+        // With no wider exponent range, a tiny column can lose every
+        // bit before substitution. Lift it by an exact power of two if
+        // both the raw and equilibrated entries are bounded by one.
+        work_t restore = 1;
+        if constexpr (local && std::same_as<Calc, double>) {
+            if (small_rhs && down == 1) {
+                bool bounded = true;
+                for (index_t i = 0; i < n; ++i) {
+                    bounded &= magnitude(rows(i).value) <=
+                               std::min(work_t{1}, rows(i).scale);
+                }
+                if (bounded) {
+                    for (index_t i = 0; i < n; ++i) rows(i).value *= 0x1p64;
+                    restore = 0x1p-64;
+                }
+            }
+        }
         const auto solve_one = [&]<typename T>(auto &values, T factor) {
             constexpr bool wide_rhs = !std::same_as<T, work_t>;
             const auto factor_for = [&](index_t i) -> T {
@@ -580,7 +645,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             substitute<wide_rhs>(lu, values);
             for (index_t i = 0; i < n; ++i) {
-                const auto v = values(i).value;
+                const auto v = values(i).value * restore;
                 const T shrink = factor_for(i);
                 if (!core::is_finite_value(v) ||
                     magnitude(v) > std::numeric_limits<Calc>::max() * shrink) {
@@ -589,9 +654,11 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 rows(i).value = static_cast<Calc>(v / shrink);
             }
             if constexpr (std::same_as<Calc, double> && binary64_product<Calc>) {
-                if (sensitive) refine_sensitive(col);
+                // Without wider exponents, a residual from the original
+                // inputs can recover components lost during elimination.
+                if (sensitive || tiny) refine_sensitive(col);
             }
-            return !(growth || sensitive || wide_rhs) || verify(col, factor);
+            return !(growth || sensitive || wide_rhs || tiny) || verify(col, factor);
         };
         // The inputs alone cannot predict underflow of a product in
         // substitution. Keep the LU precision but extend the exponent
@@ -599,17 +666,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         // Apply the same binary headroom in wide storage. Unscaled
         // intermediates above double::max() otherwise bypass the normal
         // rounding of LU updates and can push a finite solution out of range.
-        if (!(can_widen && down != 1
+        if (!(can_widen && (down != 1 || small_rhs)
                   ? solve_one(workspace(), static_cast<long double>(down))
                   : solve_one(rows, down))) {
             return false;
         }
         for (index_t i = 0; i < n; ++i) {
-            if constexpr (X::rank() == 1) {
-                x(variable(i)) = rows(i).value;
-            } else {
-                x(variable(i), col) = rows(i).value;
-            }
+            store(variable(i), col, rows(i).value);
         }
     }
     return true;
