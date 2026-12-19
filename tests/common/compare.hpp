@@ -119,6 +119,26 @@ template <class T> constexpr bool is_nan(T value) {
     return classify(value) == number_kind::nan;
 }
 
+// Widen a subnormal from its integer significand. Under DAZ even a
+// conversion from float to double can replace the source by zero.
+template <class Real, class T> constexpr Real promote(T value) {
+    using limits = std::numeric_limits<T>;
+    if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8) &&
+                  std::numeric_limits<Real>::min_exponent <=
+                      limits::min_exponent - limits::digits + 1) {
+        using bits = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                       std::uint64_t>;
+        constexpr auto unit = static_cast<Real>(limits::denorm_min());
+        constexpr auto sign = bits{1} << (sizeof(T) * 8 - 1);
+        const auto raw = std::bit_cast<bits>(value);
+        const auto mag = raw & ~sign;
+        if (mag < std::bit_cast<bits>(limits::min())) {
+            return static_cast<Real>(mag) * (raw & sign ? -unit : unit);
+        }
+    }
+    return static_cast<Real>(value);
+}
+
 template <class A, class B>
 constexpr std::partial_ordering order(A a, B b) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
@@ -149,9 +169,14 @@ constexpr std::partial_ordering order(A a, B b) {
             };
             return key(a) <=> key(b);
         }
-        // Compare mixed integer/float pairs at least in double precision.
-        using real = std::common_type_t<double, A, B>;
-        return static_cast<real>(a) <=> static_cast<real>(b);
+        // Retain floating promotion for mixed pairs, then compare in
+        // the common type so the same bit ordering applies at zero.
+        if constexpr (!std::is_same_v<A, B>) {
+            using real = std::common_type_t<double, A, B>;
+            return order(promote<real>(a), promote<real>(b));
+        } else {
+            return a <=> b;
+        }
     }
 }
 
@@ -201,7 +226,7 @@ struct binary_term {
 };
 
 constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
-    if (!ref || t.rtol == 0.) {
+    if (!ref || order(t.rtol, 0.) == 0) {
         constexpr auto high = word{1} << (word_bits - 1);
         constexpr double unit = static_cast<double>(high) * 2;
         if (t.atol >= 2 * unit) return true;
@@ -242,8 +267,8 @@ constexpr auto distance(A lhs, B rhs) {
         return exact_gap(lhs, rhs);
     } else {
         using real = std::common_type_t<double, A, B>;
-        const real a = static_cast<real>(lhs);
-        const real b = static_cast<real>(rhs);
+        const real a = promote<real>(lhs);
+        const real b = promote<real>(rhs);
         if (a == b) {
             return real{0}; // Also covers equal infinities.
         }
@@ -264,26 +289,49 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
         return t.equal_nan && is_nan(a) && is_nan(b);
     }
     if (cmp == 0) return true;
-    if (t.atol == 0 && (absolute_only || t.rtol == 0)) return false;
+    if (order(t.atol, 0.) == 0 && (absolute_only || order(t.rtol, 0.) == 0)) {
+        return false;
+    }
     if (classify(a) != number_kind::finite || classify(b) != number_kind::finite) {
         return absolute_only && classify(t.atol) == number_kind::positive_inf;
     }
     if (absolute_only) t.rtol = 0.;
     if (classify(t.rtol) == number_kind::positive_inf) {
-        return b != 0; // Infinity times zero makes the bound unordered.
+        // Infinity times zero makes the bound unordered.
+        return order(b, B{}) != 0;
     }
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
         return within_integer_bound(exact_gap(a, b), unsigned_abs(b), t);
     } else {
         using real = std::common_type_t<double, A, B>;
         constexpr real max = std::numeric_limits<real>::max();
-        const real x = static_cast<real>(a), y = static_cast<real>(b);
+        const real x = promote<real>(a), y = promote<real>(b);
+        const real atol = promote<real>(t.atol), rtol = promote<real>(t.rtol);
+        // Nearby normal operands can also have a subnormal difference.
+        // Scale by 2^128, enough to normalize even the least binary64
+        // bit while leaving room for the largest relative tolerance.
+        if constexpr (sizeof(real) == 8 && std::numeric_limits<real>::is_iec559) {
+            if (magnitude(x) < 0x1p-960 && magnitude(y) < 0x1p-960) {
+                if (atol >= 0x1p-959) return true;
+                const auto scaled = [](real v) {
+                    const auto raw = std::bit_cast<std::uint64_t>(v);
+                    const auto mag = raw & 0x7fffffffffffffffULL;
+                    if (mag < (1ULL << 52)) {
+                        return static_cast<real>(mag) *
+                               (raw >> 63 ? -0x1p-946 : 0x1p-946);
+                    }
+                    return v * 0x1p128;
+                };
+                return magnitude(scaled(x) - scaled(y)) <=
+                       scaled(atol) + magnitude(scaled(y)) * rtol;
+            }
+        }
         const real ref = magnitude(y);
         // Leave headroom for both the difference and the tolerance sum.
         // A rounded max / rtol can overflow when multiplied back, even
         // at equality. Scale both sides before any unsafe arithmetic.
         if (magnitude(x) > max / 2 || ref > max / 2 ||
-            (t.rtol > 1 && ref >= (max / 2) / t.rtol)) {
+            (rtol > 1 && ref >= (max / 2) / rtol)) {
             const auto quarter = [](real v) -> real {
                 if (std::is_constant_evaluated()) return v / 4;
                 // Keep fast-math from factoring the scale out again.
@@ -291,13 +339,13 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
                 return scaled;
             };
             const real scaled_ref = quarter(ref);
-            if (t.rtol > 1 && scaled_ref > (max / 2) / t.rtol) {
+            if (rtol > 1 && scaled_ref > (max / 2) / rtol) {
                 return true; // The bound exceeds every scaled difference.
             }
             return magnitude(quarter(x) - quarter(y)) <=
-                   quarter(t.atol) + scaled_ref * t.rtol;
+                   quarter(atol) + scaled_ref * rtol;
         }
-        return distance(a, b) <= distance(t.atol, -(ref * t.rtol));
+        return distance(a, b) <= distance(atol, -(ref * rtol));
     }
 }
 
@@ -305,9 +353,9 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
 template <op Op, class A, class B>
 constexpr bool matches(A a, B b, tolerance t) {
     if constexpr (Op == op::all) {
-        return static_cast<bool>(a);
+        return order(a, A{}) != 0;
     } else if constexpr (Op == op::none || Op == op::any) {
-        return !static_cast<bool>(a);
+        return order(a, A{}) == 0;
     } else if constexpr (Op == op::near_abs || Op == op::close) {
         return close(a, b, t, Op == op::near_abs);
     } else {
@@ -364,7 +412,8 @@ template <op Op, class L, class R>
         }
         if constexpr (Op == op::near_abs || Op == op::close) {
             if (detail::is_nan(tol.atol) || detail::is_nan(tol.rtol) ||
-                tol.atol < 0. || tol.rtol < 0.) {
+                detail::order(tol.atol, 0.) < 0 ||
+                detail::order(tol.rtol, 0.) < 0) {
                 out.reason = failure::invalid_tolerance;
                 return out;
             }

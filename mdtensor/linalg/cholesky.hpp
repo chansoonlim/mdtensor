@@ -42,6 +42,14 @@ struct cholesky_pair {
         return y;
     }
 
+    // The scale is a power of two. A tiny scaled value can lose bits
+    // even when both terms of the incoming pair were exact.
+    constexpr cholesky_pair scaled(T scale) const {
+        const T x = rounded(hi / scale);
+        const bool normal = magnitude(x) >= std::numeric_limits<T>::min();
+        return {x, rounded(lo / scale), exact && (hi == 0 || normal)};
+    }
+
     static constexpr cholesky_pair sum(T a, T b) {
         const T s = rounded(a + b), v = rounded(s - a);
         const T e = rounded(rounded(a - rounded(s - v)) + rounded(b - v));
@@ -137,22 +145,23 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
             d *= 4;
             scale(i) *= T{0.5};
         }
-        // Unit lower L and diagonal D avoid rounding a square root
-        // before the sign of the final Schur complement is known.
+        // For A = S L D L^T S retain D and the strict lower part of S L D.
+        // Delaying division by D keeps exact quotients such as 3072^2 / 9
+        // exact even when 3072 / 9 is inexact. Keeping row i in its own
+        // units avoids losing small, representable off-diagonal factors.
         for (index_t j = 0; j <= i; ++j) {
             const T a = static_cast<calc_t>(entry(src, i, j));
-            // Combine opposite powers before division to avoid a transient
-            // underflow. Two tiny scales can have an unrepresentable product.
-            const T x = scale(i) < 1 && scale(j) < 1
-                            ? a / scale(i) / scale(j)
-                            : a / pair::rounded(scale(i) * scale(j));
-            const bool normal = magnitude(x) >= std::numeric_limits<T>::min();
-            pair r{x, 0, a == 0 || normal};
+            pair r = pair{a}.scaled(scale(j));
+            if (i == j) {
+                r = r.scaled(scale(i));
+            }
             for (index_t k = 0; k < j; ++k) {
-                r = r - ld(i, k) * ld(j, k) * ld(k, k);
+                const auto b = ld(j, k).scaled(scale(j));
+                const auto c = i == j ? b : ld(i, k);
+                r = r - (c * b) / ld(k, k);
             }
             if (i != j) {
-                ld(i, j) = r / ld(j, j);
+                ld(i, j) = r;
                 continue;
             }
             if (!(r.hi > 0 && core::is_finite_value(r.hi))) {
@@ -174,7 +183,8 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                 const index_t k = end - 1;
                 T v = 0;
                 for (index_t row = k + 1; row <= i; ++row) {
-                    v -= z(row) * ld(row, k).hi;
+                    const T l = ld(row, k).hi / scale(row) / ld(k, k).hi;
+                    v -= z(row) * l;
                 }
                 z(k) = v;
                 bound += v * v;
@@ -190,7 +200,7 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         const T root = sqrt(ld(j, j).hi);
         entry(dst, j, j) = static_cast<calc_t>(root * scale(j));
         for (index_t i = j + 1; i < n; ++i) {
-            const T value = ld(i, j).hi * root * scale(i);
+            const T value = ld(i, j).hi / root;
             entry(dst, i, j) = static_cast<calc_t>(value);
             entry(dst, j, i) = 0;
         }
@@ -230,6 +240,11 @@ template <bool upper, core::floating_c calc_t>
             const work_t aii = static_cast<calc_t>(entry(src, i, i));
             if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
                 return false;
+            }
+            // A tiny diagonal may lose an entire sum of squares before
+            // the pivot or its local tolerance can be evaluated.
+            if (aii < std::numeric_limits<work_t>::min()) {
+                return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
             }
             work_t pivot = aii;
             if constexpr (widen) {
@@ -287,27 +302,49 @@ template <bool upper, core::floating_c calc_t>
                 return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
             }
 
-            // Estimate how earlier errors grow along the triangular solve.
-            // Sum squared path weights (L_ik / L_ii)^2, where L denotes
-            // the Cholesky factor. Local pivots alone miss long chains.
-            // The opposite triangle is unused until the final zero fill.
+            // Bound the absolute influence of all earlier columns.
+            // Contributions along different paths can reinforce each
+            // other, so sum their magnitudes before squaring the bound.
             const work_t root = sqrt(pivot);
             const work_t inv_root = 1 / root;
             work_t growth = 1;
             for (index_t k = 0; k < i; ++k) {
-                const work_t ratio = static_cast<work_t>(work(i, k)) * inv_root;
-                work_t weight = ratio * ratio;
-                if constexpr (widen) {
-                    // The float32 path stores L_ik * sqrt(D_k).
-                    weight /= static_cast<work_t>(work(k, k));
-                }
-                growth += weight * static_cast<work_t>(entry(dst, k, n - 1));
+                const work_t x = work(i, k);
+                growth += detail::magnitude(x) * inv_root *
+                          static_cast<work_t>(entry(dst, k, n - 1));
             }
-            if (growth * tol >= 1) {
-                return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
+            if (growth * growth * tol >= 1) {
+                // Opposite paths can cancel on well-conditioned dense
+                // inputs. Refine this bound with row i of F^-1 diag(F)
+                // for the current triangular factor F. Row zero of the
+                // unused triangle is free once its estimate has been read.
+                work_t coeff = inv_root;
+                growth = 1;
+                for (index_t j = i; j > 0; --j) {
+                    for (index_t k = 0; k < j; ++k) {
+                        auto &z = entry(dst, 0, k + 1);
+                        const work_t prior = j == i ? 0 : z;
+                        z = static_cast<output_t>(prior - coeff * work(j, k));
+                    }
+                    const index_t k = j - 1;
+                    work_t term = entry(dst, 0, k + 1);
+                    work_t diag = work(k, k);
+                    if constexpr (widen) {
+                        diag = sqrt(diag);
+                        term /= diag;
+                    }
+                    growth += detail::magnitude(term);
+                    if (growth * growth * tol >= 1) {
+                        return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
+                    }
+                    coeff = term / diag;
+                }
             }
             if (i + 1 < n) {
-                entry(dst, i, n - 1) = static_cast<calc_t>(growth);
+                // Reuse the unselected triangle. The widened path stores
+                // L_ik * sqrt(D_k), so absorb 1 / sqrt(D_k) here.
+                entry(dst, i, n - 1) = static_cast<calc_t>(
+                    widen ? growth * inv_root : growth);
             }
             if constexpr (!widen) {
                 work(i, i) = root;

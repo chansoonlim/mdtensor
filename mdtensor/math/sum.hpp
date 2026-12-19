@@ -121,7 +121,7 @@ template <std::size_t N> struct sum_plan {
 
     template <typename Input, typename Mask>
     constexpr sum_plan(const Input &input, const Mask &mask,
-                       const std::array<std::size_t, N> &reduced) {
+                       const std::array<std::size_t, N> &reduced, bool convert) {
         constexpr auto rank = Input::rank();
         const auto pitch = [&](std::size_t d) {
             return static_cast<std::size_t>(input.stride(d));
@@ -169,6 +169,13 @@ template <std::size_t N> struct sum_plan {
             ++length;
         }
 
+        // NumPy 2.3.5 packs complete inner groups into its default buffer.
+        // Track the largest group that fits, stopping at the first larger
+        // plane so that a short tail cannot spill into the next plane.
+        constexpr std::size_t capacity = 8192;
+        std::size_t group = 0;
+        bool closed = false;
+
         // A kept axis separates pairwise runs. If it is fastest, add
         // serially in the same traversal order, including repeated axes.
         for (std::size_t i = 0; i < length; ++i) {
@@ -181,32 +188,39 @@ template <std::size_t N> struct sum_plan {
                 continue;
             }
             axes[count++] = axis;
-            if (count != i + 1) {
+            if (closed || count != i + 1) {
                 continue;
             }
 
             if (i == 0) {
                 run = 1;
-            } else if (!chunk) {
-                const bool data_gap = pitch(d) != run * pitch(order[0]);
-                const bool mask_gap =
-                    mask_pitch(d) != run * mask_pitch(order[0]);
+            } else {
+                const auto prev = order[i - 1];
+                const auto extent = static_cast<std::size_t>(input.extent(prev));
+                const bool data_gap = pitch(d) != extent * pitch(prev);
+                const bool mask_gap = mask_pitch(d) != extent * mask_pitch(prev);
                 if (data_gap || mask_gap) {
-                    // NumPy 2.3.5 buffers whole inner rows, up to its
-                    // default of 8192 elements. Keep a longer row intact.
-                    // When only two fit and both operands need packing,
-                    // it visits them separately. No data buffer is needed.
-                    constexpr std::size_t capacity = 8192;
-                    const auto total = core::extents_size(input.extents());
-                    const auto rows = std::min(capacity, total) / run;
-                    const bool split = rows == 2 && data_gap && mask_gap;
-                    chunk = rows && !split ? rows * run : run;
+                    // When only two rows fit, a joint gap keeps them
+                    // separate unless conversion already requires packing.
+                    closed = run > capacity;
+                    if (!closed && !group && !convert && data_gap && mask_gap) {
+                        const auto total = core::extents_size(input.extents());
+                        closed = std::min(capacity, total) / run == 2;
+                    }
+                    if (closed) {
+                        continue;
+                    }
+                    group = run;
                 }
             }
             run *= static_cast<std::size_t>(input.extent(d));
         }
-        if (!chunk) {
-            chunk = run;
+        // A uniform stride can bypass buffering unless the input needs
+        // casting to the accumulator dtype. No actual buffer is allocated.
+        if (group) {
+            chunk = capacity / group * group;
+        } else {
+            chunk = convert ? std::min(capacity, run) : run;
         }
     }
 };
@@ -381,7 +395,8 @@ template <typename dtype = void, bool keepdims = false,
                     core::expand_dims(mask, leading{}));
             }
         }();
-        const detail::sum_plan plan(values, mask, reduced);
+        constexpr bool convert = !std::is_same_v<typename view_t::value_type, calc_t>;
+        const detail::sum_plan plan(values, mask, reduced, convert);
         const auto run = [&](const auto &src, const auto &dst, const auto &use) {
             const auto masks = core::broadcast_to(use, src.extents());
             const auto out_rows = [&] {

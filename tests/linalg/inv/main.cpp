@@ -335,3 +335,62 @@ TEST(Inverse, DependentColumnsSurviveEliminationGrowth) {
         check.template operator()<double>(n, k, power, swap);
     });
 }
+
+TEST(Inverse, RefinementRechecksAllRowsOfAnIndependentBlock) {
+    // NumPy 2.3.5. The last block has determinant 2364. Reconstruct
+    // the identity with an independent loop after solving in place.
+    const auto check = [](int n, double scale) {
+        const int m = n + 5;
+        md::tensor<double, md::dims<2>> a(m, m);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                a(i, j) = i == j || j == n - 1 ? 1 : i > j ? -1 : 0;
+            }
+        }
+        constexpr int block[]{0, -5, 0, 0, -1, 4, -2, 0, -2, 5,
+                              2, -4, 0, -5, 3, 5, -3, -3, -2, 3,
+                              4, 0, 0, 0, -5};
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j) {
+                a(n + i, n + j) = scale * block[5 * i + j];
+            }
+        }
+        auto out = a;
+        const auto [v, ok] = md::linalg::inv(out, out);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < m; ++i) {
+            for (int j = 0; j < m; ++j) {
+                long double r = -(i == j);
+                for (int k = 0; k < m; ++k) {
+                    r += static_cast<long double>(a(i, k)) * v(k, j);
+                }
+                ASSERT_LT(std::abs(r), 1.e-12L);
+            }
+        }
+    };
+    check(16, 1.);
+    md_test::for_cases(0xc083u, 24, [&](auto &rng) {
+        const int n = rng.integer(16, 28);
+        check(n, std::ldexp(1., rng.integer(-16, 16)));
+    });
+}
+
+TEST(Inverse, RankVerificationPreservesAccuratePartialFactors) {
+    // NumPy 2.3.5. Partial pivoting cancels exactly despite the small
+    // determinant. A small residual alone would accept a poor solution.
+    using M = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    using V = md::tensor<double, md::extents<std::size_t, 2>>;
+    const auto check = [](double d) {
+        const M a{{1, 5, 2, 10 + d}};
+        const V b{{6, 12 + d}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        const auto [v, valid] = md::linalg::inv(a);
+        ASSERT_TRUE(ok && valid);
+        EXPECT_MD_EQ(x, (V{{1., 1.}}));
+        EXPECT_MD_EQ(v, (M{{(10 + d) / d, -5 / d, -2 / d, 1 / d}}));
+    };
+    check(0x1p-45);
+    md_test::for_cases(0xc084u, 16, [&](auto &rng) {
+        check(std::ldexp(1., -rng.integer(28, 45)));
+    });
+}

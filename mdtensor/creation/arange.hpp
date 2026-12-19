@@ -71,11 +71,11 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
     return negative ? 0 : static_cast<std::size_t>(units << shift);
 }
 
-// Opposite signs can give a distance one bit wider than uintmax_t.
+// Adding two magnitudes may require one bit more than uintmax_t.
 // Keep the carry and round the entire sum once, including half-ulp ties.
 template <std::floating_point T>
-[[nodiscard]] constexpr T arange_crossing_distance(std::uintmax_t a,
-                                                    std::uintmax_t b) {
+[[nodiscard]] constexpr T arange_magnitude_sum(std::uintmax_t a,
+                                               std::uintmax_t b) {
     const auto low = a + b;
     if (low >= a) {
         return static_cast<T>(low);
@@ -95,17 +95,30 @@ template <std::floating_point T>
     }
 }
 
+// Combine the integer magnitudes before converting. Even long double
+// may round a 65-bit seed onto the wrong side of a float or double tie.
+template <std::floating_point T>
+[[nodiscard]] constexpr T arange_integer_sum(core::integral_c auto lhs,
+                                             core::integral_c auto rhs,
+                                             bool subtract = false) {
+    const auto a = arange_magnitude(lhs);
+    const auto b = arange_magnitude(rhs);
+    const bool neg_a = core::cmp_less(lhs, 0);
+    const bool neg_b = core::cmp_less(rhs, 0) != subtract;
+    if (neg_a == neg_b) {
+        const T sum = arange_magnitude_sum<T>(a, b);
+        return neg_a ? -sum : sum;
+    }
+    const T difference = static_cast<T>(a > b ? a - b : b - a);
+    return (neg_a ? a > b : b > a) ? -difference : difference;
+}
+
 // For an integer pair, subtract before converting. Neighbouring integers
 // can become indistinguishable even when the resulting range has one item.
 template <typename T, typename A, typename B>
 [[nodiscard]] constexpr T arange_delta(A start, B stop) {
     if constexpr (core::integral_c<A> && core::integral_c<B>) {
-        const auto a = arange_magnitude(start);
-        const auto b = arange_magnitude(stop);
-        const bool split = core::cmp_less(start, 0) != core::cmp_less(stop, 0);
-        const T distance = split ? arange_crossing_distance<T>(a, b)
-                                 : static_cast<T>(a > b ? a - b : b - a);
-        return core::cmp_less(stop, start) ? -distance : distance;
+        return arange_integer_sum<T>(stop, start, true);
     } else {
         // NumPy subtracts the typed endpoints before it divides by step.
         // A wider step must not change the rounding of a float32 difference.
@@ -264,13 +277,16 @@ template <typename dtype = void, core::extents_c exts_t,
         }
 
         // NumPy seeds the range with dtype(start) and dtype(start + step).
-        // Add integral inputs before rounding to a floating dtype, without
-        // overflowing the input integer type.
-        using add_t = std::conditional_t<
-            core::integral_c<start_t> && core::integral_c<step_t>, long double,
-            core::calc_type_t<void, start_t, step_t>>;
-        const auto second =
-            convert(static_cast<add_t>(start) + static_cast<add_t>(step));
+        const auto second = [&] {
+            if constexpr (core::integral_c<start_t> &&
+                          core::integral_c<step_t>) {
+                return detail::arange_integer_sum<calc_t>(start, step);
+            } else {
+                using add_t = core::calc_type_t<void, start_t, step_t>;
+                return convert(static_cast<add_t>(start) +
+                               static_cast<add_t>(step));
+            }
+        }();
 
         // Index from the first sample so neither rounding drift nor the
         // storage type of out feeds back into subsequent samples.

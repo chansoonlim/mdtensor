@@ -13,7 +13,10 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <memory_resource>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -277,6 +280,68 @@ TEST(ShapeRange, DefaultLayoutStrideChecksOnlyImpliedProducts) {
     using Fits = md::extents<std::uint8_t, md::dyn, 15, 17>;
     constexpr md::core::mdarray<int, Fits, ex::layout_stride> ok{};
     static_assert(ok.size() == 0 && ok.stride(0) == 255);
+}
+
+TEST(ShapeRange, ExplicitStrideStorageConversionsPreserveViewsAndAllocators) {
+    using E = md::dims<2>;
+    using Src = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    using Dst = md::core::mdarray<int, E, ex::layout_stride, std::span<int, 4>>;
+    static_assert(std::is_constructible_v<Dst, const Src &>);
+    int data[]{10, 20, 30, 40};
+    const Src src(E{2, 2}, std::span<int>{data});
+    Dst view(src);
+    EXPECT_EQ(view.data(), data);
+    EXPECT_EQ(view.stride(0), 2u);
+    EXPECT_EQ(view(1, 1), 40);
+    const Src shorter(E{1, 2}, std::span<int>{data, 2});
+    EXPECT_THROW(view = shorter, std::length_error);
+    EXPECT_EQ(view.extent(0), 2u);
+    EXPECT_EQ(view(1, 1), 40);
+
+    using Text = md::core::mdarray<char, E, ex::layout_right, std::string>;
+    using Copy = md::core::mdarray<char, E, ex::layout_stride, std::pmr::string>;
+    const Text text(E{2, 2}, std::string("abcd"));
+    Copy copy(text);
+    EXPECT_EQ(copy(1, 1), 'd');
+    copy = Text(E{2, 2}, std::string("efgh"));
+    EXPECT_EQ(copy(1, 1), 'h');
+    std::pmr::monotonic_buffer_resource pool;
+    const Copy allocated(text, std::pmr::polymorphic_allocator<char>{&pool});
+    EXPECT_EQ(allocated.container().get_allocator().resource(), &pool);
+    EXPECT_EQ(allocated(1, 1), 'd');
+}
+
+TEST(ShapeRange, EmptyStridePrefixUsesTheMappingIndexType) {
+    using Src = md::core::mdarray<int, md::dims<4>, ex::layout_stride>;
+    using Narrow = md::dims<4, std::uint16_t>;
+    using Dst = md::core::mdarray<int, Narrow, ex::layout_stride>;
+    constexpr std::array strides{1, 1, 65535, 65535};
+    // The first two terms accumulate to 65536, which becomes zero in
+    // uint16_t before the third term is added in promoted arithmetic.
+    constexpr Src src(Src::mapping_type{md::dims<4>{65535, 2, 32769, 0}, strides});
+    constexpr Dst dst(src);
+    static_assert(dst.mapping().required_span_size() == 0);
+    static_assert(dst.stride(2) == 65535);
+    md_test::for_cases(0xe1a8u, 48, [&](auto &rng) {
+        const int p = rng.integer(2, 65535);
+        const Src a(Src::mapping_type{md::dims<4>{p, 65537 - p, 32769, 0}, strides});
+        const Dst b(a);
+        EXPECT_EQ(b.size(), 0);
+        EXPECT_EQ(b.mapping().required_span_size(), 0);
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(b.extent(i), a.extent(i));
+            EXPECT_EQ(b.stride(i), a.stride(i));
+        }
+    });
+    if constexpr (std::numeric_limits<int>::digits == 31) {
+        // Changing either the incoming partial span or the multiplier
+        // can cause real signed overflow in the third axis.
+        for (const auto shape : {md::dims<4>{65535, 1, 32769, 0},
+                                 md::dims<4>{65535, 2, 32770, 0}}) {
+            const Src a(Src::mapping_type{shape, strides});
+            EXPECT_THROW(static_cast<void>(Dst(a)), std::length_error);
+        }
+    }
 }
 
 TEST(ShapeRange, EmptyStrideConversionPreservesShapeAndStorage) {

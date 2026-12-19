@@ -190,6 +190,82 @@ TEST(Contraction, FloatCancellationBeforeFinalRounding) {
     EXPECT_EQ(md::vecmat(x, b)(0), 0.f);
 }
 
+struct ReadOnlyEntry {
+    double value;
+    constexpr explicit ReadOnlyEntry(double x) : value(x) {}
+    ReadOnlyEntry(const ReadOnlyEntry &) = delete;
+    constexpr operator const double &() const { return value; }
+};
+
+template <bool by_value> struct ProductReader {
+    using offset_policy = ProductReader;
+    using element_type = const double;
+    using reference = std::conditional_t<by_value, double, const ReadOnlyEntry &>;
+    using data_handle_type = const ReadOnlyEntry *;
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return p[i];
+    }
+    constexpr data_handle_type offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+TEST(Contraction, PreserveAccessorValuesAndReferences) {
+    // Exercise the function bodies. A requires-expression alone cannot
+    // detect an accidental copy in the row and column lambdas.
+    const ReadOnlyEntry data[]{ReadOnlyEntry(1), ReadOnlyEntry(2),
+                               ReadOnlyEntry(3), ReadOnlyEntry(4)};
+    const auto check = [&]<bool by_value>() {
+        using Shape = md::extents<std::size_t, 2, 2>;
+        using View = md::core::mdspan<const double, Shape,
+                                       md::core::stdex::layout_right,
+                                       ProductReader<by_value>>;
+        const View a(data, typename View::mapping_type{},
+                     ProductReader<by_value>{});
+        const Fixed<double, 2> v{{1., 1.}};
+        const Fixed<double, 2, 2> square{{7., 10., 15., 22.}};
+        Fixed<double, 2> out{};
+        Fixed<double, 2, 2> matrix{};
+        EXPECT_MD_EQ(md::matvec(a, v, md::noalias(out)),
+                     (Fixed<double, 2>{{3., 7.}}));
+        EXPECT_MD_EQ(md::vecmat(v, a, md::noalias(out)),
+                     (Fixed<double, 2>{{4., 6.}}));
+        EXPECT_MD_EQ(md::matmul(a, a, md::noalias(matrix)), square);
+        EXPECT_MD_EQ(md::dot(a, a, md::noalias(matrix)), square);
+    };
+    check.template operator()<false>();
+    check.template operator()<true>();
+}
+
+TEST(Contraction, ConstantMatmulWithinDefaultStepBudget) {
+    // Keep ordinary products inexpensive during constant evaluation.
+    constexpr auto a = md::full(md::extents<std::size_t, 20, 20>{}, 2.);
+    constexpr auto square = md::matmul(a, a);
+    static_assert(square(0, 0) == 80. && square(19, 19) == 80.);
+}
+
+TEST(Contraction, FusedUpdatesCannotHideProductOverflow) {
+    // NumPy 2.3.5 BLAS may lose the small term in this order. All four
+    // kernels should recover it when the middle product overflows.
+    constexpr double m = std::numeric_limits<double>::max();
+    constexpr Fixed<double, 4> x{{-m, m, 1., -m}}, y{{1., 2., 1., 1.}};
+    static_assert(md::dot(x, y) == 1.);
+    md_test::for_cases(0xfd08u, 48, [](auto &rng) {
+        const double sign = rng.integer(0, 1) ? 1. : -1.;
+        const double peak = sign * std::numeric_limits<double>::max();
+        const double t = rng.integer(-100, 100);
+        const double w = rng.integer(-9, 9);
+        const Fixed<double, 4> left{{-peak, peak, t, -peak}};
+        const Fixed<double, 4> right{{1., 2., w, 1.}};
+        const Fixed<double, 1, 4> row{{-peak, peak, t, -peak}};
+        const Fixed<double, 4, 1> col{{1., 2., w, 1.}};
+        EXPECT_EQ(md::dot(left, right), t * w);
+        EXPECT_EQ(md::matvec(row, right)(0), t * w);
+        EXPECT_EQ(md::vecmat(left, col)(0), t * w);
+        EXPECT_EQ(md::matmul(row, col)(0, 0), t * w);
+    });
+}
+
 TEST(Contraction, DoubleRecoversOverflowingProductsAndPartialSums) {
     // NumPy 2.3.5 (local BLAS) returns max and 0 respectively. A fused
     // multiply-add alone fixes only the first example.

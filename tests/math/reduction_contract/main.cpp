@@ -602,6 +602,74 @@ TEST(ReductionContract, BufferedSumsKeepWholeRowsAcrossSnapshots) {
     EXPECT_EQ(md::sum(x), 0.);
 }
 
+TEST(ReductionContract, RestartBufferedSumsAtOuterPlanes) {
+    // NumPy 2.3.5, float64. Two stride gaps delimit a plane. A plane
+    // longer than 8192 elements also has an internal buffer boundary.
+    const auto check = [](std::size_t n, std::size_t pad, double unit) {
+        md::tensor<double, md::dims<3>> dense(2, n, 2), storage(2, n + pad, 3);
+        using View = md::mdspan<double, md::dims<3>, md::core::stdex::layout_stride>;
+        const View padded(storage.data(), View::mapping_type{
+            md::dims<3>{2, n, 2}, std::array<std::size_t, 3>{3 * (n + pad), 3, 1}});
+        const auto mask = md::full<bool>(md::dims<3>{1, n, 1}, true);
+        const auto joined = md::full<bool>(md::dims<3>{2, n, 1}, true);
+        for (bool extreme : {false, true}) {
+            const auto set = [&](auto &x) {
+                const double a = extreme ? 1.e308 : 1.e16;
+                const auto plane = n > 4096 ? 1 : 0;
+                const auto rows = plane ? 4096 : n;
+                x(plane, 0, 0) = a;
+                x(plane, rows / 2, 0) = extreme ? a : unit;
+                x(plane, rows - 1, 1) = extreme ? -a : unit;
+                x(1, plane ? rows : 0, 0) = -a;
+            };
+            set(dense);
+            set(padded);
+            const double expected = extreme ? 0. : 2 * unit;
+            EXPECT_EQ(md::sum(dense, 0., mask), expected);
+            EXPECT_EQ(md::sum(padded), expected);
+            EXPECT_EQ(md::sum(md::transpose(padded)), expected);
+            double out{};
+            static_cast<void>(md::sum(dense, md::axes<>{}, md::always_copy(out),
+                                      0., mask));
+            EXPECT_EQ(out, expected);
+            static_cast<void>(md::sum(padded, md::axes<>{}, padded(0, 0, 0)));
+            EXPECT_EQ(padded(0, 0, 0), expected);
+            // The outer mask axis is now contiguous with the middle one.
+            const double ref = extreme ? std::numeric_limits<double>::quiet_NaN() : 0.;
+            EXPECT_MD_EQ_NAN(md::sum(dense, 0., joined), ref);
+        }
+    };
+    check(3072, 1, 1.);
+    check(5000, 1, 1.);
+    md_test::for_cases(0x535644u, 24, [&](auto &rng) {
+        constexpr std::array widths{2049, 2300, 2731, 3500, 4095, 4097, 4800, 5500};
+        const auto n = widths[rng.integer(0, 7)];
+        const auto pad = rng.integer(1, 5);
+        check(n, pad, rng.integer(0, 1) ? 1. : -1.);
+    });
+}
+
+TEST(ReductionContract, AccumulatorConversionBuffersEvenDenseInput) {
+    // NumPy 2.3.5 casts the first 8192 elements together. The opposing
+    // final term starts a new block even when the input is contiguous.
+    md_test::for_cases(0x535645u, 24, [](auto &rng) {
+        const int n = rng.integer(8193, 16384);
+        const int sign = rng.integer(0, 1) ? 1 : -1;
+        md::tensor<float, md::dims<1>> x(n);
+        md::tensor<double, md::dims<1>> y(n);
+        x(0) = 1.e16f;
+        x(4096) = x(8191) = sign;
+        x(n - 1) = -x(0);
+        y(0) = y(4096) = sign * 2.e38;
+        y(8191) = y(n - 1) = -y(0);
+        const auto mask = md::full<bool>(md::dims<1>{n}, true);
+        EXPECT_EQ(md::sum<double>(x), 2 * sign);
+        EXPECT_EQ(md::sum<double>(x, 0., mask), 2 * sign);
+        EXPECT_EQ(md::sum<float>(y), 0.f);
+        EXPECT_EQ(md::sum<float>(y, 0.f, mask), 0.f);
+    });
+}
+
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
     // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
     // the runtime optimizer is allowed to ignore the sign of zero.

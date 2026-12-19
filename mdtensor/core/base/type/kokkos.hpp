@@ -13,6 +13,7 @@
 #include <concepts>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -64,6 +65,12 @@ using mdspan =
     stdex::mdspan<ElementType, Extents, LayoutPolicy, AccessorPolicy>;
 
 namespace detail {
+
+template <typename Container>
+inline constexpr std::size_t fixed_span_size = std::dynamic_extent;
+
+template <typename T, std::size_t N>
+inline constexpr std::size_t fixed_span_size<std::span<T, N>> = N;
 
 // Validate the partial products that become strides, even for an empty
 // matrix. A left layout builds prefix products, a right layout suffixes.
@@ -195,7 +202,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename T>
     static constexpr bool too_small(const T &arg, std::size_t required) {
         if constexpr (std::same_as<T, container_type> ||
-                      (std::is_convertible_v<const T &, container_type> &&
+                      (std::is_constructible_v<container_type, const T &> &&
                        requires { arg.size(); })) {
             return arg.size() < required;
         }
@@ -299,6 +306,13 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         requires convert_stride<decltype(a.mapping())>;
     };
 
+    template <typename A>
+    static constexpr bool can_transfer_storage =
+        std::is_rvalue_reference_v<A &&> && requires(A &src) {
+            src.mapping();
+            { src.container() } -> std::same_as<container_type &>;
+        };
+
     template <typename Shape>
     static constexpr std::size_t required_storage(const Shape &shape) {
         constexpr bool mapped = requires { shape.required_span_size(); };
@@ -371,17 +385,19 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                 strides[axis] = strides[prev] * width;
             }
         }
-        // mdspan 5.3 evaluates the span up to the first empty axis.
-        // Avoid overflowing a signed intermediate on a large prefix.
+        // mdspan 5.3 stores the partial span in index_t after each axis.
+        // Only the promoted multiply and add must fit before the first zero.
         using promoted = decltype(+index_t{});
         if constexpr (std::is_signed_v<promoted>) {
-            auto room = std::numeric_limits<promoted>::max() - 1;
+            index_t span = 1;
             for (std::size_t i = 0; i < rank && exts.extent(i); ++i) {
                 const auto last = exts.extent(i) - 1;
+                const auto room = std::numeric_limits<promoted>::max() -
+                                  (span > 0 ? span : 0);
                 if (last > room / strides[i]) {
                     throw std::length_error("Empty span exceeds index range.");
                 }
-                room -= last * strides[i];
+                span = static_cast<index_t>(span + last * strides[i]);
             }
         }
         return mapping_t(exts, strides);
@@ -408,6 +424,24 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             } else {
                 return std::forward<Shape>(shape);
             }
+        }
+    }
+
+    // A converting owner can use explicit container constructors, including
+    // allocator-aware ones. Preserve the ordinary copy path for like storage.
+    template <typename Storage, typename... Args>
+    static constexpr decltype(auto) stride_storage(const Storage &src,
+                                                   const Args &...args) {
+        if constexpr (sizeof...(Args) == 0 && std::same_as<Storage, container_type>) {
+            return (src);
+        } else {
+            constexpr auto n = detail::fixed_span_size<container_type>;
+            if constexpr (n != std::dynamic_extent) {
+                if (src.size() != n) {
+                    throw std::length_error("Incompatible fixed span size.");
+                }
+            }
+            return container_type(src, args...);
         }
     }
 
@@ -446,12 +480,11 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // An inherited base assignment can implicitly convert the source mapping
     // before validation. Check the original axes and span before any move.
     template <typename Other>
-        requires(!same_owner<Other> && std::is_assignable_v<base_type &, Other &&>)
+        requires(!same_owner<Other> && std::is_assignable_v<base_type &, Other &&> &&
+                 (!convert_stride_owner<Other> || can_transfer_storage<Other> ||
+                  std::is_constructible_v<mdarray, Other &&>))
     constexpr mdarray &operator=(Other &&src) {
-        if constexpr (std::is_rvalue_reference_v<Other &&> && requires {
-                          src.mapping();
-                          { src.container() } -> std::same_as<container_type &>;
-                      }) {
+        if constexpr (can_transfer_storage<Other>) {
             // Kokkos's converting constructor takes const&, even for rvalues.
             const mapping_t map(checked(src.mapping(), src.container()));
             base_type::operator=(base_type(map, std::move(src.container())));
@@ -474,14 +507,18 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return static_cast<index_t>(count);
     }
 
-    // Pass the validated mapping explicitly. Converting the owner in
-    // Kokkos would reconstruct it from the original, possibly zero strides.
+    // List initialization sequences mapping validation before storage
+    // conversion. The original mapping can have zero strides on empty axes.
     template <typename Shape, typename... Args>
         requires(convert_stride_owner<Shape> &&
-                 std::is_constructible_v<base_type, Shape &&, Args &&...>)
+                 std::is_constructible_v<base_type, Shape &&, Args &&...> &&
+                 requires(const std::remove_reference_t<Shape> &s,
+                          const Args &...args) {
+                     container_type(s.container(), args...);
+                 })
     constexpr explicit mdarray(Shape &&shape, Args &&...args)
-        : base_type(checked(shape.mapping(), shape.container()),
-                    shape.container(), std::forward<Args>(args)...) {}
+        : base_type{checked(shape.mapping(), shape.container()),
+                    stride_storage(shape.container(), args...)} {}
 
     template <typename Shape, typename... Args>
         requires(!convert_stride_owner<Shape> &&

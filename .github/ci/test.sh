@@ -48,10 +48,10 @@ fi
 # Limit code generation flags to the tests so dependency caches stay shared.
 if [[ $CI_MODE == opt && $CI_HEADERS == modular ]] &&
     grep -qw fma /proc/cpuinfo; then
-    sources='tests/(creation/(arange|linspace)|linalg/solve)/main[.]cpp$'
+    sources='tests/(creation/(arange|linspace)|linalg/(contracts|solve))/main[.]cpp$'
     for contract in fast off; do
         bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" \
             "--per_file_copt=${sources}@-O3,-mfma,-ffp-contract=$contract" \
-            //tests/creation/{arange,linspace}:main //tests/linalg/solve:main
+            //tests/creation/{arange,linspace}:main //tests/linalg/{contracts,solve}:main
     done
 fi

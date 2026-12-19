@@ -416,4 +416,75 @@ TEST(Solve, IndependentRowsPreserveCancellationWithinOneRhs) {
     });
 }
 
+TEST(Solve, RefinementKeepsIndependentZeroEquations) {
+    // NumPy 2.3.5. Multiplying one column by three must only scale
+    // its solution. Elimination growth in W must not affect that block.
+    const auto check = [](int n, double k) {
+        md::tensor<double, md::dims<2>> a(n + 3, n + 3);
+        md::tensor<double, md::dims<1>> b(n + 3);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                a(i, j) = i == j || j == n - 1 ? 1 : i > j ? -1 : 0;
+            }
+        }
+        constexpr double block[]{0, 0, 4, 0, 4, 1, -3, -1, -5};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                a(n + i, n + j) = block[3 * i + j];
+            }
+        }
+        b(n + 2) = -3 * k;
+        const auto [x, ok] = md::linalg::solve(a, b, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n + 3; ++i) {
+            EXPECT_NEAR(x(i) / k, i == n ? 1. : 0., 1.e-13);
+        }
+    };
+    check(16, 3.);
+    md_test::for_cases(0xc081u, 32, [&](auto &rng) {
+        const auto n = rng.integer(14, 30);
+        const auto k = std::ldexp(3., rng.integer(-100, 100));
+        check(n, k);
+    });
+}
+
+TEST(Solve, SubstitutionHasRoomForGrowthAndTinyProducts) {
+    // The RHS is a multiple of the last column. The exact solution
+    // is finite even when the unscaled forward solve overflows.
+    const auto check = [](int n, double k) {
+        md::tensor<double, md::dims<2>> w(n, n);
+        md::tensor<double, md::dims<1>> b(n);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                w(i, j) = i == j || j == n - 1 ? 1 : i > j ? -1 : 0;
+            }
+            b(i) = k;
+        }
+        const auto [x, ok] = md::linalg::solve(w, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n; ++i) {
+            EXPECT_EQ(x(i), i == n - 1 ? k : 0.);
+        }
+    };
+    check(7, 0x1p1023);
+    md_test::for_cases(0xc082u, 32, [&](auto &rng) {
+        const auto n = rng.integer(7, 18);
+        const auto k = std::ldexp(1., rng.integer(1014, 1023));
+        check(n, k);
+    });
+
+    // NumPy 2.3.5. The tiny coefficient times a normal solution is
+    // representable even though a common downscale loses the product.
+    constexpr Fixed<double, 3, 3> a{{1, 0x1p-900, 0, 0, 1, 0, 0, 0, 1}};
+    constexpr Fixed<double, 3> b{{0, 0x1p-172, 0x1p1021}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(result.second && result.first(0) == -0x1p-1072);
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    if (tiny != 0.) {
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_EQ(x, (Fixed<double, 3>{{-0x1p-1072, b(1), b(2)}}));
+    }
+}
+
 } // namespace

@@ -27,7 +27,8 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
         out_mds(i) = detail::contract<calc_t>(
-            in1_mds.extent(0), in1_mds, [&](auto j) { return in2_mds(j, i); });
+            in1_mds.extent(0), in1_mds,
+            [&](auto j) -> decltype(auto) { return in2_mds(j, i); });
     }
 }
 

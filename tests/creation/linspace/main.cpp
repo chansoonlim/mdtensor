@@ -372,3 +372,21 @@ TEST(Linspace, RoundsTheStepBeforeIntegralInterpolation) {
         EXPECT_EQ(single(7), first + 30);
     });
 }
+
+TEST(Linspace, RoundsTheFloatingStepBeforeInterpolation) {
+    // NumPy 2.3.5 with float64 and float32 endpoints. Rounding a
+    // reciprocal instead of the quotient changes both midpoints.
+    constexpr auto wide = md::linspace<7>(-28., 28.);
+    constexpr auto single = md::linspace<15>(-31.f, 31.f);
+    static_assert(wide(3) == 0. && single(7) == -0x1p-19f);
+    md_test::for_cases(0x11F1u, 64, [](auto &rng) {
+        const int exponent = rng.integer(-90, 100);
+        const auto sign = rng.integer(0, 1) ? 1 : -1;
+        const volatile double d = std::ldexp(28. * sign, exponent);
+        const volatile float f = std::ldexp(31.f * sign, exponent);
+        const auto x = md::linspace(7, -d, double(d));
+        const auto y = md::linspace(15, -f, float(f));
+        EXPECT_EQ(x(3), 0.);
+        EXPECT_EQ(y(7), std::ldexp(-0x1p-19f * sign, exponent));
+    });
+}

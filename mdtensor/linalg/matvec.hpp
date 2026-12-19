@@ -50,7 +50,8 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
     for (; i < out_mds.extent(0); i++) {
         out_mds(i) = detail::contract<calc_t>(
-            in1_mds.extent(1), [&](auto j) { return in1_mds(i, j); }, in2_mds);
+            in1_mds.extent(1),
+            [&](auto j) -> decltype(auto) { return in1_mds(i, j); }, in2_mds);
     }
 }
 

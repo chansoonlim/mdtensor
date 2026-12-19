@@ -538,3 +538,133 @@ TEST(Cholesky, EquilibrationPreservesRepresentableCrossTerms) {
         check(exponent, -std::ldexp(1., -rng.integer(630, 1000)));
     });
 }
+
+TEST(Cholesky, DenseDependenciesAmplifyCoherentErrors) {
+    // NumPy 2.3.5 rejects both nonpositive examples. Use the exact
+    // factorization A = L D L^T for the ill-conditioned positive neighbor.
+    // L has ones on the diagonal and -k everywhere below it.
+    const auto check = []<class T>(int n, int d, T k) {
+        md::tensor<T, md::dims<2>> a(n, n);
+        for (int i = 0; i < n; ++i) {
+            a(i, i) = d * (1 + i * k * k);
+            for (int j = 0; j < i; ++j) {
+                a(i, j) = a(j, i) = d * k * (k * j - 1);
+            }
+        }
+        for (int sign : {-1, 0, 1}) {
+            a(n - 1, n - 1) = (n - 1) * d * k * k + sign * T{0.125};
+            for (bool upper : {false, true}) {
+                const auto [f, ok] = md::linalg::cholesky(a, upper);
+                ASSERT_EQ(static_cast<bool>(ok), sign > 0);
+                if (ok) {
+                    EXPECT_EQ(f(n - 1, n - 1), std::sqrt(T{0.125}));
+                    EXPECT_EQ(f(n - 2, n - 2), std::sqrt(T(d)));
+                }
+            }
+        }
+    };
+    check(37, 5, 0.625);
+    check(36, 91, 0.75f);
+    md_test::for_cases(0xD123u, 12, [&](auto &rng) {
+        const int n = rng.integer(30, 40);
+        const int d = rng.integer(2, 95);
+        const int k = rng.integer(4, 6);
+        check(n, d, k / 8.);
+        check(n, d, k / 8.f);
+    });
+}
+
+TEST(Cholesky, ScaleBeforeSummingSubnormalSquares) {
+    // NumPy 2.3.5 can accept a singular input at this scale. The exact
+    // final Schur complement is s^2 * (1 - m * c^2).
+    constexpr double s = 0x1p-537;
+    constexpr auto matrix = [](int m, double c) {
+        md::tensor<double, md::extents<std::size_t, 5, 5>> a{};
+        for (int i = 0; i < 4; ++i) {
+            a(i, i) = 1;
+            if (i < m) {
+                a(i, 4) = a(4, i) = s * c;
+            }
+        }
+        a(4, 4) = s * s;
+        return a;
+    };
+    static_assert(!md::linalg::cholesky(matrix(4, 0.5)).second);
+    static_assert(!md::linalg::cholesky(matrix(3, 0.625)).second);
+    constexpr auto pos = md::linalg::cholesky(matrix(3, 0.5));
+    static_assert(pos.second && pos.first(4, 4) == s / 2);
+    const volatile double tiny = s * s;
+    if (tiny == 0.) {
+        return; // Some fast-math environments flush subnormals.
+    }
+    for (bool upper : {false, true}) {
+        EXPECT_FALSE(md::linalg::cholesky(matrix(4, 0.5), upper).second);
+        EXPECT_FALSE(md::linalg::cholesky(matrix(3, 0.625), upper).second);
+        auto a = matrix(3, 0.5);
+        const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(f(4, 4), s / 2);
+    }
+}
+
+TEST(Cholesky, ExactBidiagonalFactorsWithNonbinaryRatios) {
+    // NumPy 2.3.5. A = F F^T with exactly representable F, but k / d
+    // need not be exact in the corresponding unit lower factor.
+    const auto check = []<class T>(int n, int d, int k) {
+        md::tensor<T, md::dims<2>> a(n, n);
+        a(0, 0) = d * d;
+        for (int i = 1; i < n; ++i) {
+            a(i, i - 1) = a(i - 1, i) = k * d;
+            a(i, i) = k * k + d * d;
+        }
+        for (bool upper : {false, true}) {
+            const auto [f, ok] = md::linalg::cholesky(a, upper);
+            ASSERT_TRUE(ok);
+            for (int i = 0; i < n; ++i) {
+                EXPECT_EQ(f(i, i), d);
+                if (i) {
+                    EXPECT_EQ(upper ? f(i - 1, i) : f(i, i - 1), k);
+                }
+            }
+        }
+    };
+    check.template operator()<double>(7, 3, 1024);
+    check.template operator()<float>(7, 3, 1024);
+    md_test::for_cases(0xD124u, 24, [&](auto &rng) {
+        const int n = rng.integer(6, 10);
+        const int d = 2 * rng.integer(1, 4) + 1;
+        const int k = rng.integer(512, 2047);
+        check.template operator()<double>(n, d, -k);
+        check.template operator()<float>(n, d, k);
+    });
+}
+
+TEST(Cholesky, IndependentRetryPreservesSmallEntries) {
+    // NumPy 2.3.5. Scaling both sides of the first block before storing
+    // its factor can underflow a representable off-diagonal entry.
+    const auto check = [](int offset, double cross) {
+        const int q = offset ? 0 : 2;
+        for (bool upper : {false, true}) {
+            md::tensor<double, md::extents<std::size_t, 5, 5>> a{};
+            a(offset, offset) = 1;
+            a(offset + 1, offset + 1) = 0x1p1000;
+            a(offset, offset + 1) = a(offset + 1, offset) = cross;
+            a(q, q) = 1;
+            for (int i = q + 1; i < q + 3; ++i) {
+                a(i, i) = 512 * 512 + 1;
+                a(i - 1, i) = a(i, i - 1) = 512;
+            }
+            const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(upper ? f(offset, offset + 1) : f(offset + 1, offset),
+                      cross);
+            EXPECT_EQ(f(q + 2, q + 2), 1.);
+        }
+    };
+    check(0, 0x1p-600);
+    check(3, 0x1.4p-574);
+    md_test::for_cases(0xD125u, 24, [&](auto &rng) {
+        const int offset = rng.integer(0, 1) * 3;
+        check(offset, -std::ldexp(1.25, -rng.integer(574, 1000)));
+    });
+}

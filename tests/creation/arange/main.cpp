@@ -508,3 +508,39 @@ TEST(ArangeLength, RoundsTheDivisionBeforeTakingTheCeiling) {
         EXPECT_EQ(range.size(), n + (n == 15 || n == 30 || n == 60));
     }
 }
+
+TEST(ArangeValues, RoundsTheIntegerSeedOnce) {
+    // NumPy 2.3.5, Python integer start and step, np.float64 stop.
+    // At 2^64 the spacing is 4096. An extra unit breaks the tie.
+    constexpr auto n = std::uint64_t{1} << 63;
+    static_assert(md::arange<2, double>(n, n + 2049)(1) == 0x1.0000000000001p64);
+    static_assert(md::arange<2, double>(n, n + 6143)(1) == 0x1.0000000000001p64);
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    static_assert(md::arange<2, double>(lo, lo)(1) == -0x1p64);
+    static_assert(md::arange<2, double>(lo, n + 1)(1) == 1.);
+
+    md_test::for_cases(0xA265u, 64, [](auto &rng) {
+        constexpr auto base = std::uint64_t{1} << 63;
+        const auto unit = rng.integer(0, 31);
+        const int side = rng.integer(-1, 1);
+        const auto check = [&]<typename T>() {
+            constexpr auto spacing =
+                std::uint64_t{1} << (65 - std::numeric_limits<T>::digits);
+            const auto offset = unit * spacing + spacing / 2 + side;
+            const bool up = side > 0 || (side == 0 && unit % 2 != 0);
+            const T expected = T{0x1p64} + (unit + up) * spacing;
+            const auto fixed = md::arange<2, T>(base, base + offset);
+            const auto values = md::arange<T>(base, 0x1.8p64, base + offset);
+            ASSERT_EQ(values.size(), 2u);
+            EXPECT_EQ(values(1), expected);
+            EXPECT_EQ(fixed(1), expected);
+        };
+        check.template operator()<double>();
+        check.template operator()<float>();
+
+        const auto residual = rng.integer(-128, 128);
+        const auto bottom = std::numeric_limits<std::int64_t>::min();
+        const auto pair = md::arange<2, double>(base + residual, bottom);
+        EXPECT_EQ(pair(1), residual);
+    });
+}

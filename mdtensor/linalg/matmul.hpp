@@ -31,8 +31,9 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
         for (out_index_t j = 0; j < out_mds.extent(1); j++) {
             out_mds(i, j) = detail::contract<calc_t>(
-                in1_mds.extent(1), [&](auto k) { return in1_mds(i, k); },
-                [&](auto k) { return in2_mds(k, j); });
+                in1_mds.extent(1),
+                [&](auto k) -> decltype(auto) { return in1_mds(i, k); },
+                [&](auto k) -> decltype(auto) { return in2_mds(k, j); });
         }
     }
 }

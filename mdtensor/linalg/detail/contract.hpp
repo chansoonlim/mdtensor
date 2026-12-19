@@ -194,23 +194,6 @@ template <core::arithmetic_c T> class product_accumulator {
         } else {
             const wide_t a = static_cast<T>(x);
             const wide_t b = static_cast<T>(y);
-            if constexpr (binary64_product<T>) {
-                // C++20 constant expressions cannot overflow. Flag a retry
-                // before forming a product or sum that would overflow.
-                if (std::is_constant_evaluated() && core::is_finite_value(a) &&
-                    core::is_finite_value(b)) {
-                    if (!core::is_finite_value(sum_)) return;
-                    constexpr T max = std::numeric_limits<T>::max();
-                    const auto abs = [](T v) { return v < 0 ? -v : v; };
-                    if ((abs(a) > 1 && abs(b) > max / abs(a)) ||
-                        abs((a * 0.5) * b) > max * 0.5 ||
-                        abs(sum_ * 0.5 + (a * b) * 0.5) > max * 0.5) {
-                        constexpr T inf = std::numeric_limits<T>::infinity();
-                        sum_ = (a < 0) != (b < 0) ? -inf : inf;
-                        return;
-                    }
-                }
-            }
             sum_ += a * b;
         }
     }
@@ -218,16 +201,57 @@ template <core::arithmetic_c T> class product_accumulator {
     [[nodiscard]] constexpr T value() const { return static_cast<T>(sum_); }
 };
 
+// C++20 constant expressions must detect overflow before the operation.
+// Only the high end of the exponent range needs the exact boundary check.
+template <class T>
+constexpr bool product_overflow(T a, T b, T sum) {
+    constexpr T max = std::numeric_limits<T>::max();
+    const auto abs = [](T v) { return v < 0 ? -v : v; };
+    return (abs(a) > 1 && abs(b) > max / abs(a)) ||
+           abs((a * 0.5) * b) > max * 0.5 ||
+           abs(sum * 0.5 + (a * b) * 0.5) > max * 0.5;
+}
+
 template <class T, class Index>
 constexpr T contract(Index n, const auto &x, const auto &y) {
-    product_accumulator<T> acc;
-    for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
     if constexpr (binary64_product<T>) {
-        if (!core::is_finite_value(acc.value())) [[unlikely]] {
-            return retry_product(n, x, y, acc.value());
+        // A fused update can conceal a product overflow. Round each
+        // product first so the final finite check catches cancellation.
+        // Clang -ffp-contract=fast overrides a lexical contract(off).
+#if defined(__clang__) && __clang_major__ >= 12 && \
+    (defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(__FP_FAST_FMA))
+#pragma clang fp exceptions(strict)
+#endif
+        T sum{};
+        for (Index i = 0; i < n; ++i) {
+            const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
+            // Below these bounds |a*b| and |sum| are each below 2^1022.
+            if (std::is_constant_evaluated() &&
+                (a >= 0x1p511 || a <= -0x1p511 || b >= 0x1p511 ||
+                 b <= -0x1p511 || sum >= 0x1p1022 || sum <= -0x1p1022) &&
+                core::is_finite_value(a) && core::is_finite_value(b)) {
+                if (!core::is_finite_value(sum)) continue;
+                if (product_overflow(a, b, sum)) {
+                    constexpr T inf = std::numeric_limits<T>::infinity();
+                    sum = (a < 0) != (b < 0) ? -inf : inf;
+                    continue;
+                }
+            }
+#if defined(REAL_GCC) && REAL_GCC >= 12
+            sum += __builtin_assoc_barrier(a * b);
+#else
+            sum += a * b;
+#endif
         }
+        if (!core::is_finite_value(sum)) [[unlikely]] {
+            return retry_product(n, x, y, sum);
+        }
+        return sum;
+    } else {
+        product_accumulator<T> acc;
+        for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
+        return acc.value();
     }
-    return acc.value();
 }
 
 } // namespace mdtensor::linalg::detail

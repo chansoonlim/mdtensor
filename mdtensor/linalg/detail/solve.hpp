@@ -317,10 +317,29 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         return needs_rank_check(lu, rows, eps * norm);
     };
     std::optional<decltype(core::make_tensor<index_t>(axis))> columns;
-    if (!diagonal && (excessive_growth(lu, rows, max_entry, eps * norm) ||
-                      suspect_rank())) {
-        // Reuse the LU buffer and the current row permutation. A dubious
-        // pivot must be recomputed from A before testing the inverse.
+    const auto variable = [&](index_t j) { return columns ? (*columns)(j) : j; };
+    const auto coefficient = [&](index_t i, index_t j) -> long double {
+        const long double v = static_cast<Calc>(a(rows(i).source, variable(j)));
+        return v / rows(i).scale;
+    };
+    const auto certify = [&] {
+        for (index_t i = 0; i < n; ++i) {
+            const auto d = score(i, i);
+            if (!core::is_finite_value(d) || d <= eps) {
+                return false;
+            }
+        }
+        return resolved_rank(lu, rows, eps * norm, coefficient);
+    };
+
+    // Complete pivoting can destroy an exact cancellation. Keep the
+    // partial factors if their inverse passes the independent check
+    // against A. Excessive growth always warrants refactorization.
+    const bool growth =
+        !diagonal && excessive_growth(lu, rows, max_entry, eps * norm);
+    const bool sensitive = !diagonal && !growth && suspect_rank();
+    if (growth || (sensitive && !certify())) {
+        // Reuse the LU buffer and the current row permutation.
         columns.emplace(axis);
         for (index_t i = 0; i < n; ++i) {
             (*columns)(i) = i;
@@ -330,27 +349,22 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
         }
         factor_lu(lu, rows, score, &*columns);
-    }
-    const auto variable = [&](index_t j) { return columns ? (*columns)(j) : j; };
-    const auto coefficient = [&](index_t i, index_t j) -> long double {
-        const long double v = static_cast<Calc>(a(rows(i).source, variable(j)));
-        return v / rows(i).scale;
-    };
-    if (columns) {
-        for (index_t i = 0; i < n; ++i) {
-            const auto d = score(i, i);
-            if (!core::is_finite_value(d) || d <= eps) {
-                return false;
-            }
-        }
-        if (suspect_rank() && !resolved_rank(lu, rows, eps * norm, coefficient)) {
+        if (suspect_rank() && !certify()) {
             return false;
         }
     }
-
     // A diagonal solve has no intermediate sums. Avoid shrinking a
     // representable subnormal just because another component is large.
-    const work_t room = diagonal ? 1 : 8 * row_scale(work_t(n));
+    work_t room = diagonal ? 1 : 8 * row_scale(work_t(n));
+    if (!diagonal) {
+        // U can grow much faster than the dimension of the system.
+        // Use its largest pivot as additional binary headroom.
+        work_t peak = 1;
+        for (index_t i = 0; i < n; ++i) {
+            peak = std::max(peak, score(i, i));
+        }
+        room *= row_scale(peak);
+    }
     const col_t count = X::rank() == 1 ? col_t{1} : x.extent(1);
     struct correction {
         long double value;
@@ -386,31 +400,55 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             if (magnitude(r.value) <= tol * r.bound) {
                 continue;
             }
-            // A row supported only on exact zeros can have a tiny
-            // absolute residual and a componentwise error near one.
-            // Refine once, preserving each row's own pre-correction scale.
+            // A correction can move a tiny error to a previously
+            // exact zero row. Refine again in that case, retaining the
+            // scale history of each equation, never a global floor.
             auto &delta = workspace();
             for (index_t j = 0; j < n; ++j) {
                 delta(j) = residual(j);
             }
-            substitute(lu, delta);
-            for (index_t j = 0; j < n; ++j) {
-                const auto v = rows(j).value + delta(j).value / shrink;
-                if (!core::is_finite_value(v) ||
-                    magnitude(v) > std::numeric_limits<Calc>::max()) {
-                    return false;
+            for (int step = 0; step < 3; ++step) {
+                substitute(lu, delta);
+                // A zero bound means both b and every contributing
+                // product were exactly zero. First try a correction
+                // preserving these zeros. Recheck every equation, then
+                // allow an unrestricted update if still necessary.
+                if (step == 0) {
+                    for (index_t k = 0; k < n; ++k) {
+                        if (delta(k).bound != 0) {
+                            continue;
+                        }
+                        for (index_t j = 0; j < n; ++j) {
+                            if (coefficient(k, j) != 0) {
+                                delta(j).value = 0;
+                            }
+                        }
+                    }
                 }
-                rows(j).value = static_cast<Calc>(v);
-            }
-            for (index_t j = 0; j < n; ++j) {
-                const auto after = residual(j);
-                const auto scale = std::max(after.bound, delta(j).bound);
-                if (!core::is_finite_value(after.value) ||
-                    magnitude(after.value) > tol * scale) {
-                    return false;
+                for (index_t j = 0; j < n; ++j) {
+                    const auto v = rows(j).value + delta(j).value / shrink;
+                    if (!core::is_finite_value(v) ||
+                        magnitude(v) > std::numeric_limits<Calc>::max()) {
+                        return false;
+                    }
+                    rows(j).value = static_cast<Calc>(v);
+                }
+                bool converged = true;
+                for (index_t j = 0; j < n; ++j) {
+                    const auto after = residual(j);
+                    if (!core::is_finite_value(after.value)) {
+                        return false;
+                    }
+                    auto &next = delta(j);
+                    next.value = after.value;
+                    next.bound = std::max(after.bound, next.bound);
+                    converged &= magnitude(next.value) <= tol * next.bound;
+                }
+                if (converged) {
+                    return true;
                 }
             }
-            break;
+            return false;
         }
         return true;
     };
@@ -418,6 +456,11 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         // A normalized RHS can exceed max() even when every component of
         // the solution fits. Leave room for sums of n normalized terms.
         work_t down = 1;
+        const auto needs_scale = [&](index_t i) {
+            const auto scale = rows(i).scale;
+            return scale < room &&
+                   magnitude(rows(i).value) > (limits::max() / room) * scale;
+        };
         for (index_t i = 0; i < n; ++i) {
             const work_t b = static_cast<Calc>(rhs(rows(i).source, col));
             if (!core::is_finite_value(b)) {
@@ -425,18 +468,52 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             rows(i).value = b;
             if constexpr (std::same_as<work_t, Calc>) {
-                const auto scale = rows(i).scale;
-                if (scale < room &&
-                    magnitude(b) > (limits::max() / room) * scale) {
+                if (needs_scale(i)) {
                     // A diagonal entry can still be up to twice its scale.
                     down = diagonal ? work_t{0.5} : 1 / room;
                 }
             }
         }
-        const auto solve_one = [&]<typename T>(auto &values, T shrink) {
+        // Without a wider exponent format, scale only connected LU
+        // blocks. Reuse the correction workspace as a three-state mark
+        // (independent, pending, scaled) until substitution is complete.
+        constexpr bool local = !can_widen && std::same_as<work_t, Calc>;
+        if constexpr (local) {
+            if (down != 1) {
+                auto &marks = workspace();
+                for (index_t i = 0; i < n; ++i) {
+                    marks(i).bound = needs_scale(i) ? -1 : 1;
+                }
+                for (;;) {
+                    index_t i = 0;
+                    while (i < n && marks(i).bound >= 0) {
+                        ++i;
+                    }
+                    if (i == n) {
+                        break;
+                    }
+                    marks(i).bound = down;
+                    for (index_t j = 0; j < n; ++j) {
+                        if (marks(j).bound == 1 && (lu(i, j) != 0 || lu(j, i) != 0)) {
+                            marks(j).bound = -1;
+                        }
+                    }
+                }
+            }
+        }
+        const auto solve_one = [&]<typename T>(auto &values, T factor) {
             constexpr bool wide_rhs = !std::same_as<T, work_t>;
+            const auto factor_for = [&](index_t i) -> T {
+                if constexpr (local) {
+                    if (factor != 1) {
+                        return static_cast<T>(workspace()(i).bound);
+                    }
+                }
+                return factor;
+            };
             for (index_t i = 0; i < n; ++i) {
                 const T b = rows(i).value, scale = rows(i).scale;
+                const T shrink = factor_for(i);
                 if (scale < 1 &&
                     magnitude(b) * shrink > std::numeric_limits<T>::max() * scale) {
                     return false;
@@ -446,28 +523,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             substitute<wide_rhs>(lu, values);
             for (index_t i = 0; i < n; ++i) {
                 const auto v = values(i).value;
+                const T shrink = factor_for(i);
                 if (!core::is_finite_value(v) ||
                     magnitude(v) > std::numeric_limits<Calc>::max() * shrink) {
                     return false;
                 }
                 rows(i).value = static_cast<Calc>(v / shrink);
             }
-            return !columns || verify(col, shrink);
+            return !(growth || sensitive) || verify(col, factor);
         };
-        // A power-of-two rescaling preserves the precision of LU products
-        // in unrelated equations. Widen only if a small normalized entry
-        // could lose bits under that common scale.
-        bool widen = false;
-        if constexpr (can_widen) {
-            if (down != 1) {
-                const work_t floor = limits::min() / down;
-                for (index_t i = 0; i < n; ++i) {
-                    const auto &r = rows(i);
-                    widen |= r.value != 0 && magnitude(r.value) < floor * r.scale;
-                }
-            }
-        }
-        if (!(widen ? solve_one(workspace(), 1.L) : solve_one(rows, down))) {
+        // The inputs alone cannot predict underflow of a product in
+        // substitution. Keep the LU precision but extend the exponent
+        // range for the entire at-risk column when the platform allows.
+        if (!(can_widen && down != 1 ? solve_one(workspace(), 1.L)
+                                    : solve_one(rows, down))) {
             return false;
         }
         for (index_t i = 0; i < n; ++i) {

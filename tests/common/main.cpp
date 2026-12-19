@@ -12,6 +12,7 @@
 #include <gtest/gtest-spi.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -205,6 +206,42 @@ TEST(TensorAssertions, StrictComparisonsPreserveSubnormalBits) {
     };
     check.template operator()<float>();
     check.template operator()<double>();
+}
+
+TEST(TensorAssertions, SubnormalTolerancesAndMixedPromotion) {
+    using namespace md_test;
+    constexpr auto t = std::numeric_limits<double>::denorm_min();
+    constexpr auto f = std::numeric_limits<float>::denorm_min();
+    STATIC_ASSERT_MD_NEAR(t, 0., t);
+    STATIC_ASSERT_MD_NE(0., f);
+    static_assert(!compare<op::close>(t, 0., {1.e-5, 0.}).passed());
+
+    const volatile double tiny = t, zero = 0., negative = -t;
+    const volatile float small = f;
+    EXPECT_MD_NEAR(tiny, zero, tiny);
+    EXPECT_MD_GT(small, zero);
+    EXPECT_MD_EQ(small, 0x1p-149);
+    EXPECT_MD_ANY(tiny);
+    EXPECT_FALSE(compare<op::close>(tiny, zero, {1.e-5, 0.}).passed());
+    EXPECT_EQ(compare<op::near_abs>(zero, zero, {0., negative}).reason,
+              failure::invalid_tolerance);
+
+    // Form each operand from its bits to avoid flushing the test inputs.
+    // An integer count of least-significant bits gives an independent oracle.
+    for_cases(0xD4A8u, 96, [](auto &rng) {
+        const auto n = static_cast<std::uint64_t>(rng.integer(1, 65535));
+        const auto m = static_cast<std::uint64_t>(rng.integer(0, 65535));
+        const auto x = std::bit_cast<double>(n);
+        const auto y = std::bit_cast<double>(m | (1ULL << 63));
+        const auto gap = n + m;
+        const auto below = std::bit_cast<double>(gap - 1);
+        EXPECT_MD_NEAR(x, y, std::bit_cast<double>(gap));
+        EXPECT_FALSE(compare<op::near_abs>(x, y, {0., below}).passed());
+        EXPECT_EQ(compare<op::close>(x, y, {2., 0.}).passed(), n <= m);
+        EXPECT_EQ(compare<op::close>(y, x, {2., 0.}).passed(), m <= n);
+        const auto sub = std::bit_cast<float>(static_cast<std::uint32_t>(n));
+        EXPECT_MD_EQ(sub, static_cast<double>(n) * 0x1p-149);
+    });
 }
 
 TEST(TensorAssertions, ScaledBoundsAvoidOverflowInConstantEvaluation) {
