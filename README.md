@@ -31,7 +31,7 @@ mdtensor provides the following features:
 
 ---
 
-## Quick Example ([Run on Godbolt 😃](https://godbolt.org/z/ndqco67GP))
+## Quick Example ([Run on Godbolt 😃](https://godbolt.org/z/bPzEoj451))
 
 ### 1. Compile-time Addition with Broadcasting
 
@@ -48,20 +48,16 @@ int main() {
     constexpr auto b = md::full<int>(md::extents<std::size_t, 2, 1>{}, 2);
     constexpr auto c = a + b;
 
-    constexpr auto c_expect = md::full<int>(md::extents<std::size_t, 3, 2, 2>{}, 3);
+    std::cout << "a extents: " << a.extents() << std::endl;
+    std::cout << "a: " << a << std::endl << std::endl;
 
-    constexpr bool is_allclose = md::all(c == c_expect);
+    std::cout << "b extents: " << b.extents() << std::endl;
+    std::cout << "b: " << b << std::endl << std::endl;
 
-    std::cout << "a extents: " << md::to_string(a.extents()) << std::endl;
-    std::cout << "a: " << md::to_string(a) << std::endl << std::endl;
+    std::cout << "c extents: " << c.extents() << std::endl;
+    std::cout << "c: " << c << std::endl;
 
-    std::cout << "b extents: " << md::to_string(b.extents()) << std::endl;
-    std::cout << "b: " << md::to_string(b) << std::endl << std::endl;
-
-    std::cout << "c extents: " << md::to_string(c.extents()) << std::endl;
-    std::cout << "c: " << md::to_string(c) << std::endl;
-
-    static_assert(is_allclose);
+    static_assert(md::all(c == md::full<int>(md::extents<std::size_t, 3, 2, 2>{}, 3)));
 }
 ```
 
