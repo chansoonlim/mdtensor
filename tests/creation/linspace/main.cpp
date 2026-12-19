@@ -223,3 +223,37 @@ TEST(Linspace, InvalidIntegerSamplesDoNotModifyOutput) {
                      std::numeric_limits<double>::infinity(), 0.)),
                  std::invalid_argument);
 }
+
+TEST(Linspace, RoundsProductBeforeIntegralFloor) {
+    // NumPy 2.3.5, np.linspace(-1, 1, 7, dtype=np.int32).
+    constexpr md::tensor<int, md::extents<std::size_t, 7>> expected{
+        {-1, -1, -1, 0, 0, 0, 1}};
+    constexpr auto fixed = md::linspace<7, 0, int>(-1, 1);
+    STATIC_ASSERT_MD_EQ(fixed, expected);
+
+    // Do not let constant propagation hide FMA contraction at runtime.
+    const volatile int count = 7, start = -1, stop = 1;
+    const auto x = md::linspace<0, int>(int(count), int(start), int(stop));
+    EXPECT_MD_EQ(x, expected);
+    const auto open = md::linspace<0, int>(int(count) - 1, int(start),
+                                           int(stop), false);
+    EXPECT_EQ(open(3), 0);
+}
+
+TEST(Linspace, InterpolationPrecisionComesFromEndpoints) {
+    // NumPy 2.3.5, float64 endpoints with float32 output. Converting
+    // both endpoints to float32 before subtraction would overflow.
+    constexpr auto large = md::linspace<3, 0, float>(-2.e38, 2.e38);
+    static_assert(large(1) == 0.f);
+    const auto x = md::linspace<0, float>(3, -2.e38, 2.e38);
+    EXPECT_MD_EQ(x, large);
+    constexpr auto rounded = md::linspace<3, 0, float>(16777217, 16777218);
+    static_assert(rounded(0) == 16777216.f && rounded(1) == 16777218.f);
+
+    // Integer endpoints always interpolate in double, including int16.
+    constexpr auto narrow = md::linspace<4>(std::int16_t{0}, std::int16_t{1});
+    static_assert(std::is_same_v<typename decltype(narrow)::value_type, double>);
+    static_assert(narrow(1) == 1. / 3.);
+    constexpr auto wide = md::linspace<4, 0, double>(0.f, 1.f);
+    static_assert(wide(1) == static_cast<double>(1.f / 3.f));
+}

@@ -39,7 +39,7 @@ template <typename dtype, typename Input> struct sum_accumulator {
 template <typename dtype, typename Input>
 using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
 
-// For a full contiguous reduction, keep eight independent partial sums
+// For each contiguous range, keep eight independent partial sums
 // within each block and add the blocks in a balanced tree. This bounds the
 // length of each serial chain without changing the accumulator precision.
 template <core::floating_c Calc, typename T>
@@ -97,22 +97,51 @@ template <typename dtype = void, bool keepdims = false,
         core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         values);
     using view_t = decltype(values);
-    if constexpr (core::floating_c<calc_t> && core::nullopt_t_c<initial_t> &&
-                  core::nullopt_t_c<where_t> &&
-                  (sizeof...(axes) == 0 || sizeof...(axes) == view_t::rank()) &&
+    constexpr auto rank = view_t::rank();
+    constexpr auto reduced = core::detail::reduction_axes<rank, true>(dims);
+    constexpr bool full_sum = reduced.size() == rank;
+    constexpr bool last = reduced.size() == 1 && reduced[0] == rank - 1;
+    if constexpr (core::floating_c<calc_t> && (full_sum || last) &&
+                  core::arithmetic_or_nullopt_t_c<initial_t> &&
+                  core::arithmetic_or_nullopt_t_c<where_t> &&
                   core::detail::direct_view<view_t> &&
                   core::is_always_c_contiguous<view_t>()) {
-        // The only write follows the final read, even with overlapping out.
-        const auto run = [](const auto &input, auto &&dest) {
-            const auto total = detail::pairwise_sum<calc_t>(
-                input.data_handle(), core::extents_size(input.extents()));
-            fill<backend>(dest, total);
-        };
-        if constexpr (policy == core::AliasMode::ALWAYS_COPY) {
-            core::detail::with_safe_ios<false, policy>(
-                std::integer_sequence<bool, true, false>{}, run, values, result);
+        // Capture scalar arguments before writing a possibly overlapping out.
+        calc_t seed{};
+        if constexpr (!core::nullopt_t_c<initial_t>) {
+            seed = static_cast<calc_t>(initial);
+        }
+        if (!core::detail::where_enabled(where)) {
+            fill<backend>(result, seed);
+        } else if constexpr (full_sum) {
+            // The only write follows the final read, even with overlapping out.
+            const auto run = [seed](const auto &input, auto &&dest) {
+                const auto total = detail::pairwise_sum<calc_t>(
+                    input.data_handle(), core::extents_size(input.extents()));
+                fill<backend>(dest, seed + total);
+            };
+            if constexpr (policy == core::AliasMode::ALWAYS_COPY) {
+                core::detail::with_safe_ios<false, policy>(
+                    std::integer_sequence<bool, true, false>{}, run, values,
+                    result);
+            } else {
+                run(values, result);
+            }
         } else {
-            run(values, result);
+            // Each row is contiguous. Stage overlapping inputs before the
+            // first row writes into a later row, including with keepdims.
+            core::batch<backend, policy>(
+                [seed](const auto &row, auto &&dest) {
+                    const auto total = detail::pairwise_sum<calc_t>(
+                        row.data_handle(), row.extent(0));
+                    if constexpr (keepdims) {
+                        dest(0) = seed + total;
+                    } else {
+                        dest = seed + total;
+                    }
+                },
+                std::index_sequence<1, keepdims ? 1 : 0>{},
+                std::integer_sequence<bool, true, false>{}, values, result);
         }
     } else {
         detail::with_accumulator<calc_t, backend>(result, [&](auto &sums) {

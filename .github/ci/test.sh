@@ -23,6 +23,11 @@ args=(
 )
 if [[ $CI_COMPILER == clang ]]; then
     args+=(--config=clang-ci)
+    if [[ $CI_MODE == opt ]]; then
+        # Exercise AUTO with the benchmark's OpenMP and optimization flags.
+        # Clang diagnoses a forced, non-vectorizable loop only at codegen.
+        args+=('--per_file_copt=tests/math/sin/main[.]cpp$@-O3,-fopenmp')
+    fi
 fi
 if [[ $CI_HEADERS == single ]]; then
     args+=(--config=single-header)

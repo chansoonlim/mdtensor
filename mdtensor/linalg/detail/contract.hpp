@@ -16,6 +16,13 @@
 
 namespace mdtensor::linalg::detail {
 
+// Apply the same explicit-dtype rule as multiply before rank dispatch,
+// including vector-vector matmul, which delegates to the more general dot.
+template <typename D, typename A, typename B>
+concept matrix_inputs_c = core::ufunc_dtype_c<D> && core::arithmetic_md_c<A> &&
+                          core::arithmetic_md_c<B> &&
+                          core::ufunc_inputs_c<D, A, B>;
+
 template <core::arithmetic_c T>
 constexpr void accumulate_product(T &acc, const auto &x, const auto &y) {
     if constexpr (core::integral_c<T>) {

@@ -118,3 +118,37 @@ TEST(Cholesky, CalculationTypeControlsInputsAndWiderOutput) {
         EXPECT_FALSE(md::linalg::cholesky<float>(b, upper, out).second);
     }
 }
+
+TEST(Cholesky, FloatPivotsNearZeroUseOriginalTriangle) {
+    // NumPy 2.3.5 float32. The two determinants have opposite signs.
+    using Matrix = md::tensor<float, md::extents<std::size_t, 2, 2>>;
+    constexpr Matrix negative{{5.f, 3.f, 3.f, 1.8f}};
+    constexpr Matrix positive{{2.f, 3.f, 3.f, 4.5f + 0x1p-21f}};
+    static_assert(!md::linalg::cholesky(negative).second);
+    constexpr auto ref = md::linalg::cholesky(positive);
+    static_assert(ref.second && ref.first(1, 1) > 0);
+
+    for (bool upper : {false, true}) {
+        Matrix in = positive;
+        in(upper ? 1 : 0, upper ? 0 : 1) = 123.f; // Unselected triangle.
+        const auto [factor, valid] = md::linalg::cholesky(in, upper, in);
+        ASSERT_TRUE(valid);
+        EXPECT_FLOAT_EQ(factor(1, 1), 0.00069053397f);
+        EXPECT_EQ(factor(upper ? 1 : 0, upper ? 0 : 1), 0.f);
+        EXPECT_FALSE(md::linalg::cholesky(negative, upper).second);
+    }
+}
+
+TEST(Cholesky, FloatRetryPreservesBatchValidityAndStoragePrecision) {
+    using Batch = md::tensor<float, md::dims<3>>;
+    const Batch a{{5.f, 3.f, 3.f, 1.8f, 2.f, 3.f, 3.f, 4.5f + 0x1p-21f,
+                   2.f, 3.f, 3.f, 4.5f}, 3, 2, 2};
+    md::tensor<double, md::dims<3>> wider(3, 2, 2);
+    const auto [ref, ok] = md::linalg::cholesky(a);
+    const auto [view, valid] = md::linalg::cholesky(a, false, wider);
+    EXPECT_FALSE(valid(0));
+    ASSERT_TRUE(valid(1));
+    EXPECT_FALSE(valid(2));
+    EXPECT_MD_EQ(valid, ok);
+    EXPECT_EQ(view(1, 1, 1), static_cast<double>(ref(1, 1, 1)));
+}

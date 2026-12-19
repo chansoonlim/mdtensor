@@ -103,8 +103,41 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
     // readiness flag. Otherwise an identity replaces the entire flag array.
     constexpr bool can_skip_all = ignore_nan && core::integral_c<calc_t> &&
                                   core::floating_tensor_c<decltype(values)>;
+    constexpr bool needs_flags =
+        !seeded && (can_skip_all || !core::nullopt_t_c<where_t>);
+    // A rejected slice must leave every supplied output unchanged. Reuse
+    // the per-slice flag storage for a preflight instead of staging a full
+    // output. Owned results can check their flags after a single pass.
+    constexpr bool preflight = needs_flags && !core::nullopt_t_c<out_t> &&
+                               decltype(core::to_mdspan(result))::rank() != 0;
+    const auto check_slices = [](const auto &ready) {
+        if (!all(ready)) {
+            throw std::runtime_error(
+                "No value for a reduction slice without initial.");
+        }
+    };
+    if constexpr (preflight) {
+        auto ready = full_like<bool, backend>(result, false);
+        core::detail::reduce_masked<keepdims, backend, core::AliasMode::NO_ALIAS>(
+            [] {},
+            [](const auto &x, auto &seen, const auto &use) {
+                if (seen || !core::detail::where_enabled(use)) {
+                    return;
+                }
+                if constexpr (can_skip_all) {
+                    if (is_nan(x)) {
+                        return;
+                    }
+                }
+                seen = true;
+            },
+            axes, std::integer_sequence<bool, true, false, true>{}, values,
+            ready, mask);
+        check_slices(ready);
+    }
+
     with_accumulator<calc_t, backend>(result, [&](auto &acc) {
-        if constexpr (seeded || (!can_skip_all && core::nullopt_t_c<where_t>)) {
+        if constexpr (!needs_flags || preflight) {
             core::detail::reduce_masked<keepdims, backend, policy>(
                 [&] {
                     if constexpr (seeded) {
@@ -131,10 +164,7 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                 },
                 axes, std::integer_sequence<bool, true, false, false, true>{},
                 values, acc, core::detail::scratch_output{initialized}, mask);
-            if (!all(initialized)) {
-                throw std::runtime_error(
-                    "No value for a reduction slice without initial.");
-            }
+            check_slices(initialized);
         }
     });
     return result;

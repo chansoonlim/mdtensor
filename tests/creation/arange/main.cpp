@@ -343,3 +343,17 @@ TEST(ArangeLength, UnderflowKeepsFirstSampleOnlyInRange) {
     EXPECT_THROW(static_cast<void>(md::arange<int>(1.e20, 2.e20, 1.e20)),
                  std::invalid_argument);
 }
+
+TEST(ArangeLength, SubtractsEndpointsBeforePromotingForDivision) {
+    // NumPy 2.3.5, float32 endpoints with a float64 step. The float32
+    // difference is exactly one, the float64 difference is just above one.
+    static_assert(md::arange(.1f, 1.1f, 1.).size() == 1);
+    static_assert(md::arange(1.1f, .1f, -1.).size() == 1);
+    const auto forward = md::arange(.1f, 1.1f, 1.);
+    static_assert(std::is_same_v<typename decltype(forward)::value_type, double>);
+    ASSERT_EQ(forward.size(), 1u);
+    EXPECT_EQ(forward(0), static_cast<double>(.1f));
+    const auto reverse = md::arange(1.1f, .1f, -.25);
+    ASSERT_EQ(reverse.size(), 4u);
+    EXPECT_EQ(reverse(3), static_cast<double>(1.1f) - .75);
+}

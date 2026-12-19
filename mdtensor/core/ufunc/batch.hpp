@@ -135,7 +135,9 @@ inline void simd_loop(auto &op, const auto &first, const auto &...rest) {
     const auto n = first.extent(0);
     using index_t = std::remove_cv_t<decltype(n)>;
     if constexpr (Rank == 1) {
-#ifdef _OPENMP
+// Clang defines _OPENMP but diagnoses mandatory SIMD for kernels such
+// as sin that it cannot vectorize. Let it auto-vectorize this loop.
+#ifdef MDTENSOR_USE_OPENMP
 #pragma omp simd
 #elif defined(REAL_GCC)
 #pragma GCC ivdep

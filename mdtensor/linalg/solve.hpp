@@ -9,10 +9,12 @@
 
 #pragma once
 
+#include <limits>
+#include <type_traits>
 #include <utility>
 
-#include "../creation/empty_like.hpp"
-#include "../manipulation/copyto.hpp"
+#include "../core/base/checked_cast.hpp"
+#include "../creation/copy.hpp"
 
 #include "detail/factorization.hpp"
 #include "lu.hpp"
@@ -26,87 +28,83 @@ template <core::floating_c calc_t>
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
 
-    // The algorithm updates its output in place. A wider user buffer
-    // must not silently change the precision of those intermediate steps.
-    if constexpr (!std::same_as<calc_t, typename decltype(x_mds)::value_type>) {
-        auto tmp = empty_like<calc_t>(x_mds);
-
-        if (!solve_ufunc<calc_t>(a_mds, b_mds, tmp)) {
-            return false;
+    // A finite float32 solution may require values outside the float32
+    // range during both elimination and substitution. Keep the work type
+    // independent of the caller's output buffer.
+    using work_t =
+        std::conditional_t<std::same_as<calc_t, float>, double, calc_t>;
+    using index_t = typename decltype(a_mds)::index_type;
+    using rhs_index_t = typename decltype(b_mds)::index_type;
+    constexpr bool vector = decltype(b_mds)::rank() == 1;
+    const index_t n = a_mds.extent(0);
+    const auto nrhs = [&] {
+        if constexpr (vector) {
+            return rhs_index_t{1};
+        } else {
+            return b_mds.extent(1);
         }
+    }();
 
-        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(x_mds,
-                                                                       tmp);
-
-        return true;
+    // Explicit solve<float> converts wider operands to float before
+    // elimination. Only that narrowing case needs a converted matrix.
+    using value_t = typename decltype(a_mds)::value_type;
+    if constexpr (!std::same_as<work_t, calc_t> &&
+                  std::numeric_limits<value_t>::digits >
+                      std::numeric_limits<calc_t>::digits) {
+        const auto rounded = copy<calc_t>(a_mds);
+        return solve_ufunc<calc_t>(rounded, b_mds, x_mds);
     }
 
-    using index_t = typename decltype(a_mds)::index_type;
-
-    const index_t n = a_mds.extent(0);
-
-    // LU decomposition of A
-    const auto [p_indices, l, u] = lu_p_indices<calc_t>(a_mds);
+    auto [p_indices, l, u] = lu_p_indices<work_t>(a_mds);
 
     // Check the diagonal once, before substitution for any right-hand side.
-    const auto tolerance = detail::pivot_tolerance<calc_t>(a_mds);
-    for (index_t idx = 0; idx < n; idx++) {
-        if (!detail::usable_pivot(u(idx, idx), tolerance)) {
+    const auto tolerance = detail::pivot_tolerance<work_t>(a_mds);
+    for (index_t i = 0; i < n; ++i) {
+        if (!detail::usable_pivot(u(i, i), tolerance)) {
             return false;
         }
     }
 
-    if constexpr (decltype(b_mds)::rank() == 1) {
-        // initialize out
-        for (index_t idx = 0; idx < n; idx++) {
-            x_mds(p_indices(idx)) = b_mds(idx);
-        }
-
-        // forward substitution
-        for (index_t idx = 0; idx < n; idx++) {
-            for (index_t jdx = 0; jdx < idx; jdx++) {
-                x_mds(idx) -= l(idx, jdx) * x_mds(jdx);
+    // Forward substitution reads only L(i,j) with j < i. The first row of
+    // this local unit-lower factor is never read, so it can hold one column
+    // of the permuted RHS in work precision without another allocation.
+    for (rhs_index_t rhs = 0; rhs < nrhs; ++rhs) {
+        for (index_t i = 0; i < n; ++i) {
+            if constexpr (vector) {
+                l(0, p_indices(i)) = static_cast<calc_t>(b_mds(i));
+            } else {
+                l(0, p_indices(i)) = static_cast<calc_t>(b_mds(i, rhs));
             }
         }
 
-        // backward substitution
-        for (index_t i = n; i > 0; i--) {
-            const index_t idx = i - 1;
-
-            for (index_t jdx = i; jdx < n; jdx++) {
-                x_mds(idx) -= u(idx, jdx) * x_mds(jdx);
+        for (index_t i = 0; i < n; ++i) {
+            for (index_t j = 0; j < i; ++j) {
+                l(0, i) -= l(i, j) * l(0, j);
             }
-
-            x_mds(idx) /= u(idx, idx);
         }
 
-    } else {
-        // A small coefficient matrix can have many right-hand sides.
-        using rhs_index_t = typename decltype(b_mds)::index_type;
-        const rhs_index_t nrhs = b_mds.extent(1);
-
-        for (rhs_index_t rhs = 0; rhs < nrhs; rhs++) {
-            // initialize out
-            for (index_t idx = 0; idx < n; idx++) {
-                x_mds(p_indices(idx), rhs) = b_mds(idx, rhs);
+        for (index_t k = n; k > 0; --k) {
+            const index_t i = k - 1;
+            for (index_t j = k; j < n; ++j) {
+                l(0, i) -= u(i, j) * l(0, j);
             }
+            l(0, i) /= u(i, i);
 
-            // forward substitution
-            for (index_t idx = 0; idx < n; idx++) {
-                for (index_t jdx = 0; jdx < idx; jdx++) {
-                    x_mds(idx, rhs) -= l(idx, jdx) * x_mds(jdx, rhs);
-                }
+            const auto value = l(0, i);
+            constexpr auto limit = std::numeric_limits<calc_t>::max();
+            if (!core::is_finite_value(value) || value > limit ||
+                value < -limit) {
+                return false;
             }
+        }
 
-            // backward substitution
-            for (index_t i = n; i > 0; i--) {
-                const index_t idx = i - 1;
-
-                for (index_t jdx = i; jdx < n; jdx++) {
-                    x_mds(idx, rhs) -= u(idx, jdx) * x_mds(jdx, rhs);
-                }
-
-                x_mds(idx, rhs) /= u(idx, idx);
+        // Round once to the requested result type, even for a wider out.
+        for (index_t i = 0; i < n; ++i) {
+            const auto value = static_cast<calc_t>(l(0, i));
+            if constexpr (vector) {
+                x_mds(i) = value;
+            } else {
+                x_mds(i, rhs) = value;
             }
         }
     }

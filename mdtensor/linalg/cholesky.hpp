@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <limits>
+#include <type_traits>
 #include <utility>
 
 #include "../math/sqrt.hpp"
@@ -17,15 +19,14 @@
 #include "detail/factorization.hpp"
 
 namespace mdtensor::linalg {
-namespace ufunc {
+namespace detail {
 
-template <bool upper, core::floating_c calc_t>
-[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
+enum class cholesky_status { valid, invalid, uncertain };
 
-    using index_t = typename decltype(in_mds)::index_type;
+template <bool upper, core::floating_c Calc, core::floating_c Work>
+[[nodiscard]] constexpr cholesky_status
+cholesky_factor(const auto &in, const auto &out) {
+    using index_t = typename std::remove_cvref_t<decltype(in)>::index_type;
 
     // Traverse the selected triangle as a lower factor without copying it.
     const auto entry = [](const auto &matrix, index_t i,
@@ -33,34 +34,77 @@ template <bool upper, core::floating_c calc_t>
         return upper ? matrix(j, i) : matrix(i, j);
     };
 
-    // A wider output is storage only. Reuse each factor in the requested
-    // computation type, just as if it were stored in a calc_t matrix.
+    // A caller's wider output must never change the working precision.
     const auto factor = [&](index_t i, index_t j) {
-        return static_cast<calc_t>(entry(out_mds, i, j));
+        return static_cast<Work>(entry(out, i, j));
     };
 
-    fill(out_mds, calc_t{0});
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        for (index_t j = 0; j <= i; j++) {
-            calc_t sum = 0;
-            for (index_t k = 0; k < j; k++) {
+    fill(out, Work{0});
+    for (index_t i = 0; i < in.extent(0); ++i) {
+        for (index_t j = 0; j <= i; ++j) {
+            Work sum = 0;
+            for (index_t k = 0; k < j; ++k) {
                 sum += factor(i, k) * factor(j, k);
             }
 
-            const calc_t value = static_cast<calc_t>(entry(in_mds, i, j)) - sum;
-            if (i == j) {
-                if (!(value > 0)) {
-                    return false;
-                }
-                entry(out_mds, i, j) = sqrt(value);
-
-            } else {
-                entry(out_mds, i, j) = value / factor(j, j);
+            // Apply the requested input rounding even during a retry.
+            const Work aij = static_cast<Calc>(entry(in, i, j));
+            const Work value = aij - sum;
+            if (i != j) {
+                entry(out, i, j) = value / factor(j, j);
+                continue;
             }
+            if (!(aij > 0 && aij <= std::numeric_limits<Calc>::max())) {
+                return cholesky_status::invalid;
+            }
+            if constexpr (std::is_same_v<Calc, float>) {
+                // Cancellation can flip the sign either way. Scale the
+                // retry threshold by the dot product length and diagonal.
+                const Work error = (2 * (i + 1) *
+                                    std::numeric_limits<Work>::epsilon()) * aij;
+                if (i && value >= -error && value <= error) {
+                    return cholesky_status::uncertain;
+                }
+            }
+            if (!(value > 0)) {
+                return cholesky_status::invalid;
+            }
+            entry(out, i, j) = sqrt(value);
         }
     }
+    return cholesky_status::valid;
+}
 
-    return true;
+} // namespace detail
+
+namespace ufunc {
+
+template <bool upper, core::floating_c calc_t>
+[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
+    const auto src = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    const auto dst = core::to_output_mdspan(std::forward<decltype(out)>(out));
+    const auto result = detail::cholesky_factor<upper, calc_t, calc_t>(src, dst);
+
+    if constexpr (std::is_same_v<calc_t, float>) {
+        if (result == detail::cholesky_status::uncertain) {
+            // Recompute every factor from the original selected triangle.
+            // An unresolved sign in double is still a numerical failure.
+            auto tmp = core::make_tensor<double>(dst.extents());
+            const auto retry = detail::cholesky_factor<upper, calc_t, double>(
+                src, core::to_output_mdspan(tmp));
+            if (retry != detail::cholesky_status::valid) {
+                return false;
+            }
+            using index_t = typename decltype(dst)::index_type;
+            for (index_t i = 0; i < dst.extent(0); ++i) {
+                for (index_t j = 0; j < dst.extent(1); ++j) {
+                    dst(i, j) = static_cast<calc_t>(tmp(i, j));
+                }
+            }
+            return true;
+        }
+    }
+    return result == detail::cholesky_status::valid;
 }
 
 } // namespace ufunc

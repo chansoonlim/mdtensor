@@ -9,14 +9,17 @@
 
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "../checked_cast.hpp"
 #include "bool_buffer.hpp"
 
 // The Kokkos single header may already provide mdarray and mdspan.
@@ -78,7 +81,8 @@ template <typename Index, typename E>
                 throw std::invalid_argument("Negative extent.");
             }
         }
-        if (size && static_cast<std::uintmax_t>(n) > bound / size) {
+        // A zero-length axis does not waive the range of the other axes.
+        if (static_cast<std::uintmax_t>(n) > (size ? bound / size : bound)) {
             throw std::length_error("Tensor size exceeds the index range.");
         }
         size *= static_cast<std::size_t>(n);
@@ -112,30 +116,108 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                               std::numeric_limits<index_t>::max()),
                   "Static tensor size exceeds the index range.");
 
-    template <typename T>
-    static constexpr decltype(auto) checked(T &&arg) {
-        using arg_t = std::remove_cvref_t<T>;
-        if constexpr (std::same_as<arg_t, extents_type>) {
-            (void)detail::checked_size<index_t>(arg);
-        } else if constexpr (std::same_as<arg_t, typename base_type::mapping_type>) {
-            (void)detail::checked_size<index_t>(arg.extents());
+    // Unary + unwraps integral_constant without first narrowing to index_t.
+    template <typename Size>
+    static constexpr index_t dimension(Size size) {
+        const auto n = +size;
+        if constexpr (std::is_signed_v<decltype(n)>) {
+            if (n < 0) {
+                throw std::invalid_argument("Negative extent.");
+            }
         }
-        return std::forward<T>(arg);
+        if constexpr (std::is_floating_point_v<decltype(n)>) {
+            if (!integer_castable<index_t>(n)) {
+                throw std::length_error("Extent exceeds the index range.");
+            }
+            if (static_cast<index_t>(n) != n) {
+                throw std::invalid_argument("Fractional extent.");
+            }
+        } else if (static_cast<std::uintmax_t>(n) >
+                   static_cast<std::uintmax_t>(
+                       std::numeric_limits<index_t>::max())) {
+            throw std::length_error("Extent exceeds the index range.");
+        }
+        return static_cast<index_t>(n);
     }
 
     template <typename... Sizes>
     static constexpr extents_type dimensions(Sizes... sizes) {
-        if constexpr ((std::is_integral_v<Sizes> && ...)) {
-            if (((sizes < 0) || ...)) {
-                throw std::invalid_argument("Negative extent.");
-            }
-            constexpr auto max = std::numeric_limits<index_t>::max();
-            if (((static_cast<std::uintmax_t>(sizes) >
-                  static_cast<std::uintmax_t>(max)) || ...)) {
-                throw std::length_error("Extent exceeds the index range.");
+        const std::array<index_t, sizeof...(Sizes)> axes{dimension(sizes)...};
+        if constexpr (sizeof...(Sizes) == extents_type::rank()) {
+            for (std::size_t i = 0; i < axes.size(); ++i) {
+                const auto fixed = extents_type::static_extent(i);
+                if (fixed != dyn && fixed != static_cast<std::size_t>(axes[i])) {
+                    throw std::invalid_argument("Static extent mismatch.");
+                }
             }
         }
-        return checked(extents_type(sizes...));
+        return extents_type(axes);
+    }
+
+    template <typename Shape>
+    static constexpr extents_type shape_of(const Shape &shape) {
+        if constexpr (std::same_as<Shape, extents_type>) {
+            return shape;
+        } else if constexpr (requires { shape.extent(0); }) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return dimensions(shape.extent(I)...);
+            }(std::make_index_sequence<extents_type::rank()>{});
+        } else if constexpr (requires { shape[0]; }) {
+            // An implicitly convertible std::array/span holds dynamic axes.
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return dimensions(shape[I]...);
+            }(std::make_index_sequence<extents_type::rank_dynamic()>{});
+        } else {
+            return shape;
+        }
+    }
+
+    template <typename T>
+    static constexpr bool too_small(const T &arg, std::size_t required) {
+        if constexpr (std::same_as<T, container_type> ||
+                      (std::is_convertible_v<const T &, container_type> &&
+                       requires { arg.size(); })) {
+            return arg.size() < required;
+        }
+        return false; // Allocator argument.
+    }
+
+    // Padded mappings can require more storage than the logical product.
+    template <typename Shape>
+    static constexpr std::size_t required_storage(const Shape &shape) {
+        if constexpr (requires { shape.required_span_size(); }) {
+            (void)detail::checked_size<index_t>(shape_of(shape.extents()));
+            return dimension(shape.required_span_size());
+        } else {
+            const auto exts = shape_of(shape);
+            const auto count = detail::checked_size<index_t>(exts);
+            if constexpr (std::same_as<LayoutPolicy, stdex::layout_right> ||
+                          std::same_as<LayoutPolicy, stdex::layout_left>) {
+                return count;
+            } else {
+                using mapping_t = typename base_type::mapping_type;
+                return dimension(mapping_t(exts).required_span_size());
+            }
+        }
+    }
+
+    // Validate before Kokkos can allocate or take ownership of the buffer.
+    template <typename Shape, typename... Args>
+    static constexpr decltype(auto) checked(Shape &&shape, const Args &...args) {
+        if constexpr (requires { shape.mapping(); shape.container(); }) {
+            checked(shape.mapping(), shape.container());
+        } else {
+            [[maybe_unused]] const auto required = required_storage(shape);
+            if ((too_small(args, required) || ...)) {
+                throw std::length_error("Insufficient tensor storage.");
+            }
+            if constexpr (requires { std::tuple_size<container_type>::value; }) {
+                if (required > std::tuple_size_v<container_type>) {
+                    throw std::length_error("Insufficient static storage.");
+                }
+            }
+        }
+        return std::forward<Shape>(shape);
     }
 
   public:
@@ -147,23 +229,24 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     constexpr mdarray &operator=(mdarray &&) = default;
 
   public:
-    template <typename... Args>
-        requires(sizeof...(Args) > 0 &&
-                 !(sizeof...(Args) == 1 &&
-                   (std::is_same_v<std::remove_cvref_t<Args>, mdarray> ||
-                    ...)) &&
-                 !(std::is_integral_v<std::remove_cvref_t<Args>> && ...) &&
-                 std::is_constructible_v<base_type, Args &&...>)
-    constexpr explicit mdarray(Args &&...args)
-        : base_type(checked(std::forward<Args>(args))...) {}
+    template <typename Shape, typename... Args>
+        requires(!(sizeof...(Args) == 0 &&
+                   std::same_as<std::remove_cvref_t<Shape>, mdarray>) &&
+                 !(std::is_convertible_v<Shape, index_t> &&
+                   (std::is_convertible_v<Args, index_t> && ...)) &&
+                 std::is_constructible_v<base_type, Shape &&, Args &&...>)
+    constexpr explicit mdarray(Shape &&shape, Args &&...args)
+        : base_type(checked(std::forward<Shape>(shape), args...),
+                    std::forward<Args>(args)...) {}
 
-    template <std::integral... Sizes>
+    template <typename... Sizes>
         requires(sizeof...(Sizes) > 0 &&
+                 (std::is_convertible_v<Sizes, index_t> && ...) &&
                  std::is_constructible_v<base_type, Sizes...> &&
                  std::is_constructible_v<extents_type, Sizes...> &&
                  std::is_constructible_v<base_type, extents_type>)
     constexpr explicit mdarray(Sizes... sizes)
-        : base_type(dimensions(sizes...)) {}
+        : mdarray(dimensions(sizes...)) {}
 
     // Keep mdtensor's values-first syntax. mdspan 5.3 takes the shape
     // before the container and no longer accepts trailing dimensions.
@@ -172,16 +255,16 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                                          const container_type &, Alloc &&...>)
     constexpr explicit mdarray(const container_type &values, Shape &&shape,
                                Alloc &&...alloc)
-        : base_type(checked(std::forward<Shape>(shape)), values,
-                    std::forward<Alloc>(alloc)...) {}
+        : mdarray(std::forward<Shape>(shape), values,
+                  std::forward<Alloc>(alloc)...) {}
 
     template <typename Shape, typename... Alloc>
         requires(std::is_constructible_v<base_type, Shape &&, container_type &&,
                                          Alloc &&...>)
     constexpr explicit mdarray(container_type &&values, Shape &&shape,
                                Alloc &&...alloc)
-        : base_type(checked(std::forward<Shape>(shape)), std::move(values),
-                    std::forward<Alloc>(alloc)...) {}
+        : mdarray(std::forward<Shape>(shape), std::move(values),
+                  std::forward<Alloc>(alloc)...) {}
 
     template <typename... Sizes>
         requires(
@@ -191,7 +274,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             std::is_constructible_v<base_type, extents_type,
                                     const container_type &>)
     constexpr explicit mdarray(const container_type &values, Sizes... sizes)
-        : base_type(dimensions(sizes...), values) {}
+        : mdarray(dimensions(sizes...), values) {}
 
     template <typename... Sizes>
         requires(
@@ -200,7 +283,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             std::is_constructible_v<extents_type, Sizes...> &&
             std::is_constructible_v<base_type, extents_type, container_type &&>)
     constexpr explicit mdarray(container_type &&values, Sizes... sizes)
-        : base_type(dimensions(sizes...), std::move(values)) {}
+        : mdarray(dimensions(sizes...), std::move(values)) {}
 };
 
 } // namespace core

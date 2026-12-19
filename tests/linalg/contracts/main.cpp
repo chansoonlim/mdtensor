@@ -91,6 +91,49 @@ TEST(FactorizationShape, RhsColumnCountUsesItsOwnIndexType) {
     EXPECT_MD_EQ(out, 2.);
 }
 
+template <typename D, typename A, typename B>
+concept can_matmul = requires(const A &a, const B &b) {
+    md::matmul<D>(a, b);
+};
+
+template <typename D, typename A, typename B>
+concept can_matvec = requires(const A &a, const B &b) {
+    md::matvec<D>(a, b);
+};
+
+template <typename D, typename A, typename B>
+concept can_vecmat = requires(const A &a, const B &b) {
+    md::vecmat<D>(a, b);
+};
+
+TEST(Contraction, CheckEachOperandBeforeDispatch) {
+    // NumPy 2.3.5 uses same_kind for explicit matrix product dtypes.
+    using M = Fixed<float, 2, 2>;
+    using V = Fixed<float, 2>;
+    using I = Fixed<int, 2, 2>;
+    using J = Fixed<int, 2>;
+    static_assert(!can_matmul<int, M, I> && !can_matmul<int, I, M>);
+    static_assert(!can_matmul<int, V, V> && !can_matmul<int, M, J>);
+    static_assert(!can_matmul<int, J, M> && !can_matmul<unsigned, I, I>);
+    static_assert(!can_matvec<int, M, J> && !can_matvec<int, I, V>);
+    static_assert(!can_vecmat<int, V, I> && !can_vecmat<int, J, M>);
+    static_assert(can_matmul<float, I, M> && can_matmul<void, V, V>);
+    static_assert(can_matvec<double, M, J> && can_vecmat<float, J, M>);
+    constexpr M x{{1.75f, 0, 0, 1}}, scale{{2, 0, 0, 2}};
+    static_assert(md::matmul(x, scale)(0, 0) == 3.5f);
+}
+
+TEST(Contraction, DotValidatesExplicitIntegralConversionBeforeWrites) {
+    static_assert(md::dot<int>(2.9, 3.9) == 6);
+    const Fixed<float, 2> v{{1.f, std::numeric_limits<float>::quiet_NaN()}};
+    Fixed<int, 2> out{{4, 5}};
+    EXPECT_THROW((void)md::dot<int>(2, v, out), std::invalid_argument);
+    EXPECT_EQ(out(0), 4);
+    EXPECT_EQ(out(1), 5);
+    EXPECT_THROW((void)md::dot<int>(v, v), std::invalid_argument);
+    EXPECT_THROW((void)md::dot<int>(1., 2147483648.), std::invalid_argument);
+}
+
 constexpr bool modular_contractions(std::int32_t x) {
     // NumPy 2.3.5, int32. The first case overflows in the product and
     // the second only in the sum of two representable products.

@@ -82,7 +82,10 @@ template <typename T, typename A, typename B>
                                  : static_cast<T>(a > b ? a - b : b - a);
         return core::cmp_less(stop, start) ? -distance : distance;
     } else {
-        return static_cast<T>(stop) - static_cast<T>(start);
+        // NumPy subtracts the typed endpoints before it divides by step.
+        // A wider step must not change the rounding of a float32 difference.
+        using delta_t = core::promote_type_t<A, B>;
+        return static_cast<delta_t>(stop) - static_cast<delta_t>(start);
     }
 }
 

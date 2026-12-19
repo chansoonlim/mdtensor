@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
 
@@ -61,6 +63,19 @@ template <typename Result, std::floating_point F, typename Index>
         const F index = static_cast<F>(i);
         const F offset =
             step == 0 ? (index / divisor) * delta : index * step;
+
+        // A fused multiply-add can turn an exact sample of zero into a
+        // tiny negative number that floors to -1. Round the offset first.
+        if constexpr (core::integral_c<Result>) {
+            if (!std::is_constant_evaluated()) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+                const F rounded = __builtin_assoc_barrier(offset);
+#else
+                const volatile F rounded = offset;
+#endif
+                return linspace_cast<Result>(first + rounded);
+            }
+        }
         return linspace_cast<Result>(first + offset);
     };
 }
@@ -90,13 +105,10 @@ template <std::int64_t axis = 0, typename dtype = void,
     constexpr auto baxis =
         static_cast<std::size_t>(core::bounding_index(axis, rank));
 
-    using inferred_t = core::calc_type_t<void, decltype(start_mds),
-                                         decltype(stop_mds)>;
-    using calc_t = std::conditional_t<
-        core::integral_c<dtype>,
-        std::conditional_t<core::integral_c<inferred_t>, double, inferred_t>,
-        core::floating_calc_type_t<dtype, decltype(start_mds),
-                                   decltype(stop_mds)>>;
+    // Infer interpolation precision from the endpoints. Integer pairs
+    // use double. An explicit dtype controls only the final conversion.
+    using calc_t = core::divide_calc_type_t<void, decltype(start_mds),
+                                            decltype(stop_mds)>;
     using result_t = core::calc_type_t<dtype, calc_t>;
 
     auto out_md = core::resolve_output<result_t>(

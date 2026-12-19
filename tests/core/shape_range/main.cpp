@@ -7,9 +7,13 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -64,5 +68,45 @@ TEST(ShapeRange, RejectsUnrepresentableExplicitSizesBeforeAllocation) {
                      md::dims<1>{limit}, md::dims<1>{1})),
                  std::length_error);
     EXPECT_EQ(md::empty<int>(Small{20, 0}).size(), 0u);
+}
+
+TEST(ShapeRange, ChecksSourceDimensionsBeforeConversion) {
+    using Narrow = md::tensor<int, Small>;
+    using Signed = md::dims<2, std::int8_t>;
+    using C = std::integral_constant<int, 20>;
+    const Signed shape{20, 20};
+    EXPECT_THROW(static_cast<void>(Narrow(shape)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Narrow(C{}, C{})), std::length_error);
+    EXPECT_THROW(static_cast<void>(Narrow(20., 20.)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Narrow(3.5, 2)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(Narrow(-1., 2)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(Narrow(300., 0.)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Narrow(std::vector<int>(400), shape)),
+                 std::length_error);
+    EXPECT_EQ(Narrow(Signed{3, 2}).container().size(), 6u);
+    EXPECT_EQ(Narrow(C{}, 2.).container().size(), 40u);
+}
+
+TEST(ShapeRange, ValidatesFixedAxesAndSuppliedCapacityBeforeMove) {
+    using E = md::extents<std::size_t, 2, md::core::dyn>;
+    using Matrix = md::tensor<int, E>;
+    EXPECT_THROW(static_cast<void>(Matrix(3, 4)), std::invalid_argument);
+    EXPECT_EQ(Matrix(4).size(), 8u);
+    EXPECT_EQ(Matrix(2, 4).size(), 8u);
+
+    std::vector<int> short_buffer{1, 2, 3};
+    EXPECT_THROW(static_cast<void>(Matrix(E{2}, std::move(short_buffer))),
+                 std::length_error);
+    EXPECT_EQ(short_buffer.size(), 3u);
+    EXPECT_THROW(static_cast<void>(Matrix(short_buffer, 2, 2)),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(Matrix(short_buffer, E{2})),
+                 std::length_error);
+
+    using Strided = md::core::mdarray<int, E, md::core::stdex::layout_stride>;
+    const Strided::mapping_type map{E{2}, std::array<std::size_t, 2>{3, 1}};
+    EXPECT_THROW(static_cast<void>(Strided(map, std::vector<int>(4))),
+                 std::length_error);
+    EXPECT_EQ(Strided(map, std::vector<int>(5)).container().size(), 5u);
 }
 } // namespace

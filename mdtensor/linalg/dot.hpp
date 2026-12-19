@@ -11,15 +11,28 @@
 
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
+#include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
 #include "../util/fill.hpp"
 #include "detail/contract.hpp"
 
 namespace mdtensor::linalg {
 namespace detail {
+
+template <typename Calc, typename View>
+constexpr void check_dot_operand(const View &v) {
+    if constexpr (core::integral_c<Calc> && !core::bool_c<Calc> &&
+                  core::floating_md_c<View>) {
+        if (!core::batch_while(
+                [](auto x) { return core::integer_castable<Calc>(x); }, v)) {
+            throw std::invalid_argument("dot operand outside integer range");
+        }
+    }
+}
 
 template <std::size_t extra, core::mdspan_c View>
 [[nodiscard]] constexpr auto dot_rows(const View &a) {
@@ -66,6 +79,11 @@ template <core::arithmetic_c calc_t>
 
 } // namespace ufunc
 
+/// An explicit dot<dtype> is a C++ extension. For a non-bool integer dtype,
+/// each floating operand is truncated toward zero before multiplication.
+/// For example, dot<int>(2.9, 3.9) returns 6. Nonfinite inputs or truncated
+/// values outside the integer range throw std::invalid_argument before writing.
+/// matmul, matvec and vecmat use multiply's same_kind input rule instead.
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
@@ -79,6 +97,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
 
     using calc_t = core::calc_type_t<dtype, decltype(a), decltype(b)>;
+    detail::check_dot_operand<calc_t>(a);
+    detail::check_dot_operand<calc_t>(b);
 
     if constexpr (ra == 0 || rb == 0) {
         const auto shape = [&] {

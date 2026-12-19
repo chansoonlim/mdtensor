@@ -157,4 +157,56 @@ TEST(ReductionContract, SumInLogicalOrderAndContiguousBlocks) {
     static_cast<void>(md::sum(data, last, md::always_copy(data(256))));
     EXPECT_EQ(data(256), 240.);
 }
+
+TEST(ReductionContract, MaskedExtremaRejectBeforeWritingAnySlice) {
+    // mdtensor supports masks without initial when every slice has data.
+    const Fixed<double, 2, 2> data{{2., 8., 6., 9.}};
+    const Fixed<bool, 2, 2> mask{{true, true, false, false}};
+    Fixed<double, 2> out{{99., 98.}};
+    EXPECT_THROW(static_cast<void>(md::max(data, last, out, std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_THROW(static_cast<void>(
+                     md::min(data, last, md::noalias(out), std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_THROW(static_cast<void>(
+                     md::nanmax(data, last, md::always_copy(out),
+                                std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_MD_EQ(out, (Fixed<double, 2>{{99., 98.}}));
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const Fixed<double, 2, 2> missing{{1., 2., nan, nan}};
+    Fixed<int, 2, 1> ints{{3, 4}};
+    EXPECT_THROW(static_cast<void>(
+                     (md::nanmin<int, true>(missing, last, ints))),
+                 std::runtime_error);
+    EXPECT_MD_EQ(ints, (Fixed<int, 2, 1>{{3, 4}}));
+}
+
+TEST(ReductionContract, EquivalentContiguousSumsUseTheSameBlocks) {
+    // NumPy 2.3.5, float64, C order. The exact real sum is 255.
+    auto x = md::full<double>(md::dims<2>{1, 257}, 1.);
+    x(0, 0) = 1e16;
+    x(0, 256) = -1e16;
+    EXPECT_EQ(md::sum(x), 240.);
+    EXPECT_EQ(md::sum(x, last)(0), 240.);
+    EXPECT_EQ(md::sum(x, 0.), 240.);
+    EXPECT_EQ(md::sum(x, std::nullopt, true), 240.);
+    EXPECT_EQ(md::sum(x, 7., false), 7.);
+    const auto kept = md::sum<void, true>(x, md::axes<1>{},
+                                         std::nullopt, 0., true);
+    EXPECT_EQ(kept(0, 0), 240.);
+
+    constexpr Fixed<double, 2, 2> fixed{{1., 2., 3., 4.}};
+    constexpr auto rows = md::sum(fixed, last);
+    static_assert(rows(0) == 3. && rows(1) == 7.);
+    auto shared = fixed;
+    auto out = md::submdspan(shared, 1, md::full_extent);
+    static_cast<void>(md::sum(shared, last, out, out(0)));
+    EXPECT_EQ(out(0), 6.);
+    EXPECT_EQ(out(1), 10.);
+
+    const md::tensor<double, md::dims<2>> empty(md::dims<2>{3, 0});
+    EXPECT_MD_EQ(md::sum(empty, last), (Fixed<double, 3>{{0., 0., 0.}}));
+}
 } // namespace
