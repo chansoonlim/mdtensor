@@ -9,6 +9,7 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -167,6 +168,48 @@ TEST(ArangeLength, IntegerCeilingAndMixedDirections) {
     EXPECT_MD_EQ(down, md::arange<3>(5, -2));
     EXPECT_EQ(md::arange<bool>(5u, 0u, -2).size(), down.size());
     EXPECT_EQ(md::arange(2, 2, -1).size(), 0u);
+    EXPECT_EQ(md::arange(-3, 3u, 2).size(), 3u);
+    EXPECT_EQ(md::arange(-3, 4u, 2).size(), 4u);
+}
+
+TEST(ArangeLength, OppositeDirectionIsEmpty) {
+    static_assert(md::arange(-3).size() == 0);
+    static_assert(md::arange(0, 3, -1).size() == 0);
+    EXPECT_EQ(md::arange(5, 0).size(), 0u);
+    EXPECT_EQ(md::arange(0u, 3u, -1).size(), 0u);
+    EXPECT_EQ(md::arange(-3.).size(), 0u);
+    static_assert(md::arange(4.f, 0.f, 1.f).size() == 0);
+    EXPECT_EQ(md::arange(0., 3., -0.5).size(), 0u);
+
+    auto empty = md::zeros<int>(0);
+    EXPECT_EQ(md::arange(3, 0, 1, empty).extent(0), 0u);
+    auto wrong = md::zeros<int>(1);
+    EXPECT_THROW(static_cast<void>(md::arange(3, 0, 1, wrong)),
+                 std::invalid_argument);
+}
+
+TEST(ArangeLength, RoundsTheQuotientBeforeTakingTheCeiling) {
+    constexpr auto n = std::int64_t{1} << 53;
+    static_assert(md::arange(0, n + 1, n).size() == 1);
+    EXPECT_EQ(md::arange(0, n + 2, n).size(), 2u);
+    EXPECT_EQ(md::arange(n + 1, 0, -n).size(), 1u);
+    EXPECT_EQ(md::arange(0, n + 3, n + 2).size(), 1u);
+
+    // Rounding start and stop before subtracting would give four elements.
+    const md::tensor<std::int64_t, md::extents<std::size_t, 3>> expected{
+        {n, n + 1, n + 2}};
+    EXPECT_MD_EQ(md::arange(n, n + 3), expected);
+}
+
+TEST(ArangeLength, RoundsLargeLengthsWithoutAllocating) {
+    if constexpr (std::numeric_limits<std::ptrdiff_t>::digits >= 54) {
+        constexpr auto n = std::int64_t{1} << 53;
+        EXPECT_EQ(md::detail::arange_length(0, n + 1, 2), n / 2);
+        EXPECT_EQ(md::detail::arange_length(0, n + 3, 2), n / 2 + 2);
+        EXPECT_EQ(md::detail::arange_length(0, n + 1, 1), n);
+        EXPECT_EQ(md::detail::arange_length(0, n + 3, 1), n + 4);
+        EXPECT_EQ(md::detail::arange_length(0, 2 * n + 3, 2), n + 2);
+    }
 }
 
 TEST(ArangeLength, IntegralExtremes) {
@@ -177,11 +220,10 @@ TEST(ArangeLength, IntegralExtremes) {
     constexpr auto exact = md::arange<2, bool>(I::max(), -I::max());
     static_assert(exact(0) && !exact(1));
     const auto large = md::arange(I::min(), I::max(), I::max());
-    ASSERT_EQ(large.size(), 3u);
+    ASSERT_EQ(large.size(), 2u);
     EXPECT_EQ(large(0), I::min());
     EXPECT_EQ(large(1), -1);
-    EXPECT_EQ(large(2), I::max() - 1);
-    EXPECT_EQ(md::arange<bool>(I::min(), U::max(), I::max()).size(), 4u);
+    EXPECT_EQ(md::arange<bool>(I::min(), U::max(), I::max()).size(), 3u);
     EXPECT_EQ(md::arange<bool>(I::max(), I::min(), I::min()).size(), 2u);
 }
 
@@ -189,7 +231,11 @@ TEST(ArangeLength, RejectsInvalidLengthBeforeAllocation) {
     EXPECT_THROW(static_cast<void>(md::arange(0, 3, 0)), std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::arange<bool>(0, 3, 0.)),
                  std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(md::arange(0u, 3u, -1)),
+    EXPECT_THROW(static_cast<void>(md::arange(
+                     std::numeric_limits<double>::infinity(), 0., 1.)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::arange(
+                     0., std::numeric_limits<double>::quiet_NaN(), 1.)),
                  std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::arange<bool>(
                      0., 1., std::numeric_limits<double>::infinity())),
@@ -198,5 +244,31 @@ TEST(ArangeLength, RejectsInvalidLengthBeforeAllocation) {
                  std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::arange<bool>(
                      0, std::numeric_limits<std::uint64_t>::max(), 1)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::detail::arange_length(
+                     std::numeric_limits<std::int64_t>::min(),
+                     std::numeric_limits<std::uint64_t>::max(), 1)),
+                 std::invalid_argument);
+}
+
+TEST(ArangeLength, ChecksRoundedIndexLimitsBeforeClamping) {
+    using Index = std::numeric_limits<std::ptrdiff_t>;
+    if constexpr (Index::digits == 63) {
+        constexpr auto bound = std::uint64_t{1} << 63;
+        EXPECT_EQ(md::detail::arange_length(0, bound - 513, 1), bound - 1024);
+        EXPECT_THROW(static_cast<void>(md::detail::arange_length(
+                         0, bound - 512, 1)),
+                     std::invalid_argument);
+        EXPECT_EQ(md::arange(bound + 1024, 0, 1).size(), 0u);
+        EXPECT_THROW(static_cast<void>(md::arange(bound + 1025, 0, 1)),
+                     std::invalid_argument);
+    }
+
+    constexpr auto lower = static_cast<long double>(Index::min());
+    EXPECT_EQ(md::arange(0.L, lower - 0.5L, 1.L).size(), 0u);
+    EXPECT_THROW(static_cast<void>(md::arange(0.L, lower * 2, 1.L)),
+                 std::invalid_argument);
+    constexpr auto end = -lower - 0.5L;
+    EXPECT_THROW(static_cast<void>(md::detail::arange_length(0.L, end, 1.L)),
                  std::invalid_argument);
 }
