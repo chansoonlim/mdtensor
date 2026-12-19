@@ -19,7 +19,7 @@ args=(
     --keep_going
 )
 if [[ $CI_COMPILER == clang ]]; then
-    if [[ $LLVM_SOURCE == image ]]; then
+    if [[ $LLVM_SOURCE == image || $LLVM_SOURCE == slim ]]; then
         /opt/llvm/bin/clang++ --version
         args+=(--config=clang-ci)
     else

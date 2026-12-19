@@ -43,12 +43,14 @@ def record(root):
         and e.get("args", {}).get("mnemonic") == "CppCompile"
     )
     image = env["IMAGE"]
-    layers = subprocess.check_output(
-        ["docker", "image", "inspect", "--format", "{{json .RootFS.Layers}}", image]
-    )
+    info = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
+    labels = info["Config"].get("Labels") or {}
     data = {
         "sha": env["GITHUB_SHA"], "headers": env["HEADERS"], "phase": env["PHASE"],
-        "strategy": env["LLVM_SOURCE"], "id": image, "layers": json.loads(layers),
+        "strategy": env["LLVM_SOURCE"], "id": image, "layers": info["RootFS"]["Layers"],
+        "image_bytes": info["Size"],
+        "full_id": labels.get("io.mdtensor.llvm.full-id"),
+        "base_layers": int(labels.get("io.mdtensor.llvm.base-layers", 0)),
         "repo_s": (restored - ready) / 1000,
         "image_s": (ready - start) / 1000, "restore_s": (test_start - ready) / 1000,
         "container_s": (end - test_start) / 1000, "total_s": (end - start) / 1000,
@@ -62,16 +64,25 @@ def record(root):
 
 def report(root):
     rows = [json.loads(p.read_text()) for p in root.rglob("metrics.json")]
-    if len(rows) != 2 or {r["strategy"] for r in rows} != {"cache", "image"}:
+    strategies = {r["strategy"] for r in rows}
+    if len(rows) != 2 or strategies not in ({"cache", "image"}, {"image", "slim"}):
         raise SystemExit("Expected one measured result per strategy. Re-run all jobs.")
-    a, b = sorted(rows, key=lambda row: row["strategy"])
+    slim = "slim" in strategies
+    by_strategy = {row["strategy"]: row for row in rows}
+    a = by_strategy["image" if slim else "cache"]
+    b = by_strategy["slim" if slim else "image"]
     if a["sha"] != os.environ["GITHUB_SHA"] or any(
         a[k] != b[k] for k in ("sha", "headers", "phase", "tests")
     ):
         raise SystemExit("Measurements must use identical source and test settings")
     print(f"## Clang opt · {a['headers']} · {a['phase']} · {a['sha'][:12]}\n")
-    print("| Metric | Bazel-managed LLVM | Preinstalled LLVM |")
+    if slim:
+        print("| Metric | Full LLVM | Slim LLVM |")
+    else:
+        print("| Metric | Bazel-managed LLVM | Full LLVM |")
     print("|---|---:|---:|")
+    if slim or all("image_bytes" in row for row in rows):
+        print(f"| Local Docker image (MiB) | {a['image_bytes']/2**20:.1f} | {b['image_bytes']/2**20:.1f} |")
     for k, label in (
         ("image_s", "Image preparation and identification"),
         ("restore_s", "Actions cache restore"),
@@ -87,7 +98,18 @@ def report(root):
                      ("tests", "Executed test targets")):
         print(f"| {label} | {a[k]} | {b[k]} |")
     print("\nTotal runs from image preparation to test exit. Priming and uploads are excluded.\n")
-    if b["layers"][:len(a["layers"])] != a["layers"] or b["llvm_s"]:
+    # Full and slim are siblings. The slim label identifies the exact
+    # source image. Only the layers from the common base should match.
+    n = b["base_layers"] if slim else len(a["layers"])
+    if slim and (
+        b["full_id"] != a["id"] or a["llvm_s"]
+        or not 0 < b["image_bytes"] < a["image_bytes"]
+    ):
+        raise SystemExit("Unexpected source, LLVM download or image size. Check Prebuild CI images.")
+    if (
+        not 0 < n <= min(len(a["layers"]), len(b["layers"]))
+        or b["layers"][:n] != a["layers"][:n] or b["llvm_s"]
+    ):
         raise SystemExit("Mismatched base layers or unexpected LLVM fetch in the image arm")
     if a["phase"] == "warm":
         if a["disk_hits"] != b["disk_hits"] or any(
@@ -98,7 +120,11 @@ def report(root):
     elif any(r["cache_hits"] or r["disk_hits"] for r in rows):
         raise SystemExit("Cold run unexpectedly reused a cache")
     delta = a["total_s"] - b["total_s"]
-    print(f"**Time saved with the image** {delta:+.3f} s ({100 * delta / a['total_s']:+.1f}%).")
+    if slim:
+        reduction = 100 * (1 - b["image_bytes"] / a["image_bytes"])
+        print(f"Local image size decreased by {reduction:.1f}%. "
+              f"Image preparation saved {a['image_s'] - b['image_s']:+.3f} s.\n")
+    print(f"**Total time saved** {delta:+.3f} s ({100 * delta / a['total_s']:+.1f}%).")
 
 
 if __name__ == "__main__":

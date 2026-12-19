@@ -3,6 +3,12 @@ name: Compare LLVM
 on:
   workflow_dispatch:
     inputs:
+      comparison:
+        description: Compare the two images or repeat the original Bazel comparison
+        type: choice
+        options: [full-vs-slim, cache-vs-full]
+        default: full-vs-slim
+        required: true
       headers:
         description: Header layout for both Clang opt jobs
         type: choice
@@ -24,13 +30,18 @@ concurrency:
 
 jobs:
   prime:
+    # Different header layouts share the repository cache for a given toolchain.
+    # Serialize only its writers. Measured jobs still use separate fresh runners.
+    concurrency:
+      group: compare-llvm-prime-${{ github.ref }}-${{ matrix.llvm }}
+      cancel-in-progress: false
     if: github.ref == 'refs/heads/main' && inputs.state == 'warm'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        llvm: [cache, image]
+        llvm: [image, "${{ inputs.comparison == 'full-vs-slim' && 'slim' || 'cache' }}"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -55,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        llvm: [cache, image]
+        llvm: [image, "${{ inputs.comparison == 'full-vs-slim' && 'slim' || 'cache' }}"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:

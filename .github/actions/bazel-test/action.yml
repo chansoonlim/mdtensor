@@ -11,7 +11,7 @@ inputs:
     description: modular or single
     required: true
   llvm:
-    description: cache (Bazel-managed LLVM) or image (preinstalled LLVM)
+    description: cache (Bazel), image (full LLVM) or slim (CI runtime only)
     default: cache
   phase:
     description: ci for normal tests, prime/warm/cold for the manual comparison
@@ -50,7 +50,7 @@ runs:
         base="v2-$PLATFORM-$RECIPE-$DEPS-$packages"
         tool="$STRATEGY-$COMPILER"
         # Absolute paths hide the compiler binary from Bazel's action key.
-        if [[ $STRATEGY == image ]]; then
+        if [[ $STRATEGY == image || $STRATEGY == slim ]]; then
           tool+="-${IMAGE#sha256:}"
         fi
         {
