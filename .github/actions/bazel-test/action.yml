@@ -1,0 +1,180 @@
+name: Test mdtensor with Bazel
+description: Run the repository test suite in the development image and collect a Bazel profile.
+inputs:
+  compiler:
+    description: gcc or clang
+    required: true
+  mode:
+    description: opt or dbg
+    required: true
+  headers:
+    description: modular or single
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare CI directories and select cache writers
+      id: policy
+      shell: bash
+      env:
+        MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        COMPILER: ${{ inputs.compiler }}
+        MODE: ${{ inputs.mode }}
+        HEADERS: ${{ inputs.headers }}
+        SCOPE: mdtensor-dev-${{ runner.os }}-${{ runner.arch }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/mdtensor-ci"/{downloads,repos,build,profiles}
+        # One repo writer per compiler. Seed common downloads from GCC so
+        # the Clang cache only needs the prepared LLVM tree, not its archive.
+        if [[ "$MAIN_PUSH" == true && "$HEADERS" == modular && "$MODE" == opt ]]; then
+          echo 'shared=true' >> "$GITHUB_OUTPUT"
+          if [[ "$COMPILER" == gcc ]]; then
+            echo 'common=true' >> "$GITHUB_OUTPUT"
+            echo "export=type=gha,scope=$SCOPE,mode=max" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Build development image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: .devcontainer/dockerfile
+        tags: mdtensor-dev:ci
+        load: true
+        pull: true
+        push: false
+        cache-from: type=gha,scope=mdtensor-dev-${{ runner.os }}-${{ runner.arch }}
+        cache-to: ${{ steps.policy.outputs.export }}
+
+    - name: Identify the toolchain and build configuration
+      id: keys
+      shell: bash
+      env:
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        COMPILER: ${{ inputs.compiler }}
+        DEPS: ${{ hashFiles('.devcontainer/dockerfile', '.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}
+        VARIANT: ${{ inputs.headers }}-${{ inputs.mode }}
+      run: |
+        # The base image and system compiler can change without a Dockerfile edit.
+        packages=$(docker run --rm mdtensor-dev:ci dpkg-query -W | sha256sum | cut -d' ' -f1)
+        base="v1-$PLATFORM-$DEPS-$packages"
+        echo "downloads=bazel-downloads-$base" >> "$GITHUB_OUTPUT"
+        echo "repos=bazel-repos-$base-$COMPILER" >> "$GITHUB_OUTPUT"
+        echo "build=bazel-build-$base-$COMPILER-$VARIANT-" >> "$GITHUB_OUTPUT"
+
+    - name: Restore prepared external repositories
+      id: repos
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/repos
+        key: ${{ steps.keys.outputs.repos }}
+
+    - name: Restore Bazelisk and repository downloads
+      id: downloads
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/downloads
+        key: ${{ steps.keys.outputs.downloads }}
+
+    - name: Restore Bazel action results
+      id: build
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/build
+        key: ${{ steps.keys.outputs.build }}${{ github.sha }}
+        restore-keys: |
+          ${{ steps.keys.outputs.build }}
+
+    - name: Test inside the development container
+      id: test
+      shell: bash
+      env:
+        CI_COMPILER: ${{ inputs.compiler }}
+        CI_MODE: ${{ inputs.mode }}
+        CI_HEADERS: ${{ inputs.headers }}
+      run: |
+        # Keep the output root and repo contents on one filesystem for Bazel's
+        # directory renames. The output root itself is never archived.
+        docker run --rm --init \
+          --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
+          --mount "type=bind,source=$RUNNER_TEMP/mdtensor-ci,target=/ci" \
+          --workdir /workspaces/mdtensor \
+          --env BAZELISK_HOME=/ci/downloads/bazelisk \
+          --env CI_COMPILER --env CI_MODE --env CI_HEADERS \
+          mdtensor-dev:ci bash -euo pipefail -c '
+            cat /etc/os-release
+            g++ --version
+            bazelisk --output_user_root=/ci/bazel-root version
+
+            args=(
+              test //tests/...
+              -c "$CI_MODE"
+              --repository_cache=/ci/downloads/repository
+              --repo_contents_cache=/ci/repos
+              --disk_cache=/ci/build
+              --nocache_test_results
+              --profile=/ci/profiles/bazel.json.gz
+              --test_output=errors
+              --verbose_failures
+              --keep_going
+            )
+            if [[ "$CI_COMPILER" == clang ]]; then
+              args+=(--config=clang)
+            fi
+            if [[ "$CI_HEADERS" == single ]]; then
+              args+=(--config=single-header)
+            fi
+
+            bazelisk --output_user_root=/ci/bazel-root "${args[@]}"
+          '
+
+    - name: Restore ownership and report cache sizes
+      if: always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP/mdtensor-ci"
+        sudo chown -hR "$(id -u):$(id -g)" downloads repos build profiles
+        du -sh downloads repos build profiles
+        df -h .
+
+    - name: Upload Bazel profile
+      if: always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
+      continue-on-error: true
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: bazel-profile-${{ inputs.headers }}-${{ inputs.compiler }}-${{ inputs.mode }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/mdtensor-ci/profiles/bazel.json.gz
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: Save Bazelisk and repository downloads
+      if: >-
+        success() && steps.policy.outputs.common == 'true'
+        && steps.downloads.outputs.cache-primary-key != '' && steps.downloads.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/downloads
+        key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+    - name: Save prepared external repositories
+      if: >-
+        success() && steps.policy.outputs.shared == 'true'
+        && steps.repos.outputs.cache-primary-key != '' && steps.repos.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/repos
+        key: ${{ steps.repos.outputs.cache-primary-key }}
+
+    - name: Save Bazel action results
+      if: >-
+        success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.build.outputs.cache-primary-key != '' && steps.build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/mdtensor-ci/build
+        key: ${{ steps.build.outputs.cache-primary-key }}

@@ -66,70 +66,12 @@ jobs:
           name: mdtensor-single-header
           path: .
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build development image
-        uses: docker/build-push-action@v7
+      - name: Run Bazel tests
+        uses: ./.github/actions/bazel-test
         with:
-          context: .
-          file: .devcontainer/dockerfile
-          tags: mdtensor-dev:ci
-          load: true
-          pull: true
-          push: false
-          cache-from: type=gha,scope=mdtensor-dev-${{ runner.os }}-${{ runner.arch }}
-          cache-to: type=gha,scope=mdtensor-dev-${{ runner.os }}-${{ runner.arch }},mode=max
-
-      - name: Prepare dependency cache
-        run: mkdir -p "$RUNNER_TEMP/mdtensor-dependencies"
-
-      - name: Cache Bazel downloads
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/mdtensor-dependencies
-          key: bazel-downloads-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ hashFiles('.devcontainer/dockerfile', '.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}
-          restore-keys: |
-            bazel-downloads-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-
-
-      - name: Test the repository suite against the single header
-        env:
-          CI_COMPILER: ${{ matrix.compiler }}
-          CI_MODE: ${{ matrix.mode }}
-        run: |
-          docker run --rm --init \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
-            --mount "type=bind,source=$RUNNER_TEMP/mdtensor-dependencies,target=/cache" \
-            --workdir /workspaces/mdtensor \
-            --env BAZELISK_HOME=/cache/bazelisk \
-            --env CI_COMPILER --env CI_MODE \
-            mdtensor-dev:ci bash -euo pipefail -c '
-              cat /etc/os-release
-              g++ --version
-              bazelisk version
-
-              args=(
-                test //tests/...
-                --config=single-header
-                -c "$CI_MODE"
-                --repository_cache=/cache/repository
-                --test_output=errors
-                --verbose_failures
-                --keep_going
-              )
-              if [[ "$CI_COMPILER" == clang ]]; then
-                args+=(--config=clang)
-              fi
-
-              bazelisk "${args[@]}"
-            '
-
-      - name: Restore cache ownership for the runner
-        if: always()
-        run: |
-          if [[ -d "$RUNNER_TEMP/mdtensor-dependencies" ]]; then
-            sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/mdtensor-dependencies"
-          fi
+          compiler: ${{ matrix.compiler }}
+          mode: ${{ matrix.mode }}
+          headers: single
 
   deploy:
     needs: [generate, test]
