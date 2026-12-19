@@ -3777,12 +3777,7 @@ template <CopyMode copy = CopyMode::AUTO>
                                         "requires a C-contiguous input.");
         }
 
-        if constexpr (is_always_same_extents<in_exts_t, exts_t>()) {
-            return std::forward<decltype(in)>(in);
-
-        } else {
-            return detail::make_reshape_view(in_mds, exts);
-        }
+        return detail::make_reshape_view(in_mds, exts);
     }
 }
 
@@ -4741,21 +4736,32 @@ template <typename dtype = void, core::extents_c exts_t,
         }
 
     } else {
-        using work_t = std::common_type_t<start_t, step_t>;
+        const auto first = static_cast<calc_t>(start);
+        if (out_md.extent(0) == 1) {
+            out_md(0) = first;
+            return out_md;
+        }
 
-        const calc_t actual_step = [&] {
-            if constexpr (core::integral_c<work_t>) {
-                return static_cast<calc_t>(step);
+        // NumPy seeds the range with dtype(start) and dtype(start + step).
+        // Add integral inputs before rounding to a floating dtype, without
+        // overflowing the input integer type.
+        using add_t = std::conditional_t<
+            core::integral_c<start_t> && core::integral_c<step_t>, long double,
+            core::calc_type_t<void, start_t, step_t>>;
+        const auto second = static_cast<calc_t>(static_cast<add_t>(start) +
+                                                static_cast<add_t>(step));
 
-            } else {
-                return static_cast<calc_t>(start + step) -
-                       static_cast<calc_t>(start);
-            }
-        }();
-
-        out_md(0) = start;
-        for (index_t i = 1; i < out_md.extent(0); i++) {
-            out_md(i) = out_md(i - 1) + actual_step;
+        // Index from the first sample so neither rounding drift nor the
+        // storage type of out feeds back into subsequent samples.
+        using work_t = std::conditional_t<core::integral_c<calc_t>,
+                                          std::uintmax_t, calc_t>;
+        const auto base = static_cast<work_t>(first);
+        const auto stride = static_cast<work_t>(second) - base;
+        out_md(0) = first;
+        out_md(1) = second;
+        for (index_t i = 2; i < out_md.extent(0); i++) {
+            const auto offset = static_cast<work_t>(i) * stride;
+            out_md(i) = static_cast<calc_t>(base + offset);
         }
     }
 
@@ -4769,8 +4775,9 @@ template <typename dtype = void, core::arithmetic_c start_t,
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {
     const auto num = detail::arange_length(start, stop, step);
-    return arange<dtype>(core::dims<1>{num}, std::forward<start_t>(start),
-                         std::forward<step_t>(step), std::forward<out_t>(out));
+    using calc_t = core::calc_type_t<dtype, start_t, stop_t, step_t>;
+    return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
+                          std::forward<step_t>(step), std::forward<out_t>(out));
 }
 
 template <typename dtype = void, core::arithmetic_c stop_t>
@@ -5038,10 +5045,537 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/transpose.hpp
 /**
  * @file
- * @brief Copy utilities for mdtensor.
+ * @brief Transpose utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <std::integral axes_t, axes_t... axes>
+[[nodiscard]] constexpr auto transpose(auto &&in,
+                                       std::integer_sequence<axes_t, axes...>) {
+    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
+    using in_mds_t = decltype(in_mds);
+
+    constexpr std::size_t rank = in_mds_t::rank();
+
+    if constexpr (rank < 2) {
+        return in_mds;
+
+    } else if constexpr (sizeof...(axes) == 0) {
+        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+            return transpose(std::forward<decltype(in)>(in),
+                             std::index_sequence<(rank - 1 - Is)...>{});
+        }(std::make_index_sequence<rank>{});
+
+    } else {
+        static_assert(sizeof...(axes) == rank,
+                      "Number of axes must match rank.");
+
+        constexpr auto axes_arr = std::array{static_cast<std::size_t>(
+            core::bounding_index<axes_t>(axes, rank - 1))...};
+
+        static_assert(
+            [&]() {
+                for (std::size_t i = 0; i < axes_arr.size(); i++) {
+                    for (std::size_t j = i + 1; j < axes_arr.size(); j++) {
+                        if (axes_arr[i] == axes_arr[j]) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }(),
+            "Axes must be unique.");
+
+        const auto new_extents =
+            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                return core::extents<typename in_mds_t::index_type,
+                                     in_mds_t::static_extent(axes_arr[Is])...>{
+                    in_mds.extent(axes_arr[Is])...};
+            }(std::make_index_sequence<axes_arr.size()>{});
+
+        const auto new_strides =
+            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                return std::array<typename in_mds_t::index_type, rank>{
+                    in_mds.stride(axes_arr[Is])...};
+            }(std::make_index_sequence<axes_arr.size()>{});
+
+        return core::mdspan<typename in_mds_t::element_type,
+                            std::remove_cvref_t<decltype(new_extents)>,
+                            core::stdex::layout_stride,
+                            typename in_mds_t::accessor_type>{
+            in_mds.data_handle(),
+            core::stdex::layout_stride::mapping{new_extents, new_strides},
+            in_mds.accessor()};
+    }
+}
+
+template <std::int64_t... axes>
+[[nodiscard]] constexpr auto transpose(auto &&in) {
+    return transpose(std::forward<decltype(in)>(in),
+                     std::integer_sequence<std::int64_t, axes...>{});
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/transpose.hpp
+
+namespace mdtensor {
+namespace detail {
+
+template <typename calc_t, core::mdspan_c view_t>
+constexpr void linspace_impl(calc_t first, calc_t last, const view_t &samples,
+                             bool endpoint) {
+    using index_t = typename view_t::index_type;
+    const index_t num = samples.extent(0);
+    if (num == 1) {
+        samples(0) = first;
+        return;
+    }
+
+    const index_t intervals = endpoint ? num - 1 : num;
+    const calc_t divisor = static_cast<calc_t>(intervals);
+    const calc_t delta = last - first;
+    const calc_t step = delta / divisor;
+
+    // Index each sample independently of previous writes and the output dtype.
+    // If step underflows, scale the index before multiplying by delta.
+    for (index_t i = 0; i < intervals; ++i) {
+        const auto index = static_cast<calc_t>(i);
+        const calc_t offset = step == 0 ? (index / divisor) * delta
+                                        : index * step;
+        samples(i) = first + offset;
+    }
+    if (endpoint) {
+        samples(intervals) = last;
+    }
+}
+
+} // namespace detail
+
+template <std::int64_t axis = 0, typename dtype = void,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(auto &&shape, auto &&start, auto &&stop,
+                                      const bool endpoint = true,
+                                      out_t &&out = out_t{std::nullopt}) {
+    const auto exts = core::to_extents(std::forward<decltype(shape)>(shape));
+    using exts_t = std::remove_cvref_t<decltype(exts)>;
+
+    static_assert(exts_t::rank() == 1,
+                  "The extents for linspace must be a 1D tensor.");
+
+    const auto start_mds =
+        core::to_const_mdspan(std::forward<decltype(start)>(start));
+    const auto stop_mds =
+        core::to_const_mdspan(std::forward<decltype(stop)>(stop));
+    const auto bexts = core::get_broadcast_extents(
+        std::index_sequence<0, 0>{}, start_mds, stop_mds);
+
+    constexpr auto rank = decltype(bexts)::rank();
+    constexpr auto baxis =
+        static_cast<std::size_t>(core::bounding_index(axis, rank));
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(start_mds),
+                                              decltype(stop_mds)>;
+
+    auto out_md = core::resolve_output<calc_t>(
+        core::forward_output<out_t>(out),
+        core::compose_extents(core::slice_extents_from_left<baxis>(bexts), exts,
+                              core::slice_extents_from_right<rank - baxis>(bexts)));
+
+    if (out_md.size() == 0) {
+        return out_md;
+    }
+
+    // Move the sample axis to the end of a view. Each batch item now writes
+    // one line, without allocating tensors for the difference and step.
+    const auto lines = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        if constexpr (baxis == rank) {
+            return core::to_output_mdspan(out_md);
+        } else {
+            return mdtensor::transpose(
+                out_md, std::index_sequence<(Is < baxis ? Is : Is + 1)...,
+                                            baxis>{});
+        }
+    }(std::make_index_sequence<rank>{});
+
+    constexpr auto policy = core::alias_mode_v<out_t>;
+    core::batch<backend, policy>(
+        [endpoint](const auto &a, const auto &b, const auto &line) {
+            detail::linspace_impl(static_cast<calc_t>(a),
+                                  static_cast<calc_t>(b), line, endpoint);
+        },
+        std::index_sequence<0, 0, 1>{},
+        std::integer_sequence<bool, true, true, false>{}, start_mds, stop_mds,
+        lines);
+
+    return out_md;
+}
+
+template <std::size_t num, std::int64_t axis = 0, typename dtype = void,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(auto &&start, auto &&stop,
+                                      const bool endpoint = true,
+                                      out_t &&out = out_t{std::nullopt}) {
+    return linspace<axis, dtype, backend>(
+        core::extents<std::size_t, num>{}, std::forward<decltype(start)>(start),
+        std::forward<decltype(stop)>(stop), endpoint,
+        std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/linspace.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
+/**
+ * @file
+ * @brief NaNs tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <core::floating_c value_t = double,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto nans(auto &&shape,
+                                  out_t &&out = out_t{std::nullopt}) {
+    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
+                                  std::numeric_limits<value_t>::quiet_NaN(),
+                                  std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
+/**
+ * @file
+ * @brief NaNs-like tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto nans_like(auto &&in,
+                                       out_t &&out = out_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using value_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
+
+    return full_like<value_t, backend>(
+        std::forward<decltype(in)>(in),
+        std::numeric_limits<value_t>::quiet_NaN(),
+        std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones.hpp
+/**
+ * @file
+ * @brief Ones tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <core::arithmetic value_t = double,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones(auto &&shape,
+                                  out_t &&out = out_t{std::nullopt}) {
+    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
+                                  value_t{1}, std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones_like.hpp
+/**
+ * @file
+ * @brief Ones-like tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones_like(auto &&in,
+                                       out_t &&out = out_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
+
+    return full_like<value_t, backend>(std::forward<decltype(in)>(in),
+                                       value_t{1},
+                                       std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones_like.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros.hpp
+/**
+ * @file
+ * @brief Zeros tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <core::arithmetic value_t = double,
+          core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto zeros(auto &&shape,
+                                   out_t &&out = out_t{std::nullopt}) {
+    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
+                                  value_t{0}, std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros_like.hpp
+/**
+ * @file
+ * @brief Zeros-like tensor creation utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto zeros_like(auto &&in,
+                                        out_t &&out = out_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+
+    using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
+
+    return full_like<value_t, backend>(std::forward<decltype(in)>(in),
+                                       value_t{0},
+                                       std::forward<decltype(out)>(out));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros_like.hpp
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/creation.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/linalg.hpp
+/**
+ * @file
+ * @brief Linear algebra module includes for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/cholesky.hpp
+/**
+ * @file
+ * @brief Cholesky decomposition utilities for mdtensor (linalg).
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <utility>
+
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sqrt.hpp
+/**
+ * @file
+ * @brief Element-wise square root utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+
+namespace mdtensor {
+namespace ufunc {
+namespace detail {
+
+template <std::floating_point T>
+using sqrt_work_type_t = std::conditional_t<
+    (std::numeric_limits<T>::digits < std::numeric_limits<double>::digits),
+    double,
+    std::conditional_t<(std::numeric_limits<T>::digits <
+                        std::numeric_limits<long double>::digits),
+                       long double, T>>;
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T sqrt_constexpr_impl(T x) noexcept {
+    using limits = std::numeric_limits<T>;
+
+    static_assert(limits::radix == 2);
+    static_assert(limits::has_infinity && limits::has_quiet_NaN);
+
+    if (x != x || x == T{0} || x == limits::infinity()) {
+        return x;
+    }
+
+    if (x < T{0}) {
+        return limits::quiet_NaN();
+    }
+
+    T scale = T{1};
+
+    while (x >= T{0x1p64}) {
+        x *= T{0x1p-64};
+        scale *= T{0x1p32};
+    }
+
+    while (x < T{0x1p-64}) {
+        x *= T{0x1p64};
+        scale *= T{0x1p-32};
+    }
+
+    while (x >= T{4}) {
+        x *= T{0.25};
+        scale *= T{2};
+    }
+
+    while (x < T{1}) {
+        x *= T{4};
+        scale *= T{0.5};
+    }
+
+    T current = T{2};
+
+    for (std::size_t n = 0; n < limits::digits; n++) {
+        const T next = (current + x / current) * T{0.5};
+
+        if (next >= current) {
+            break;
+        }
+
+        current = next;
+    }
+
+    return current * scale;
+}
+
+template <std::floating_point T>
+[[nodiscard]]
+constexpr T sqrt_constexpr(T x) noexcept {
+    using work_t = sqrt_work_type_t<T>;
+
+    return static_cast<T>(sqrt_constexpr_impl(static_cast<work_t>(x)));
+}
+
+} // namespace detail
+
+template <core::floating_c calc_t>
+constexpr void
+sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
+           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    const calc_t x = static_cast<calc_t>(in);
+
+    if constexpr (core::bool_c<decltype(in)>) {
+        // sqrt(false) == 0, sqrt(true) == 1.
+        out = x;
+
+    } else if (std::is_constant_evaluated()) {
+        // NOTE: std::sqrt is not required to be constexpr in C++20.
+        out = detail::sqrt_constexpr(x);
+
+    } else {
+        out = std::sqrt(x);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto sqrt(const core::arithmetic_tensor_c auto &in,
+                                  out_t &&out = out_t{std::nullopt},
+                                  const where_t &where = std::nullopt) {
+    const auto in_mds = core::ufunc_input(in);
+    const auto where_mds = core::ufunc_input(where);
+
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
+
+    auto out_md = core::resolve_broadcasted_output<calc_t>(
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
+        where_mds, out);
+
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::sqrt_ufunc<calc_t>(elems...); },
+        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
+        where_mds);
+
+    return out_md;
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sqrt.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/fill.hpp
+/**
+ * @file
+ * @brief Fill utilities for mdtensor.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -5053,49 +5587,187 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 namespace mdtensor {
 namespace ufunc {
 
-template <typename dtype = void>
-constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
-    if constexpr (requires { static_cast<bool>(where); }) {
-        if (!static_cast<bool>(where)) {
-            return;
+constexpr void fill_ufunc(core::arithmetic_c auto &out,
+                          const core::arithmetic_c auto &val) {
+    out = val;
+}
+
+} // namespace ufunc
+
+template <core::Backend backend = core::Backend::AUTO>
+constexpr void fill(auto &&out, const core::arithmetic_c auto val) {
+    const auto out_mds =
+        core::to_output_mdspan(core::forward_output<decltype(out)>(out));
+
+    core::batch<backend>(
+        [&](auto &&...elems) {
+            ufunc::fill_ufunc(std::forward<decltype(elems)>(elems)..., val);
+        },
+        out_mds);
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/fill.hpp
+
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/detail/factorization.hpp
+/**
+ * @file
+ * @brief Arithmetic and pivot checks shared by numerical factorizations.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <limits>
+#include <type_traits>
+
+
+namespace mdtensor::linalg::detail {
+
+// As in divide(), integral dtypes request floating division. Even a matrix
+// with an exact integer inverse can require fractional elimination steps.
+template <typename dtype, typename... Ts>
+using factorization_type_t =
+    std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
+                       double, core::calc_type_t<dtype, Ts...>>;
+
+// Scale each matrix separately. Use the largest entry rather than a row
+// sum so scaling a well-conditioned matrix cannot overflow the norm.
+template <core::floating_c T>
+[[nodiscard]] constexpr T pivot_tolerance(const auto &a) {
+    using limits = std::numeric_limits<T>;
+    using index_t = typename std::remove_cvref_t<decltype(a)>::index_type;
+    T scale{};
+    for (index_t i = 0; i < a.extent(0); i++) {
+        for (index_t j = 0; j < a.extent(1); j++) {
+            const T x = static_cast<T>(a(i, j));
+            const T mag = x < 0 ? -x : x;
+            if (!(mag <= limits::max())) {
+                return limits::max();
+            }
+            if (mag > scale) {
+                scale = mag;
+            }
+        }
+    }
+    return (static_cast<T>(a.extent(0)) * limits::epsilon()) * scale;
+}
+
+template <core::floating_c T>
+[[nodiscard]] constexpr bool usable_pivot(T x, T tolerance) {
+    const T mag = x < 0 ? -x : x;
+    return mag > tolerance && mag <= std::numeric_limits<T>::max();
+}
+
+} // namespace mdtensor::linalg::detail
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/detail/factorization.hpp
+
+namespace mdtensor::linalg {
+namespace ufunc {
+
+template <bool upper, core::floating_c calc_t>
+[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    const auto out_mds =
+        core::to_output_mdspan(std::forward<decltype(out)>(out));
+
+    using index_t = typename decltype(in_mds)::index_type;
+
+    // Traverse the selected triangle as a lower factor without copying it.
+    const auto entry = [](const auto &matrix, index_t i,
+                          index_t j) -> decltype(auto) {
+        return upper ? matrix(j, i) : matrix(i, j);
+    };
+
+    // A wider output is storage only. Reuse each factor in the requested
+    // computation type, just as if it were stored in a calc_t matrix.
+    const auto factor = [&](index_t i, index_t j) {
+        return static_cast<calc_t>(entry(out_mds, i, j));
+    };
+
+    fill(out_mds, calc_t{0});
+    for (index_t i = 0; i < in_mds.extent(0); i++) {
+        for (index_t j = 0; j <= i; j++) {
+            calc_t sum = 0;
+            for (index_t k = 0; k < j; k++) {
+                sum += factor(i, k) * factor(j, k);
+            }
+
+            const calc_t value = static_cast<calc_t>(entry(in_mds, i, j)) - sum;
+            if (i == j) {
+                if (!(value > 0)) {
+                    return false;
+                }
+                entry(out_mds, i, j) = sqrt(value);
+
+            } else {
+                entry(out_mds, i, j) = value / factor(j, j);
+            }
         }
     }
 
-    if constexpr (std::is_void_v<dtype>) {
-        dst = src;
-
-    } else {
-        dst = static_cast<dtype>(src);
-    }
+    return true;
 }
 
 } // namespace ufunc
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename where_t = std::nullopt_t>
-constexpr void copyto(auto &&dst, auto &&src,
-                      where_t &&where = where_t{std::nullopt}) {
-    const auto dst_mds = core::to_mdspan(std::forward<decltype(dst)>(dst));
-    const auto src_mds =
-        core::to_const_mdspan(std::forward<decltype(src)>(src));
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
+                                      out_t &&out = out_t{std::nullopt}) {
+    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t =
-        core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
-    // The common batch path checks the destination shape in every mode.
-    constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
-    core::elementwise_batch<backend, policy, true>(
-        [](auto &&...elems) {
-            ufunc::copyto_ufunc<calc_t>(
-                std::forward<decltype(elems)>(elems)...);
-        },
-        std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,
-        std::forward<decltype(where)>(where));
+    auto out_md = core::resolve_output_like<calc_t>(
+        core::forward_output<out_t>(out), in_mds);
+    auto valid = core::make_broadcasted_tensor<bool>(
+        std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
+
+    const auto run_batch = [&]<bool upper_v>() {
+        core::batch<backend, core::alias_mode_v<out_t, mode>>(
+            [](auto &&in, auto &&out, auto &&valid) {
+                valid = ufunc::cholesky_ufunc<upper_v, calc_t>(
+                    std::forward<decltype(in)>(in),
+                    std::forward<decltype(out)>(out));
+            },
+            std::index_sequence<2, 2, 0>{},
+            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
+            core::detail::scratch_output{valid});
+    };
+
+    if (upper) {
+        run_batch.template operator()<true>();
+
+    } else {
+        run_batch.template operator()<false>();
+    }
+
+    return std::pair{std::move(out_md), std::move(valid)};
 }
 
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
+} // namespace mdtensor::linalg
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/cholesky.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/dot.hpp
+/**
+ * @file
+ * @brief Scalar multiplication and vector contractions for mdtensor (linalg).
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <array>
+#include <cstddef>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/add.hpp
 /**
  * @file
@@ -5307,852 +5979,6 @@ constexpr auto operator*=(const alias_output<Mode, View> &out, const Rhs &rhs) {
 } // namespace core
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/multiply.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/subtract.hpp
-/**
- * @file
- * @brief Element-wise subtraction utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <cstdint>
-#include <optional>
-#include <type_traits>
-#include <utility>
-
-
-namespace mdtensor {
-namespace ufunc {
-
-template <core::arithmetic_c calc_t>
-    requires(!core::bool_c<calc_t>)
-constexpr void
-subtract_ufunc(const core::arithmetic_c auto &in1,
-               const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
-               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
-    }
-
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
-
-    if constexpr (core::integral_c<calc_t>) {
-        using diff_t = std::make_unsigned_t<decltype(in1_casted - in2_casted)>;
-
-        out = static_cast<calc_t>(static_cast<diff_t>(in1_casted) -
-                                  static_cast<diff_t>(in2_casted));
-
-    } else {
-        out = static_cast<calc_t>(in1_casted - in2_casted);
-    }
-}
-
-} // namespace ufunc
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto subtract(const core::arithmetic_tensor_c auto &in1,
-                                      const core::arithmetic_tensor_c auto &in2,
-                                      out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt)
-    requires(
-        !core::bool_c<core::calc_type_t<dtype, decltype(in1), decltype(in2)>>)
-{
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
-        [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
-}
-
-namespace operators {
-
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires((core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>) &&
-             !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
-[[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
-    return mdtensor::subtract(in1, in2);
-}
-
-template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(
-        !core::bool_c<core::calc_type_t<void, in1_t, in2_t>> &&
-        core::ufunc_assignable_c<in1_t, core::calc_type_t<void, in1_t, in2_t>>)
-constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::subtract(in1, in2, in1));
-    return in1;
-}
-
-} // namespace operators
-
-namespace core {
-
-template <AliasMode Mode, mdspan_c View, typename Rhs>
-    requires requires(View &v, const Rhs &r) { operators::operator-=(v, r); }
-constexpr auto operator-=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::subtract(out.view, rhs, out);
-}
-
-} // namespace core
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/subtract.hpp
-
-namespace mdtensor {
-namespace detail {
-
-template <typename dtype, core::Backend backend, core::AliasMode mode>
-constexpr void linspace_impl(auto &&start, auto &&stop, auto &&out,
-                             const bool endpoint = true) {
-    const auto start_mds =
-        core::to_const_mdspan(std::forward<decltype(start)>(start));
-    const auto stop_mds =
-        core::to_const_mdspan(std::forward<decltype(stop)>(stop));
-    const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
-
-    using index_t = typename decltype(out_mds)::index_type;
-
-    const index_t num = out_mds.extent(0);
-
-    if (num == 0) {
-        return;
-
-    } else if (num == 1) {
-        if (!endpoint) {
-            copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
-                                        start_mds);
-
-        } else {
-            copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
-                                        stop_mds);
-        }
-
-    } else {
-        using calc_t = core::floating_calc_type_t<dtype, decltype(start_mds),
-                                                  decltype(stop_mds)>;
-
-        const calc_t scale =
-            calc_t{1} / static_cast<calc_t>(endpoint ? num - 1 : num);
-
-        const auto actual_step = multiply<calc_t, backend>(
-            subtract<calc_t, backend>(stop_mds, start_mds), scale);
-
-        copyto<void, backend, mode>(core::submdspan_from_left(out_mds, 0),
-                                    start_mds);
-
-        for (index_t i = 1; i < num; i++) {
-            static_cast<void>(add<calc_t, backend, mode>(
-                core::submdspan_from_left(out_mds, i - 1), actual_step,
-                core::submdspan_from_left(out_mds, i)));
-        }
-
-        if (endpoint) {
-            // Ensure that the last element is exactly equal to the stop value
-            copyto<void, backend, mode>(
-                core::submdspan_from_left(out_mds, num - 1), stop_mds);
-        }
-    }
-}
-
-} // namespace detail
-
-template <std::int64_t axis = 0, typename dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto linspace(auto &&shape, auto &&start, auto &&stop,
-                                      const bool endpoint = true,
-                                      out_t &&out = out_t{std::nullopt}) {
-    // TODO: modify batch and use linspace_impl.
-    const auto exts = core::to_extents(std::forward<decltype(shape)>(shape));
-    using exts_t = std::remove_cvref_t<decltype(exts)>;
-
-    static_assert(exts_t::rank() == 1,
-                  "The extents for linspace must be a 1D tensor.");
-
-    const auto [bcasts, bexts] = core::broadcast(
-        std::index_sequence<0, 0>{}, std::integer_sequence<bool, true, true>{},
-        std::forward<decltype(start)>(start),
-        std::forward<decltype(stop)>(stop));
-    const auto start_bcast = std::get<0>(bcasts);
-    const auto stop_bcast = std::get<1>(bcasts);
-
-    constexpr std::size_t baxis = static_cast<std::size_t>(
-        core::bounding_index(axis, decltype(bexts)::rank()));
-    constexpr std::size_t out_urank = decltype(bexts)::rank() + 1 - baxis;
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(start_bcast),
-                                              decltype(stop_bcast)>;
-
-    auto out_md = core::resolve_output<calc_t>(
-        core::forward_output<out_t>(out),
-        core::compose_extents(
-            core::slice_extents_from_left<baxis>(bexts), exts,
-            core::slice_extents_from_right<out_urank - 1>(bexts)));
-
-    constexpr auto policy = core::alias_mode_v<out_t>;
-    core::batch<backend, policy>(
-        [&](auto &&...elems) {
-            // The outer batch already staged the endpoints if requested.
-            constexpr auto inner = policy == core::AliasMode::AUTO
-                                       ? policy
-                                       : core::AliasMode::NO_ALIAS;
-            detail::linspace_impl<calc_t, core::Backend::NATIVE, inner>(
-                std::forward<decltype(elems)>(elems)..., endpoint);
-        },
-        std::index_sequence<out_urank - 1, out_urank - 1, out_urank>{},
-        std::integer_sequence<bool, true, true, false>{}, start_bcast,
-        stop_bcast, out_md);
-
-    return out_md;
-}
-
-template <std::size_t num, std::int64_t axis = 0, typename dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto linspace(auto &&start, auto &&stop,
-                                      const bool endpoint = true,
-                                      out_t &&out = out_t{std::nullopt}) {
-    return linspace<axis, dtype, backend>(
-        core::extents<std::size_t, num>{}, std::forward<decltype(start)>(start),
-        std::forward<decltype(stop)>(stop), endpoint,
-        std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/linspace.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
-/**
- * @file
- * @brief NaNs tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <core::floating_c value_t = double,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto nans(auto &&shape,
-                                  out_t &&out = out_t{std::nullopt}) {
-    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
-                                  std::numeric_limits<value_t>::quiet_NaN(),
-                                  std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
-/**
- * @file
- * @brief NaNs-like tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto nans_like(auto &&in,
-                                       out_t &&out = out_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using value_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    return full_like<value_t, backend>(
-        std::forward<decltype(in)>(in),
-        std::numeric_limits<value_t>::quiet_NaN(),
-        std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/nans_like.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones.hpp
-/**
- * @file
- * @brief Ones tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <core::arithmetic value_t = double,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto ones(auto &&shape,
-                                  out_t &&out = out_t{std::nullopt}) {
-    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
-                                  value_t{1}, std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones_like.hpp
-/**
- * @file
- * @brief Ones-like tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto ones_like(auto &&in,
-                                       out_t &&out = out_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    return full_like<value_t, backend>(std::forward<decltype(in)>(in),
-                                       value_t{1},
-                                       std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/ones_like.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros.hpp
-/**
- * @file
- * @brief Zeros tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <core::arithmetic value_t = double,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto zeros(auto &&shape,
-                                   out_t &&out = out_t{std::nullopt}) {
-    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
-                                  value_t{0}, std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros_like.hpp
-/**
- * @file
- * @brief Zeros-like tensor creation utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto zeros_like(auto &&in,
-                                        out_t &&out = out_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    return full_like<value_t, backend>(std::forward<decltype(in)>(in),
-                                       value_t{0},
-                                       std::forward<decltype(out)>(out));
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/zeros_like.hpp
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/creation/creation.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/linalg.hpp
-/**
- * @file
- * @brief Linear algebra module includes for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/cholesky.hpp
-/**
- * @file
- * @brief Cholesky decomposition utilities for mdtensor (linalg).
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sqrt.hpp
-/**
- * @file
- * @brief Element-wise square root utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <cmath>
-#include <concepts>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <optional>
-#include <type_traits>
-#include <utility>
-
-
-namespace mdtensor {
-namespace ufunc {
-namespace detail {
-
-template <std::floating_point T>
-using sqrt_work_type_t = std::conditional_t<
-    (std::numeric_limits<T>::digits < std::numeric_limits<double>::digits),
-    double,
-    std::conditional_t<(std::numeric_limits<T>::digits <
-                        std::numeric_limits<long double>::digits),
-                       long double, T>>;
-
-template <std::floating_point T>
-[[nodiscard]]
-constexpr T sqrt_constexpr_impl(T x) noexcept {
-    using limits = std::numeric_limits<T>;
-
-    static_assert(limits::radix == 2);
-    static_assert(limits::has_infinity && limits::has_quiet_NaN);
-
-    if (x != x || x == T{0} || x == limits::infinity()) {
-        return x;
-    }
-
-    if (x < T{0}) {
-        return limits::quiet_NaN();
-    }
-
-    T scale = T{1};
-
-    while (x >= T{0x1p64}) {
-        x *= T{0x1p-64};
-        scale *= T{0x1p32};
-    }
-
-    while (x < T{0x1p-64}) {
-        x *= T{0x1p64};
-        scale *= T{0x1p-32};
-    }
-
-    while (x >= T{4}) {
-        x *= T{0.25};
-        scale *= T{2};
-    }
-
-    while (x < T{1}) {
-        x *= T{4};
-        scale *= T{0.5};
-    }
-
-    T current = T{2};
-
-    for (std::size_t n = 0; n < limits::digits; n++) {
-        const T next = (current + x / current) * T{0.5};
-
-        if (next >= current) {
-            break;
-        }
-
-        current = next;
-    }
-
-    return current * scale;
-}
-
-template <std::floating_point T>
-[[nodiscard]]
-constexpr T sqrt_constexpr(T x) noexcept {
-    using work_t = sqrt_work_type_t<T>;
-
-    return static_cast<T>(sqrt_constexpr_impl(static_cast<work_t>(x)));
-}
-
-} // namespace detail
-
-template <core::floating_c calc_t>
-constexpr void
-sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
-           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
-    }
-
-    const calc_t x = static_cast<calc_t>(in);
-
-    if constexpr (core::bool_c<decltype(in)>) {
-        // sqrt(false) == 0, sqrt(true) == 1.
-        out = x;
-
-    } else if (std::is_constant_evaluated()) {
-        // NOTE: std::sqrt is not required to be constexpr in C++20.
-        out = detail::sqrt_constexpr(x);
-
-    } else {
-        out = std::sqrt(x);
-    }
-}
-
-} // namespace ufunc
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto sqrt(const core::arithmetic_tensor_c auto &in,
-                                  out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
-        [](auto &&...elems) { ufunc::sqrt_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sqrt.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/fill.hpp
-/**
- * @file
- * @brief Fill utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-namespace ufunc {
-
-constexpr void fill_ufunc(core::arithmetic_c auto &out,
-                          const core::arithmetic_c auto &val) {
-    out = val;
-}
-
-} // namespace ufunc
-
-template <core::Backend backend = core::Backend::AUTO>
-constexpr void fill(auto &&out, const core::arithmetic_c auto val) {
-    const auto out_mds =
-        core::to_output_mdspan(core::forward_output<decltype(out)>(out));
-
-    core::batch<backend>(
-        [&](auto &&...elems) {
-            ufunc::fill_ufunc(std::forward<decltype(elems)>(elems)..., val);
-        },
-        out_mds);
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/fill.hpp
-
-namespace mdtensor::linalg {
-namespace ufunc {
-
-[[nodiscard]] constexpr bool cholesky_upper_ufunc(auto &&in, auto &&out) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
-
-    using index_t = typename decltype(in_mds)::index_type;
-    using value_t = typename decltype(out_mds)::value_type;
-
-    const index_t n = in_mds.extent(0);
-
-    // create zero matrix for output
-    fill(out_mds, 0);
-
-    // perform the upper Cholesky decomposition
-    for (index_t i = 0; i < n; i++) {
-        for (index_t j = i; j < n; j++) {
-            value_t sum = 0;
-
-            for (index_t k = 0; k < i; k++) {
-                sum += out_mds(k, i) * out_mds(k, j);
-            }
-
-            if (i == j) {
-                const auto diag = in_mds(i, i) - sum;
-
-                if (diag <= 0) {
-                    return false;
-                }
-
-                out_mds(i, i) = sqrt(diag);
-
-            } else {
-                if (out_mds(i, i) <= 0) {
-                    return false;
-                }
-
-                out_mds(i, j) = (in_mds(i, j) - sum) / out_mds(i, i);
-            }
-        }
-    }
-
-    return true;
-}
-
-[[nodiscard]] constexpr bool cholesky_lower_ufunc(auto &&in, auto &&out) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto out_mds =
-        core::to_output_mdspan(std::forward<decltype(out)>(out));
-
-    using index_t = typename decltype(in_mds)::index_type;
-    using value_t = typename decltype(out_mds)::value_type;
-
-    const index_t n = in_mds.extent(0);
-
-    // create zero matrix for output
-    fill(out_mds, 0);
-
-    // perform the cholesky decomposition
-    for (index_t i = 0; i < n; i++) {
-        for (index_t j = 0; j <= i; j++) {
-            value_t sum = 0;
-
-            for (index_t k = 0; k < j; k++) {
-                sum += out_mds(i, k) * out_mds(j, k);
-            }
-
-            if (i == j) {
-                const auto diag = in_mds(i, i) - sum;
-
-                if (diag <= 0) {
-                    return false;
-                }
-
-                out_mds(i, j) = sqrt(diag);
-
-            } else {
-                if (out_mds(j, j) <= 0) {
-                    return false;
-                }
-
-                out_mds(i, j) = (in_mds(i, j) - sum) / out_mds(j, j);
-            }
-        }
-    }
-
-    return true;
-}
-
-template <bool upper>
-[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
-    if constexpr (upper) {
-        return cholesky_upper_ufunc(std::forward<decltype(in)>(in),
-                                    std::forward<decltype(out)>(out));
-
-    } else {
-        return cholesky_lower_ufunc(std::forward<decltype(in)>(in),
-                                    std::forward<decltype(out)>(out));
-    }
-}
-
-} // namespace ufunc
-
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
-                                      out_t &&out = out_t{std::nullopt}) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_output_like<calc_t>(
-        core::forward_output<out_t>(out), in_mds);
-    auto valid = core::make_broadcasted_tensor<bool>(
-        std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
-
-    const auto run_batch = [&]<bool upper_v>() {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::cholesky_ufunc<upper_v>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
-    };
-
-    if (upper) {
-        run_batch.template operator()<true>();
-
-    } else {
-        run_batch.template operator()<false>();
-    }
-
-    return std::pair{out_md, valid};
-}
-
-} // namespace mdtensor::linalg
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/cholesky.hpp
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/dot.hpp
-/**
- * @file
- * @brief Scalar multiplication and vector contractions for mdtensor (linalg).
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <array>
-#include <cstddef>
-#include <optional>
-#include <type_traits>
-#include <utility>
-
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/transpose.hpp
-/**
- * @file
- * @brief Transpose utilities for mdtensor.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-
-namespace mdtensor {
-
-template <std::integral axes_t, axes_t... axes>
-[[nodiscard]] constexpr auto transpose(auto &&in,
-                                       std::integer_sequence<axes_t, axes...>) {
-    const auto in_mds = core::to_mdspan(std::forward<decltype(in)>(in));
-    using in_mds_t = decltype(in_mds);
-
-    constexpr std::size_t rank = in_mds_t::rank();
-
-    if constexpr (rank < 2) {
-        return in_mds;
-
-    } else if constexpr (sizeof...(axes) == 0) {
-        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            return transpose(std::forward<decltype(in)>(in),
-                             std::index_sequence<(rank - 1 - Is)...>{});
-        }(std::make_index_sequence<rank>{});
-
-    } else {
-        static_assert(sizeof...(axes) == rank,
-                      "Number of axes must match rank.");
-
-        constexpr auto axes_arr = std::array{static_cast<std::size_t>(
-            core::bounding_index<axes_t>(axes, rank - 1))...};
-
-        static_assert(
-            [&]() {
-                for (std::size_t i = 0; i < axes_arr.size(); i++) {
-                    for (std::size_t j = i + 1; j < axes_arr.size(); j++) {
-                        if (axes_arr[i] == axes_arr[j]) {
-                            return false;
-                        }
-                    }
-                }
-                return true;
-            }(),
-            "Axes must be unique.");
-
-        const auto new_extents =
-            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return core::extents<typename in_mds_t::index_type,
-                                     in_mds_t::static_extent(axes_arr[Is])...>{
-                    in_mds.extent(axes_arr[Is])...};
-            }(std::make_index_sequence<axes_arr.size()>{});
-
-        const auto new_strides =
-            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return std::array<typename in_mds_t::index_type, rank>{
-                    in_mds.stride(axes_arr[Is])...};
-            }(std::make_index_sequence<axes_arr.size()>{});
-
-        return core::mdspan<typename in_mds_t::element_type,
-                            std::remove_cvref_t<decltype(new_extents)>,
-                            core::stdex::layout_stride,
-                            typename in_mds_t::accessor_type>{
-            in_mds.data_handle(),
-            core::stdex::layout_stride::mapping{new_extents, new_strides},
-            in_mds.accessor()};
-    }
-}
-
-template <std::int64_t... axes>
-[[nodiscard]] constexpr auto transpose(auto &&in) {
-    return transpose(std::forward<decltype(in)>(in),
-                     std::integer_sequence<std::int64_t, axes...>{});
-}
-
-} // namespace mdtensor
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/transpose.hpp
 
 namespace mdtensor::linalg {
 namespace detail {
@@ -6306,6 +6132,64 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
+/**
+ * @file
+ * @brief Copy utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor {
+namespace ufunc {
+
+template <typename dtype = void>
+constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
+    if constexpr (requires { static_cast<bool>(where); }) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    if constexpr (std::is_void_v<dtype>) {
+        dst = src;
+
+    } else {
+        dst = static_cast<dtype>(src);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
+          typename where_t = std::nullopt_t>
+constexpr void copyto(auto &&dst, auto &&src,
+                      where_t &&where = where_t{std::nullopt}) {
+    const auto dst_mds = core::to_mdspan(std::forward<decltype(dst)>(dst));
+    const auto src_mds =
+        core::to_const_mdspan(std::forward<decltype(src)>(src));
+
+    using calc_t =
+        core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
+
+    // The common batch path checks the destination shape in every mode.
+    constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
+    core::elementwise_batch<backend, policy, true>(
+        [](auto &&...elems) {
+            ufunc::copyto_ufunc<calc_t>(
+                std::forward<decltype(elems)>(elems)...);
+        },
+        std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,
+        std::forward<decltype(where)>(where));
+}
+
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/manipulation/copyto.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/absolute.hpp
 /**
  * @file
@@ -6386,60 +6270,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/absolute.hpp
 
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/detail/factorization.hpp
-/**
- * @file
- * @brief Arithmetic and pivot checks shared by numerical factorizations.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <limits>
-#include <type_traits>
-
-
-namespace mdtensor::linalg::detail {
-
-// As in divide(), integral dtypes request floating division. Even a matrix
-// with an exact integer inverse can require fractional elimination steps.
-template <typename dtype, typename... Ts>
-using factorization_type_t =
-    std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
-                       double, core::calc_type_t<dtype, Ts...>>;
-
-// Scale each matrix separately. Use the largest entry rather than a row
-// sum so scaling a well-conditioned matrix cannot overflow the norm.
-template <core::floating_c T>
-[[nodiscard]] constexpr T pivot_tolerance(const auto &a) {
-    using limits = std::numeric_limits<T>;
-    using index_t = typename std::remove_cvref_t<decltype(a)>::index_type;
-    T scale{};
-    for (index_t i = 0; i < a.extent(0); i++) {
-        for (index_t j = 0; j < a.extent(1); j++) {
-            const T x = static_cast<T>(a(i, j));
-            const T mag = x < 0 ? -x : x;
-            if (!(mag <= limits::max())) {
-                return limits::max();
-            }
-            if (mag > scale) {
-                scale = mag;
-            }
-        }
-    }
-    return (static_cast<T>(a.extent(0)) * limits::epsilon()) * scale;
-}
-
-template <core::floating_c T>
-[[nodiscard]] constexpr bool usable_pivot(T x, T tolerance) {
-    const T mag = x < 0 ? -x : x;
-    return mag > tolerance && mag <= std::numeric_limits<T>::max();
-}
-
-} // namespace mdtensor::linalg::detail
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/detail/factorization.hpp
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -7276,7 +7106,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/linalg/norm.hpp
 /**
  * @file
- * @brief Vector norm (L2) utilities for mdtensor (linalg).
+ * @brief Vector L2 norm along the last axis (NumPy axis=-1).
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -7381,6 +7211,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sum.hpp
 
+
 namespace mdtensor::linalg {
 namespace ufunc {
 
@@ -7409,7 +7240,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                   out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    // Promote integers before squaring, including on the SIMD path.
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), std::index_sequence<1>{},
@@ -9187,7 +9019,7 @@ template <bool concatenate, typename index_t,
     } else {
         const index_t cext = std::get<0>(std::forward_as_tuple(exts...));
 
-        if (((cext != static_cast<index_t>(exts)) && ...)) {
+        if (((cext != static_cast<index_t>(exts)) || ...)) {
             throw std::invalid_argument(
                 "Incompatible extents for concatenation.");
         }
@@ -10824,6 +10656,114 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/sin.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/subtract.hpp
+/**
+ * @file
+ * @brief Element-wise subtraction utilities for mdtensor.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <cstdint>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+
+namespace mdtensor {
+namespace ufunc {
+
+template <core::arithmetic_c calc_t>
+    requires(!core::bool_c<calc_t>)
+constexpr void
+subtract_ufunc(const core::arithmetic_c auto &in1,
+               const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
+               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+    if constexpr (!core::nullopt_t_c<decltype(where)>) {
+        if (!static_cast<bool>(where)) {
+            return;
+        }
+    }
+
+    const auto in1_casted = static_cast<calc_t>(in1);
+    const auto in2_casted = static_cast<calc_t>(in2);
+
+    if constexpr (core::integral_c<calc_t>) {
+        using diff_t = std::make_unsigned_t<decltype(in1_casted - in2_casted)>;
+
+        out = static_cast<calc_t>(static_cast<diff_t>(in1_casted) -
+                                  static_cast<diff_t>(in2_casted));
+
+    } else {
+        out = static_cast<calc_t>(in1_casted - in2_casted);
+    }
+}
+
+} // namespace ufunc
+
+template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+          core::AliasMode mode = core::AliasMode::AUTO,
+          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto subtract(const core::arithmetic_tensor_c auto &in1,
+                                      const core::arithmetic_tensor_c auto &in2,
+                                      out_t &&out = out_t{std::nullopt},
+                                      const where_t &where = std::nullopt)
+    requires(
+        !core::bool_c<core::calc_type_t<dtype, decltype(in1), decltype(in2)>>)
+{
+    const auto in1_mds = core::ufunc_input(in1);
+    const auto in2_mds = core::ufunc_input(in2);
+    const auto where_mds = core::ufunc_input(where);
+
+    using calc_t =
+        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
+
+    auto out_md = core::resolve_broadcasted_output<calc_t>(
+        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
+        in1_mds, in2_mds, where_mds, out);
+
+    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
+        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
+        in2_mds, out_md, where_mds);
+
+    return out_md;
+}
+
+namespace operators {
+
+template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
+    requires((core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>) &&
+             !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
+[[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
+    return mdtensor::subtract(in1, in2);
+}
+
+template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
+    requires(
+        !core::bool_c<core::calc_type_t<void, in1_t, in2_t>> &&
+        core::ufunc_assignable_c<in1_t, core::calc_type_t<void, in1_t, in2_t>>)
+constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
+    static_cast<void>(mdtensor::subtract(in1, in2, in1));
+    return in1;
+}
+
+} // namespace operators
+
+namespace core {
+
+template <AliasMode Mode, mdspan_c View, typename Rhs>
+    requires requires(View &v, const Rhs &r) { operators::operator-=(v, r); }
+constexpr auto operator-=(const alias_output<Mode, View> &out, const Rhs &rhs) {
+    return mdtensor::subtract(out.view, rhs, out);
+}
+
+} // namespace core
+} // namespace mdtensor
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/subtract.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/math/tan.hpp
 /**
  * @file
