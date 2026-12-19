@@ -11439,10 +11439,10 @@ inline constexpr int numpy_default_precision = 8;
 
 template <std::floating_point value_t>
 [[nodiscard]] inline std::string floating_value_to_string(const value_t value) {
-    if (isnan(value)) {
+    if (std::isnan(value)) {
         return "nan";
 
-    } else if (isinf(value)) {
+    } else if (std::isinf(value)) {
         return std::signbit(value) ? "-inf" : "inf";
     }
 
