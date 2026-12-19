@@ -16,7 +16,7 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/base/comparison.hpp"
 #endif
 
 namespace md = mdtensor;

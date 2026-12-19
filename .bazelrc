@@ -11,3 +11,7 @@ build:fastmath --linkopt=-ffast-math
 # using clang (use as bazel run --config=clang)
 build:clang \
     --extra_toolchains=@llvm_toolchain//:cc-toolchain-x86_64-linux --cxxopt=-fconstexpr-steps=5000000
+
+# The CI image provides the same distribution under /opt/llvm.
+build:clang-ci \
+    --extra_toolchains=@llvm_ci//:cc-toolchain-x86_64-linux --cxxopt=-fconstexpr-steps=5000000

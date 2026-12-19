@@ -12,7 +12,8 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/logic/isclose.hpp"
+#include "mdtensor/math/deg2rad.hpp"
 #endif
 
 namespace md = mdtensor;

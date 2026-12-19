@@ -17,7 +17,8 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/manipulation/copyto.hpp"
 #endif
 
 namespace {

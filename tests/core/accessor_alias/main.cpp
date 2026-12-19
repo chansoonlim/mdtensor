@@ -18,7 +18,12 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/linalg/linalg.hpp"
+#include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/manipulation/broadcast_to.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
+#include "mdtensor/math/sum.hpp"
 #endif
 
 namespace {

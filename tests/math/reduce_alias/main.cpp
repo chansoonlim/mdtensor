@@ -17,7 +17,17 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/ones.hpp"
+#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/logic/all.hpp"
+#include "mdtensor/logic/any.hpp"
+#include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/math/max.hpp"
+#include "mdtensor/math/min.hpp"
+#include "mdtensor/math/nanmax.hpp"
+#include "mdtensor/math/nanmin.hpp"
+#include "mdtensor/math/sum.hpp"
 #endif
 
 namespace {

@@ -17,7 +17,13 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/logic/all.hpp"
+#include "mdtensor/manipulation/copyto.hpp"
+#include "mdtensor/math/add.hpp"
+#include "mdtensor/math/nanmax.hpp"
+#include "mdtensor/math/nanmin.hpp"
+#include "mdtensor/math/sum.hpp"
 #endif
 
 namespace {

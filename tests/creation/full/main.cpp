@@ -12,7 +12,11 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/full.hpp"
+#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/util/to_string.hpp"
 #endif
 
 namespace md = mdtensor;

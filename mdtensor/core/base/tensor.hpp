@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "extents.hpp"
 #include "type/type.hpp"
 
 namespace mdtensor::core {

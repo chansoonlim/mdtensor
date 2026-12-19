@@ -35,10 +35,11 @@ bazel_dep(
     name = "toolchains_llvm",
     version = "1.8.0",
 )
-git_override(
+archive_override(
     module_name = "toolchains_llvm",
-    commit = "c3ac93f5c61cb78487765d2e81e7485ad3f8bf2c",
-    remote = "https://github.com/bazel-contrib/toolchains_llvm",
+    integrity = "sha256-spaFpVBa8JGs27s/9vk0Xb4gd8fJ9OFmnxaBYPeOt4o=",
+    strip_prefix = "toolchains_llvm-c3ac93f5c61cb78487765d2e81e7485ad3f8bf2c",
+    urls = ["https://github.com/bazel-contrib/toolchains_llvm/archive/c3ac93f5c61cb78487765d2e81e7485ad3f8bf2c.tar.gz"],
 )
 
 llvm = use_extension(
@@ -46,20 +47,32 @@ llvm = use_extension(
     "llvm",
     dev_dependency = True,
 )
+LLVM_VERSION = "20.1.4"
+
 llvm.toolchain(
     name = "llvm_toolchain",
-    llvm_version = "20.1.4",
+    llvm_version = LLVM_VERSION,
 )
-use_repo(llvm, "llvm_toolchain")
+
+# Explicitly selected by --config=clang-ci in the prebuilt LLVM image only.
+llvm.toolchain(
+    name = "llvm_ci",
+    llvm_version = LLVM_VERSION,
+)
+llvm.toolchain_root(
+    name = "llvm_ci",
+    path = "/opt/llvm",
+)
+use_repo(llvm, "llvm_ci", "llvm_toolchain")
 
 # only needed for testing and benchmarking
 bazel_dep(name = "googletest", version = "1.17.0")
 bazel_dep(name = "google_benchmark", version = "1.9.5")
 
-git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 # mdspan // TODO: Remove when C++23 mdspan supports.
-git_repository(
+http_archive(
     name = "mdspan",
     build_file_content =
         """
@@ -74,6 +87,7 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 """,
-    commit = "e632e5d1b5c312f2c2e4cb222591db6a4f75dc57",  # mdspan v5.3.0
-    remote = "https://github.com/kokkos/mdspan.git",
+    sha256 = "ab9c0cd3af9a1062224d0fb3d57c10ffe585892eb82d339ce6945a35db4f9fd1",
+    strip_prefix = "mdspan-e632e5d1b5c312f2c2e4cb222591db6a4f75dc57",  # mdspan v5.3.0
+    urls = ["https://github.com/kokkos/mdspan/archive/e632e5d1b5c312f2c2e4cb222591db6a4f75dc57.tar.gz"],
 )

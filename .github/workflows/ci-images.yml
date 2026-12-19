@@ -1,0 +1,33 @@
+name: Prebuild CI images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/ci/Dockerfile
+      - .github/ci/images.sh
+      - .github/workflows/ci-images.yml
+      - MODULE.bazel
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ci-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and publish the base and LLVM images to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/ci/images.sh publish

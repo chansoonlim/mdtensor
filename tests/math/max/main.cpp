@@ -12,7 +12,15 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/arange.hpp"
+#include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/logic/isnan.hpp"
+#include "mdtensor/logic/logical_not.hpp"
+#include "mdtensor/manipulation/reshape.hpp"
+#include "mdtensor/math/max.hpp"
+#include "mdtensor/math/nanmax.hpp"
+#include "mdtensor/util/to_string.hpp"
 #endif
 
 namespace md = mdtensor;

@@ -20,7 +20,19 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/arange.hpp"
+#include "mdtensor/creation/eye.hpp"
+#include "mdtensor/creation/full.hpp"
+#include "mdtensor/creation/ones.hpp"
+#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/linalg/inv.hpp"
+#include "mdtensor/linalg/lu.hpp"
+#include "mdtensor/linalg/matmul.hpp"
+#include "mdtensor/linalg/norm.hpp"
+#include "mdtensor/linalg/solve.hpp"
+#include "mdtensor/logic/array_equal.hpp"
+#include "mdtensor/logic/array_equiv.hpp"
 #endif
 
 namespace {

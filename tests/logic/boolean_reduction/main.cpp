@@ -16,7 +16,14 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/full.hpp"
+#include "mdtensor/creation/ones.hpp"
+#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/logic/all.hpp"
+#include "mdtensor/logic/allclose.hpp"
+#include "mdtensor/logic/any.hpp"
+#include "mdtensor/logic/array_equal.hpp"
 #endif
 
 namespace {

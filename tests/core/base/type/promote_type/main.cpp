@@ -9,10 +9,19 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <concepts>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/base/type/promote_type.hpp"
 #endif
 
 namespace md = mdtensor;

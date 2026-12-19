@@ -45,6 +45,9 @@ jobs:
     name: ${{ matrix.compiler }} / ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +74,7 @@ jobs:
         with:
           compiler: ${{ matrix.compiler }}
           mode: ${{ matrix.mode }}
+          llvm: ${{ vars.MDTENSOR_LLVM == 'image' && 'image' || 'cache' }}
           headers: single
 
   deploy:

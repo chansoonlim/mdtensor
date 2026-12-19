@@ -18,7 +18,13 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
-#include "mdtensor/mdtensor.hpp"
+#include "mdtensor/core/core.hpp"
+#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/logic/any.hpp"
+#include "mdtensor/manipulation/broadcast_to.hpp"
+#include "mdtensor/math/max.hpp"
+#include "mdtensor/math/min.hpp"
+#include "mdtensor/math/sum.hpp"
 #endif
 
 namespace md = mdtensor;
