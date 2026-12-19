@@ -155,3 +155,20 @@ TEST(Inverse, RejectsSingularNonfiniteAndUnrepresentableResults) {
     ASSERT_TRUE(valid(3));
     EXPECT_EQ(inv(3, 0, 0), 0.5);
 }
+
+TEST(Inverse, RejectDependentBlockPerBatch) {
+    // NumPy 2.3.5 reports a singular matrix. The smallest scaled pivot
+    // need not belong to the dependent rows.
+    constexpr double n = 1.e8;
+    using Batch = md::tensor<double, md::extents<std::size_t, 2, 4, 4>>;
+    Batch a{{1, 1.e9, 0, 0, 0, 1, n, 0, 0, 0, 1, n, 0, 1, n + 1, n,
+             2, 0, 0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 0, 0, 0, 16}};
+    const auto [x, valid] = md::linalg::inv(a, a);
+    EXPECT_FALSE(valid(0));
+    ASSERT_TRUE(valid(1));
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            EXPECT_DOUBLE_EQ(x(1, i, j), i == j ? 0.5 / (1 << i) : 0.);
+        }
+    }
+}

@@ -244,6 +244,66 @@ TEST(ReductionContract, SumsUsePhysicalUnitStride) {
     EXPECT_EQ((md::sum<void, true>(both, md::axes<0, 2>{})(0, 0, 0)), 0.);
 }
 
+TEST(ReductionContract, SumPreservesOriginalRunsAcrossSnapshots) {
+    // NumPy 2.3.5, float64, strided last axis. A C-order snapshot must not
+    // change the first result from serial (1) to pairwise (0), or vice versa.
+    constexpr auto check = [] {
+        Fixed<double, 8, 2> x{{1e16, 1., 1., 2., -1e16, 3., 1., 4.,
+                               0., 5., 0., 6., 0., 7., 0., 8.}};
+        const auto rows = md::transpose(x);
+        const auto direct = md::sum(rows, last);
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(rows, last, md::always_copy(copied)));
+        auto shared = md::submdspan(x, 0, md::full_extent);
+        static_cast<void>(md::sum(rows, last, shared));
+        return direct(0) == 1. && copied(0) == 1. && shared(0) == 1. &&
+               direct(1) == 36. && copied(1) == 36. && shared(1) == 36.;
+    };
+    static_assert(check());
+    EXPECT_TRUE(check());
+
+    // A physically contiguous column must still use pairwise summation
+    // when the staged input would otherwise have strided columns.
+    Fixed<double, 2, 8> data{};
+    data(0, 0) = 1e16;
+    data(0, 1) = 1.;
+    data(0, 2) = -1e16;
+    data(0, 3) = 1.;
+    data(1, 3) = 7.;
+    Fixed<double, 2> result{};
+    const Fixed<bool, 2> use{{true, false}};
+    static_cast<void>(md::sum(md::transpose(data), md::axes<0>{},
+                              md::always_copy(result), 0., use));
+    EXPECT_MD_EQ(result, (Fixed<double, 2>{{0., 0.}}));
+}
+
+TEST(ReductionContract, SumInnerRunsAndRankZeroInitial) {
+    // NumPy 2.3.5, float64. The last axis forms independent contiguous
+    // runs even though the outer reduced axis has a gap between runs.
+    constexpr auto check = [] {
+        Fixed<double, 2, 2, 8> x{};
+        x(0, 0, 0) = 1e16;
+        x(0, 0, 1) = 1.;
+        x(0, 0, 2) = -1e16;
+        x(0, 0, 3) = 1.;
+        x(0, 1, 4) = 7.;
+        x(1, 1, 4) = 9.;
+        const Fixed<bool, 8> all{{1, 1, 1, 1, 1, 1, 1, 1}};
+        const auto sum = md::sum(x, md::axes<0, -1>{});
+        const auto kept = md::sum<void, true>(x, md::axes<-1, 0>{},
+                                               std::nullopt, 0., all);
+        Fixed<double, 2, 2> out{};
+        md::mdspan<double, md::dims<0>> initial(&out(0, 1));
+        out(0, 1) = 2.;
+        static_cast<void>(md::sum(x, last, out, initial));
+        return sum(0) == 0. && sum(1) == 16. && kept(0, 0, 0) == 0. &&
+               kept(0, 1, 0) == 16. && out(0, 0) == 2. && out(0, 1) == 9. &&
+               out(1, 1) == 11.;
+    };
+    static_assert(check());
+    EXPECT_TRUE(check());
+}
+
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
     // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
     // the runtime optimizer is allowed to ignore the sign of zero.

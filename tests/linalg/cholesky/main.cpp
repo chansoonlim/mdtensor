@@ -185,3 +185,52 @@ TEST(Cholesky, FloatLeadingFactorsControlTheLastPivot) {
         EXPECT_FLOAT_EQ(f(1, 2, 2), 0.00069053395f);
     }
 }
+
+TEST(Cholesky, FloatSchurUpdatesPreserveSmallLeadingMinors) {
+    // NumPy 2.3.5 float32 agrees on validity. The first matrix has null
+    // vector (-8,11,1). The others have leading 2x2 determinant one, so
+    // their final pivots are exactly -1/512 and +1/512, respectively.
+    using Shape = md::extents<std::size_t, 3, 3>;
+    using Matrix = md::tensor<float, Shape>;
+    constexpr Matrix singular{{10, 7, 3, 7, 5, 1, 3, 1, 13}};
+    constexpr Matrix neg{{18770, 18907, 0, 18907, 19045, 1,
+                          0, 1, 18770.f - 0x1p-9f}};
+    constexpr Matrix pos{{21317, 21463, 0, 21463, 21610, 1,
+                          0, 1, 21317.f + 0x1p-9f}};
+    static_assert(!md::linalg::cholesky(singular).second);
+    static_assert(!md::linalg::cholesky(neg, true).second);
+    constexpr auto ref = md::linalg::cholesky(pos);
+    static_assert(ref.second && ref.first(2, 2) == 0.044194174f);
+
+    for (bool upper : {false, true}) {
+        md::tensor<double, Shape> wider{};
+        EXPECT_FALSE(md::linalg::cholesky(singular, upper, wider).second);
+        EXPECT_FALSE(md::linalg::cholesky(neg, upper).second);
+        ASSERT_TRUE(md::linalg::cholesky(pos, upper, wider).second);
+        Matrix a = pos;
+        const auto [view, valid] = md::linalg::cholesky(a, upper, a);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(view.data_handle(), a.data());
+        EXPECT_MD_EQ(view, wider);
+        EXPECT_FLOAT_EQ(view(2, 2), ref.first(2, 2));
+    }
+}
+
+TEST(Cholesky, FloatRejectsAmplifiedRoundoffAfterElimination) {
+    // NumPy 2.3.5 float32. The null vector is (-24,-43,-28,1).
+    using Matrix = md::tensor<float, md::extents<std::size_t, 4, 4>>;
+    constexpr Matrix singular{{10, -3, -4, -1, -3, 5, -5, 3,
+                               -4, -5, 11, -3, -1, 3, -3, 21}};
+    static_assert(!md::linalg::cholesky(singular).second);
+    for (bool upper : {false, true}) {
+        md::tensor<float, md::dims<2>> a(4, 4);
+        for (std::size_t i = 0; i < 4; ++i) {
+            for (std::size_t j = 0; j < 4; ++j) {
+                a(i, j) = singular(i, j);
+            }
+        }
+        EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+        a(3, 3) += 0x1p-19f;
+        EXPECT_TRUE(md::linalg::cholesky(a, upper).second);
+    }
+}

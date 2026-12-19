@@ -92,6 +92,26 @@ TEST(Eye, OffsetRangeOnSignedAndUnsignedShapes) {
     EXPECT_MD_EQ(md::eye(md::dims<2, int>{2, 3}, 3), zero);
 }
 
+template <typename K>
+concept eye_offset = requires(K k) { md::eye(2, k); md::eye<2>(k); };
+
+TEST(Eye, OffsetRetainsTheCallersIntegerWidth) {
+    static_assert(eye_offset<bool> && eye_offset<int> && eye_offset<std::int64_t>);
+    static_assert(!eye_offset<float> && !eye_offset<double>);
+    // NumPy 2.3.5, np.eye(2, k=np.int64(2**32), dtype=np.int8).
+    constexpr auto far = std::int64_t{1} << 32;
+    constexpr md::tensor<std::int8_t, md::extents<std::size_t, 2, 2>> zero{};
+    STATIC_ASSERT_MD_EQ(md::eye<2>(far), zero);
+    STATIC_ASSERT_MD_EQ(md::eye<2>(std::numeric_limits<std::int64_t>::min()),
+                        zero);
+    EXPECT_MD_EQ(md::eye(2, -far), zero);
+    EXPECT_MD_EQ(md::eye(2, std::numeric_limits<std::uint64_t>::max()), zero);
+    EXPECT_MD_EQ(md::eye(2, std::int64_t{-1}), md::eye<2>(-1));
+    md::tensor<int, md::extents<std::size_t, 2, 2>> out{{1, 1, 1, 1}};
+    static_cast<void>(md::eye<int>(2, far, out));
+    EXPECT_MD_EQ(out, zero);
+}
+
 TEST(Eye, OnlyInferredSquareWidensIndex) {
     const auto out = md::eye(std::uint8_t{20}, -1);
     EXPECT_EQ(out.size(), 400u);

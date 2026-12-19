@@ -65,17 +65,33 @@ using mdspan =
 
 namespace detail {
 
-// Validate before constructing a dense Kokkos mapping. Its span size is
-// computed in index_type, which may be narrower than size_t.
-template <typename Index, typename E>
+// Validate the partial products that become strides, even for an empty
+// matrix. A left layout builds prefix products, a right layout suffixes.
+template <typename Layout>
+inline constexpr bool left_order_v = std::same_as<Layout, stdex::layout_left>;
+
+template <std::size_t P>
+inline constexpr bool left_order_v<stdex::layout_left_padded<P>> = true;
+
+template <typename Index, typename Layout = stdex::layout_right, typename E>
 [[nodiscard]] constexpr std::size_t checked_size(const E &shape) {
     constexpr auto limit = static_cast<std::uintmax_t>(
         std::numeric_limits<Index>::max());
     constexpr auto max_size = std::numeric_limits<std::size_t>::max();
     constexpr auto bound = limit < max_size ? limit : max_size;
     std::size_t size = 1;
-    for (std::size_t i = E::rank(); i > 0; --i) {
-        const auto n = shape.extent(i - 1);
+    if constexpr (std::same_as<Layout, stdex::layout_stride>) {
+        // An explicit mapping has no implied dense strides.
+        for (std::size_t i = 0; i < E::rank(); ++i) {
+            if (shape.extent(i) == 0) {
+                size = 0;
+                break;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < E::rank(); ++i) {
+        const auto axis = left_order_v<Layout> ? i : E::rank() - 1 - i;
+        const auto n = shape.extent(axis);
         if constexpr (std::is_signed_v<typename E::index_type>) {
             if (n < 0) {
                 throw std::invalid_argument("Negative extent.");
@@ -108,11 +124,17 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
   private:
     using index_t = typename extents_type::index_type;
-    static_assert(extents_type::rank_dynamic() != 0 ||
-                      detail::checked_size<std::size_t>(extents_type{}) <=
-                          static_cast<std::uintmax_t>(
-                              std::numeric_limits<index_t>::max()),
-                  "Static tensor size exceeds the index range.");
+    static_assert(
+        extents_type::rank_dynamic() != 0 ||
+            detail::checked_size<std::size_t, LayoutPolicy>(extents_type{}) <=
+                static_cast<std::uintmax_t>(std::numeric_limits<index_t>::max()),
+        "Static tensor size exceeds the index range.");
+
+    // Let the ordinary copy operations handle std::ref and std::cref of
+    // this exact type. The forwarding overloads expect a shape or mapping.
+    template <typename T>
+    static constexpr bool same_owner =
+        std::same_as<std::remove_cvref_t<std::unwrap_ref_decay_t<T>>, mdarray>;
 
     // Unary + unwraps integral_constant without first narrowing to index_t.
     template <typename Size>
@@ -184,11 +206,30 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename Shape>
     static constexpr std::size_t required_storage(const Shape &shape) {
         if constexpr (requires { shape.required_span_size(); }) {
-            (void)detail::checked_size<index_t>(shape_of(shape.extents()));
+            (void)detail::checked_size<index_t, LayoutPolicy>(
+                shape_of(shape.extents()));
+            if constexpr (std::same_as<LayoutPolicy, stdex::layout_stride> &&
+                          extents_type::rank() > 0 &&
+                          !std::same_as<Shape, typename base_type::mapping_type>) {
+                // Span size cannot expose narrowing on singleton or empty
+                // axes. Validate the original strides before conversion.
+                for (std::size_t i = 0; i < extents_type::rank(); ++i) {
+                    const auto stride = shape.stride(i);
+                    if (stride <= 0) {
+                        throw std::invalid_argument("Nonpositive stride.");
+                    }
+                    if (static_cast<std::uintmax_t>(stride) >
+                        static_cast<std::uintmax_t>(
+                            std::numeric_limits<index_t>::max())) {
+                        throw std::length_error(
+                            "Stride exceeds the index range.");
+                    }
+                }
+            }
             return dimension(shape.required_span_size());
         } else {
             const auto exts = shape_of(shape);
-            const auto count = detail::checked_size<index_t>(exts);
+            const auto count = detail::checked_size<index_t, LayoutPolicy>(exts);
             if constexpr (std::same_as<LayoutPolicy, stdex::layout_right> ||
                           std::same_as<LayoutPolicy, stdex::layout_left>) {
                 return count;
@@ -229,8 +270,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // An inherited base assignment can implicitly convert the source mapping
     // before validation. Check the original axes and span before any move.
     template <typename Other>
-        requires(!std::same_as<std::remove_cvref_t<Other>, mdarray> &&
-                 std::is_assignable_v<base_type &, Other &&>)
+        requires(!same_owner<Other> && std::is_assignable_v<base_type &, Other &&>)
     constexpr mdarray &operator=(Other &&src) {
         if constexpr (std::is_rvalue_reference_v<Other &&> && requires {
                           src.mapping();
@@ -258,8 +298,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     }
 
     template <typename Shape, typename... Args>
-        requires(!(sizeof...(Args) == 0 &&
-                   std::same_as<std::remove_cvref_t<Shape>, mdarray>) &&
+        requires(!(sizeof...(Args) == 0 && same_owner<Shape>) &&
                  !(std::is_convertible_v<Shape, index_t> &&
                    (std::is_convertible_v<Args, index_t> && ...)) &&
                  std::is_constructible_v<base_type, Shape &&, Args &&...>)

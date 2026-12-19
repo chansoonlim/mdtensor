@@ -44,20 +44,45 @@ template <typename Result, std::floating_point F>
     }
 }
 
+// A nonfinite start yields NaN at every interpolated sample. Handle it
+// before subtraction so inf - inf is also valid in constant evaluation.
+template <std::floating_point F>
+[[nodiscard]] constexpr F linspace_delta(F first, F last) {
+    using limits = std::numeric_limits<F>;
+    if (!core::is_finite_value(first)) {
+        return limits::quiet_NaN();
+    }
+    if (!core::is_finite_value(last)) {
+        return last;
+    }
+    if (std::is_constant_evaluated()) {
+        // Detect overflow without evaluating the unrepresentable difference.
+        const F half = last / 2 - first / 2;
+        if (half > limits::max() / 2 || half < limits::lowest() / 2) {
+            return half < 0 ? -limits::infinity() : limits::infinity();
+        }
+    }
+    return last - first;
+}
+
 template <typename Result, std::floating_point F, typename Index>
 [[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
                                                bool endpoint, bool scale_index) {
     const Index intervals = endpoint ? num - 1 : num;
-    const F delta = num == 1 ? F{0} : last - first;
+    // NumPy evaluates start + 0 * step even for a single sample. Preserve
+    // its zero sign and handle nonfinite offsets without evaluating 0 * inf.
+    const F delta = linspace_delta(first, last);
+    const bool finite = core::is_finite_value(delta);
     const F divisor = num == 1 ? F{1} : static_cast<F>(intervals);
-    const F step = delta / divisor;
+    const F step = finite ? delta / divisor : F{0};
 
     return [=](Index i) {
-        if (i == 0) {
-            return linspace_cast<Result>(first);
-        }
-        if (i == intervals) {
+        if (i != 0 && i == intervals) {
             return linspace_cast<Result>(last);
+        }
+        if (!finite) {
+            constexpr F nan = std::numeric_limits<F>::quiet_NaN();
+            return linspace_cast<Result>(i == 0 ? nan : delta);
         }
 
         const F index = static_cast<F>(i);
@@ -174,7 +199,9 @@ template <std::int64_t axis = 0, typename dtype = void,
             scale_index = !core::batch_while(
                 [=](calc_t a, calc_t b) {
                     return with_precision(a, b, [=](auto lo, auto hi) {
-                        return (hi - lo) / static_cast<decltype(lo)>(intervals) != 0;
+                        const auto delta = detail::linspace_delta(lo, hi);
+                        return !core::is_finite_value(delta) ||
+                               delta / static_cast<decltype(lo)>(intervals) != 0;
                     });
                 },
                 start_mds, stop_mds);

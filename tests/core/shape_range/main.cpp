@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -144,6 +145,63 @@ TEST(ShapeRange, ChecksHeterogeneousAssignmentBeforeMutation) {
     EXPECT_EQ(dst.size(), 6);
     EXPECT_THROW(dst = (Small{20, 20}), std::length_error);
     EXPECT_EQ(dst.size(), 6);
+}
+
+TEST(ShapeRange, SameOwnerReferenceUsesCopyOperations) {
+    using A = md::tensor<int, md::dims<2>>;
+    A src{{1, 2, 3, 4}, 2, 2}, dst(1, 1);
+    dst = std::cref(src);
+    ASSERT_EQ(dst.extent(0), 2u);
+    ASSERT_EQ(dst.extent(1), 2u);
+    EXPECT_EQ(dst(1, 1), 4);
+    EXPECT_NE(dst.data(), src.data());
+    src(1, 1) = 5;
+    dst = std::ref(src);
+    EXPECT_EQ(dst(1, 1), 5);
+    EXPECT_EQ(A(std::cref(src))(1, 1), 5);
+}
+
+TEST(ShapeRange, EmptyShapeChecksStridesInLayoutOrder) {
+    namespace ex = md::core::stdex;
+    using E = md::dims<3, std::uint8_t>;
+    using Left = md::core::mdarray<int, E, ex::layout_left>;
+    using Right = md::core::mdarray<int, E, ex::layout_right>;
+    const Left left(0, 20, 20);
+    EXPECT_EQ(left.size(), 0);
+    EXPECT_EQ(left.stride(0), 1);
+    EXPECT_EQ(left.stride(2), 0);
+    const Right right(20, 20, 0);
+    EXPECT_EQ(right.size(), 0);
+    EXPECT_EQ(right.stride(0), 0);
+    EXPECT_EQ(right.stride(2), 1);
+    EXPECT_THROW(static_cast<void>(Right(0, 20, 20)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Left(20, 20, 0)), std::length_error);
+}
+
+TEST(ShapeRange, RejectsStrideNarrowingBeforeCopyOrMove) {
+    using L = md::core::stdex::layout_stride;
+    using E = md::dims<2>;
+    using Wide = md::core::mdarray<int, E, L>;
+    using Narrow = md::core::mdarray<int, Small, L>;
+    EXPECT_EQ(Narrow(Narrow::mapping_type{}).size(), 0);
+    Wide src(Wide::mapping_type{E{2, 1}, std::array{1, 300}},
+             std::vector<int>{1, 2});
+    Narrow dst(Narrow::mapping_type{Small{2, 1}, std::array{1, 2}},
+               std::vector<int>{7, 8});
+    EXPECT_EQ(src.mapping().required_span_size(), 2u);
+    EXPECT_THROW(static_cast<void>(Narrow(src)), std::length_error);
+    EXPECT_THROW(dst = src, std::length_error);
+    const auto *data = src.data();
+    EXPECT_THROW(dst = std::move(src), std::length_error);
+    EXPECT_EQ(src.data(), data);
+    EXPECT_EQ(dst.stride(1), 2);
+    EXPECT_EQ(dst(1, 0), 8);
+
+    // The largest representable singleton stride is valid.
+    dst = Wide(Wide::mapping_type{E{2, 1}, std::array{1, 255}},
+               std::vector<int>{1, 2});
+    EXPECT_EQ(dst.stride(1), 255);
+    EXPECT_EQ(dst(1, 0), 2);
 }
 
 TEST(ShapeRange, LogicalSizeExcludesPaddingAndSpareStorage) {

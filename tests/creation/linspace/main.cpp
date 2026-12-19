@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -287,4 +289,43 @@ TEST(Linspace, ExplicitWiderDtypeRecoversFiniteInterval) {
         4, Pair{{2.e38f, 0.f}}, Pair{{-2.e38f, 1.f}});
     EXPECT_NEAR(x(1, 0), static_cast<double>(2.e38f) / 3., 1.e23);
     EXPECT_EQ(x(1, 1), static_cast<double>(1.f / 3.f));
+}
+
+TEST(Linspace, NonfiniteIntervalsAndSingletons) {
+    // NumPy 2.3.5, np.linspace(np.float64(start), np.float64(stop), n).
+    constexpr auto inf = std::numeric_limits<double>::infinity();
+    constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr auto fixed = md::linspace<3>(0., inf);
+    static_assert(fixed(0) != fixed(0) && fixed(1) == inf && fixed(2) == inf);
+    constexpr auto huge = md::linspace<1>(-2.e38f, 2.e38f);
+    static_assert(huge(0) != huge(0));
+    constexpr auto repeated = md::linspace<2>(inf, inf);
+    static_assert(repeated(0) != repeated(0) && repeated(1) == inf);
+    for (const bool endpoint : {false, true}) {
+        EXPECT_EQ(md::linspace(0, inf, inf, endpoint).size(), 0u);
+        EXPECT_TRUE(std::isnan(md::linspace(1, 0., inf, endpoint)(0)));
+        const auto x = md::linspace(3, 1., nan, endpoint);
+        EXPECT_TRUE(std::isnan(x(0)) && std::isnan(x(1)) && std::isnan(x(2)));
+        const auto y = md::linspace(3, inf, 1., endpoint);
+        EXPECT_TRUE(std::isnan(y(0)) && std::isnan(y(1)));
+        EXPECT_TRUE(endpoint ? y(2) == 1. : std::isnan(y(2)));
+    }
+    md::tensor<int, md::extents<std::size_t, 1>> out{{42}};
+    EXPECT_THROW(static_cast<void>(md::linspace<1, 0, int>(0., inf, true, out)),
+                 std::invalid_argument);
+    EXPECT_EQ(out(0), 42);
+}
+
+TEST(Linspace, FirstZeroFollowsTheStepSign) {
+    // NumPy 2.3.5. Check signs in constant evaluation because fast-math
+    // permits the runtime optimizer to ignore the sign of zero.
+    constexpr auto negative = [](double x) {
+        return std::bit_cast<std::uint64_t>(x) ==
+               std::bit_cast<std::uint64_t>(-0.);
+    };
+    static_assert(!negative(md::linspace<3>(-0., 1.)(0)));
+    static_assert(negative(md::linspace<3>(-0., -1.)(0)));
+    static_assert(!negative(md::linspace<1>(-0., 1.)(0)));
+    static_assert(negative(md::linspace<1>(-0., -1.)(0)));
+    static_assert(negative(md::linspace<3>(0., -0.)(2)));
 }

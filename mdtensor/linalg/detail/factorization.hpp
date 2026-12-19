@@ -63,13 +63,14 @@ template <core::floating_c T>
 // Partial pivoting with L below the diagonal and U on and above it.
 // Public LU uses unscaled rows. Solvers equilibrate their private copy
 // first and move the row scales with the permutation.
-constexpr void factor_lu(auto &lu, auto &rows) {
+template <typename Score>
+constexpr void factor_lu(auto &lu, auto &rows, const Score &score) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t m = lu.extent(0), n = lu.extent(1);
     for (index_t i = 0; i < std::min(m, n); ++i) {
         index_t pivot = i;
         for (index_t j = i + 1; j < m; ++j) {
-            if (magnitude(lu(j, i)) > magnitude(lu(pivot, i))) {
+            if (score(j, i) > score(pivot, i)) {
                 pivot = j;
             }
         }
@@ -91,6 +92,10 @@ constexpr void factor_lu(auto &lu, auto &rows) {
             }
         }
     }
+}
+
+constexpr void factor_lu(auto &lu, auto &rows) {
+    factor_lu(lu, rows, [&](auto i, auto j) { return magnitude(lu(i, j)); });
 }
 
 } // namespace mdtensor::linalg::detail

@@ -143,6 +143,35 @@ TEST(Contraction, RejectImpossibleStaticShapesInConstraints) {
     static_assert(has_matmul_out<M, V, W &> && has_dot<V, V, float &>);
 }
 
+TEST(Contraction, MatmulOutputCannotExpandTheInputBatch) {
+    // NumPy 2.3.5 broadcasts (1,2,2) to an out batch of four. Here the
+    // operands alone determine the result shape, even with a dynamic out.
+    using Batch = Fixed<std::int32_t, 1, 2, 2>;
+    using Expanded = Fixed<std::int32_t, 4, 2, 2>;
+    static_assert(has_matmul_out<Batch, Batch, Batch &>);
+    static_assert(!has_matmul_out<Batch, Batch, Expanded &>);
+    const Batch x{{2, 2, 2, 2}};
+    auto out = md::full(md::dims<3>{4, 2, 2}, std::int32_t{-1});
+    EXPECT_THROW((void)md::matmul(x, x, out), std::invalid_argument);
+    EXPECT_MD_EQ(out, -1);
+    Batch exact{};
+    EXPECT_MD_EQ(md::matmul(x, x, exact), 8);
+}
+
+TEST(Contraction, DotWiderOutputOnlyChangesStorage) {
+    // NumPy 2.3.5 requires an int32 out. We also allow a double buffer,
+    // while preserving the modular int32 product and accumulation.
+    using Batch = Fixed<std::int32_t, 1, 2, 2>;
+    using Wide = Fixed<double, 1, 2, 1, 2>;
+    static_assert(has_dot<Batch, Batch, Wide &>);
+    const Batch x{{50000, 50000, 50000, 50000}};
+    Wide out{};
+    const auto result = md::dot(x, x, out);
+    EXPECT_EQ(result.data_handle(), out.data());
+    EXPECT_MD_EQ(out, 705032704.);
+    EXPECT_MD_EQ(md::dot<double>(x, x, out), 5000000000.);
+}
+
 TEST(Contraction, RequireExplicitViewsAndWritableOutputs) {
     using M = Fixed<float, 2, 2>;
     using V = Fixed<float, 2>;

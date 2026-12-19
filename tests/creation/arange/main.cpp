@@ -370,4 +370,11 @@ TEST(ArangeLength, MixedSignEndpointsPromoteBeforeDivision) {
     ASSERT_EQ(reverse.size(), 11u);
     EXPECT_FLOAT_EQ(forward(10), 7.f);
     EXPECT_EQ(md::arange<float>(lo, std::int16_t{7}, .7f).size(), 10u);
+
+    // NumPy defaults to float64 here. Keep the C++ sample type independent
+    // of the wider arithmetic used to calculate the length.
+    const auto inferred = md::arange(lo, hi, .7f);
+    static_assert(std::is_same_v<typename decltype(inferred)::value_type, float>);
+    EXPECT_MD_EQ(inferred, forward);
+    EXPECT_EQ(md::arange<double>(lo, hi, .7f)(10), 6.9999998807907104);
 }

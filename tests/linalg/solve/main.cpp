@@ -154,4 +154,71 @@ TEST(Solve, RowScalingPreservesIndependentEquationsPerBatch) {
     EXPECT_EQ(y(1), 1.);
 }
 
+TEST(Solve, DependentBlockOutsideSmallestPivot) {
+    // NumPy 2.3.5 raises LinAlgError, even for a consistent or zero RHS.
+    // Row 4 is exactly row 2 + m * row 3.
+    using M = Fixed<double, 4, 4>;
+    using V = Fixed<double, 4>;
+    constexpr double n = 1.e8;
+    constexpr V inconsistent{{0, 0, 0, 1}};
+    constexpr M singular{{1, 1.e9, 0, 0, 0, 1, n, 0,
+                          0, 0, 1, n, 0, 1, n + 1, n}};
+    static_assert(!md::linalg::solve(singular, inconsistent).second);
+    for (int m : {1, 2, 3, 4}) {
+        auto a = singular;
+        a(3, 2) = n + m;
+        a(3, 3) = m * n;
+        for (const V &b : {inconsistent, V{}, V{{1.e9, 1, 0, 1}}}) {
+            EXPECT_FALSE(md::linalg::solve(a, b).second);
+        }
+    }
+}
+
+TEST(Solve, ScaleRightHandSidesIndependently) {
+    // NumPy 2.3.5. Normalizing row 0 directly would overflow even
+    // though the two solution entries are representable.
+    using M = Fixed<double, 2, 2>;
+    constexpr M a{{.5, .5, -.5, .5}};
+    constexpr Fixed<double, 2> b{{1.e308, 0.}};
+    constexpr auto v = md::linalg::solve(a, b);
+    static_assert(v.second && v.first(0) == b(0) && v.first(1) == b(0));
+    M rhs{{1.e308, .5, 0., -.5}};
+    const auto [x, ok] = md::linalg::solve(a, rhs, rhs);
+    ASSERT_TRUE(ok);
+    EXPECT_MD_EQ(x, (M{{1.e308, 1., 1.e308, 0.}}));
+
+    // A scaled RHS must still fail when restoring the answer would overflow.
+    constexpr Fixed<double, 1, 1> half{{.5}};
+    constexpr Fixed<double, 1> large{{std::numeric_limits<double>::max()}};
+    static_assert(!md::linalg::solve(half, large).second);
+
+    // Do not rescale a tiny independent component just because another
+    // diagonal equation has a large right-hand side.
+    constexpr M id{{1., 0., 0., 1.}};
+    constexpr auto tiny = std::numeric_limits<double>::denorm_min();
+    constexpr Fixed<double, 2> mixed{{1.e308, tiny}};
+    constexpr auto z = md::linalg::solve(id, mixed);
+    static_assert(z.second && z.first(1) == tiny);
+}
+
+TEST(Solve, PreserveTinyCoefficientsBeforeBackSubstitution) {
+    // NumPy 2.3.5. A normwise check alone cannot see the missing x[0].
+    constexpr Fixed<double, 2, 2> a{{1.e18, 1.e-307, 0., 1.e18}};
+    constexpr Fixed<double, 2> b{{0., 1.e308}};
+    constexpr auto solution = md::linalg::solve(a, b);
+    static_assert(solution.second && solution.first(0) < 0.);
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_NEAR(x(0) / -1.e-35, 1., 1.e-12);
+    EXPECT_NEAR(x(1) / 1.e290, 1., 1.e-12);
+
+    // Magnitude alone would pivot on 10 rather than the independent row.
+    constexpr Fixed<double, 3, 3> swap{{10., 1.e18, 1.e-307,
+                                       1., 0., 0., 0., 0., 1.}};
+    constexpr Fixed<double, 3> rhs{{10., 1., 0.}};
+    constexpr auto permuted = md::linalg::solve(swap, rhs);
+    static_assert(permuted.second && permuted.first(0) == 1. &&
+                  permuted.first(1) == 0. && permuted.first(2) == 0.);
+}
+
 } // namespace
