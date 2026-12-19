@@ -1913,6 +1913,310 @@ can_broadcast(std::index_sequence<uranks...>,
  */
 
 
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/overlap.hpp
+/**
+ * @file
+ * @brief Preserve inputs that overlap a batch destination.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <numeric>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+
+namespace mdtensor::core::detail {
+
+// A contiguous range along the innermost axis can yield a padded submdspan.
+template <typename Layout> inline constexpr bool is_padded_layout_v = false;
+
+template <std::size_t P>
+inline constexpr bool is_padded_layout_v<stdex::layout_left_padded<P>> = true;
+
+template <std::size_t P>
+inline constexpr bool is_padded_layout_v<stdex::layout_right_padded<P>> = true;
+
+// Only standard strided layouts with ordinary accessors permit reasoning
+// about the addresses from the data handle alone.
+template <typename View>
+concept direct_view =
+    std::same_as<typename View::accessor_type,
+                 stdex::default_accessor<typename View::element_type>> &&
+    (std::same_as<typename View::layout_type, stdex::layout_right> ||
+     std::same_as<typename View::layout_type, stdex::layout_left> ||
+     std::same_as<typename View::layout_type, stdex::layout_stride> ||
+     is_padded_layout_v<typename View::layout_type>);
+
+enum class overlap_status { disjoint, overlap, unknown };
+
+// Every reachable element lies in a block of width contiguous elements
+// starting at a multiple of pitch. Ignore singleton and broadcast axes.
+template <direct_view V>
+[[nodiscard]] constexpr auto stride_blocks(const V &view) {
+    std::size_t pitch = 0, width = 1;
+    if constexpr (V::rank() > 0) {
+        for (std::size_t i = 0; i < V::rank(); i++) {
+            if (view.extent(i) <= 1 || view.stride(i) == 0) {
+                continue;
+            }
+            const auto stride = static_cast<std::size_t>(view.stride(i));
+            if (stride == 1) {
+                width += static_cast<std::size_t>(view.extent(i)) - 1;
+            } else {
+                pitch = pitch == 0 ? stride : std::gcd(pitch, stride);
+            }
+        }
+    }
+    return std::pair{pitch, width};
+}
+
+// The second view starts delta elements inside the first view's span.
+template <direct_view A, direct_view B>
+[[nodiscard]] constexpr overlap_status strided_relation(const A &a, const B &b,
+                                                        std::size_t delta) {
+    if (delta == 0 || A::is_always_exhaustive()) {
+        return overlap_status::overlap;
+    }
+    if constexpr (A::rank() == 1 && B::rank() == 1) {
+        if (a.stride(0) > 0 && cmp_equal(a.stride(0), b.stride(0))) {
+            return delta % static_cast<std::size_t>(a.stride(0)) == 0
+                       ? overlap_status::overlap
+                       : overlap_status::disjoint;
+        }
+    }
+
+    // Test the two blocks modulo their common pitch. An intersection
+    // modulo pitch is only a possibility for finite views.
+    const auto [sa, wa] = stride_blocks(a);
+    if (sa == 0) {
+        // A single contiguous block, possibly repeated by broadcasting.
+        return overlap_status::overlap;
+    }
+    const auto [sb, wb] = stride_blocks(b);
+    const auto pitch = sa == sb ? sa : std::gcd(sa, sb);
+    if (pitch > 1) {
+        const auto offset = delta % pitch;
+        if (offset >= wa && pitch - offset >= wb) {
+            return overlap_status::disjoint;
+        }
+    }
+    return overlap_status::unknown;
+}
+
+template <direct_view A, direct_view B>
+[[nodiscard]] constexpr overlap_status span_relation(const A &a, const B &b) {
+    const auto n = a.mapping().required_span_size();
+    const auto m = b.mapping().required_span_size();
+    if (n == 0 || m == 0) {
+        return overlap_status::disjoint;
+    }
+
+    constexpr bool same_type =
+        std::same_as<typename A::value_type, typename B::value_type>;
+    const auto *p = a.data_handle();
+    const auto *q = b.data_handle();
+    if (std::is_constant_evaluated()) {
+        // Only equality is defined for unrelated arrays at compile time.
+        if constexpr (same_type) {
+            for (typename A::index_type i = 0; i < n; i++) {
+                if (p + i == q) {
+                    return strided_relation(a, b, i);
+                }
+            }
+            for (typename B::index_type i = 0; i < m; i++) {
+                if (q + i == p) {
+                    return strided_relation(b, a, i);
+                }
+            }
+        }
+        return overlap_status::disjoint;
+    }
+
+    const std::less<const void *> before;
+    if (!before(p, q + m) || !before(q, p + n)) {
+        return overlap_status::disjoint;
+    }
+    if constexpr (A::is_always_exhaustive() && B::is_always_exhaustive()) {
+        return overlap_status::overlap;
+    } else if constexpr (same_type) {
+        // Avoid pointer subtraction across unrelated arrays. Verify the
+        // candidate distance using the actual pointers before relying on it.
+        const auto x = reinterpret_cast<std::uintptr_t>(p);
+        const auto y = reinterpret_cast<std::uintptr_t>(q);
+        const auto d = (x <= y ? y - x : x - y) / sizeof(*p);
+        if (x <= y && cmp_less(d, n) && p + d == q) {
+            return strided_relation(a, b, d);
+        }
+        if (y < x && cmp_less(d, m) && q + d == p) {
+            return strided_relation(b, a, d);
+        }
+    }
+    return overlap_status::unknown;
+}
+
+// Compare mappings, not just handles. A transpose can start at exactly the
+// same address while a broadcast row can be read after its first update.
+template <bool Elementwise, direct_view In, direct_view Out>
+[[nodiscard]] constexpr bool needs_snapshot(const In &in, const Out &out) {
+    constexpr bool same_type =
+        std::same_as<typename In::value_type, typename Out::value_type>;
+    // Only scalar kernels finish reading a position before overwriting it.
+    // A matrix or vector kernel can reuse that position for another result.
+    if constexpr (Elementwise && In::rank() == 0 && Out::rank() == 0) {
+        return false;
+    } else if constexpr (Elementwise && same_type &&
+                         In::rank() == Out::rank()) {
+        if (in.data_handle() == out.data_handle() &&
+            is_same_extents(in.extents(), out.extents())) {
+            if (in.mapping().required_span_size() == 0) {
+                return false;
+            }
+            for (std::size_t i = 0; i < In::rank(); i++) {
+                if (in.extent(i) > 1 &&
+                    !cmp_equal(in.stride(i), out.stride(i))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    return span_relation(in, out) != overlap_status::disjoint;
+}
+
+// Avoid an lvalue-to-rvalue conversion of a masked-off, uninitialized
+// arithmetic element. Custom accessors may instead return a proxy.
+template <typename Src, typename T>
+constexpr void snapshot_element(const Src &src, T &dst) {
+    if constexpr (std::same_as<Src, T>) {
+        if (!std::is_constant_evaluated()) {
+            std::memcpy(&dst, &src, sizeof(T));
+            return;
+        }
+    }
+    dst = src;
+}
+
+// Use real T storage, including for mdspan<bool> (vector<bool> has no data()).
+// Keep small fixed-size temporaries local without placing large views on the
+// stack. The callback finishes, including any OpenMP work, before release.
+template <typename T, extents_c E>
+constexpr void with_snapshot_storage(const E &exts, auto &&run) {
+    constexpr std::size_t stack_bytes = 4096;
+    constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
+    if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
+        std::array<T, local_size> buffer;
+        run(buffer.data());
+    } else {
+        const auto size = extents_size(exts);
+        if (std::is_constant_evaluated()) {
+            // unique_ptr is not constexpr until C++23.
+            auto *buffer = new T[size];
+            run(buffer);
+            delete[] buffer;
+        } else {
+            run(std::make_unique_for_overwrite<T[]>(size).get());
+        }
+    }
+}
+
+} // namespace mdtensor::core::detail
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/overlap.hpp
+
+namespace mdtensor::core {
+namespace detail {
+
+// The returned view borrows its input. Only an mdspan can be temporary.
+template <typename T>
+concept expand_dims_source = std::is_lvalue_reference_v<T> || mdspan_c<T>;
+
+template <mdspan_c View, extents_c Shape, typename Axes>
+[[nodiscard]] constexpr auto expand_strided_view(const View &view,
+                                                 const Shape &shape,
+                                                 Axes positions) {
+    if (!view.is_strided()) {
+        throw std::invalid_argument("expand_dims requires a strided view.");
+    }
+
+    constexpr auto inserted =
+        get_sorted_axes<Shape::rank()>(positions, std::less<>{});
+    std::array<typename View::index_type, Shape::rank()> strides{};
+    std::size_t added = 0;
+    for (std::size_t i = 0; i < strides.size(); ++i) {
+        if (added < inserted.size() && inserted[added] == i) {
+            // A singleton axis contributes no offset.
+            strides[i] = 1;
+            ++added;
+        } else if constexpr (View::rank() > 0) {
+            strides[i] = view.stride(i - added);
+        }
+    }
+
+    using layout_t = typename View::layout_type;
+    using element_t = typename View::element_type;
+    using accessor_t = typename View::accessor_type;
+    const stdex::layout_stride::mapping<Shape> mapping{shape, strides};
+
+    if constexpr (std::same_as<layout_t, stdex::layout_stride> ||
+                  is_padded_layout_v<layout_t>) {
+        return mdspan<element_t, Shape, stdex::layout_stride, accessor_t>{
+            view.data_handle(), mapping, view.accessor()};
+    } else {
+        // A custom mapping can have a nonzero origin. Apply it once using
+        // the accessor's offset policy, just as for a broadcast view.
+        using offset_t = typename accessor_t::offset_policy;
+        return mdspan<element_t, Shape, stdex::layout_stride, offset_t>{
+            broadcast_handle(view, shape), mapping, offset_t{view.accessor()}};
+    }
+}
+
+} // namespace detail
+
+template <std::integral axes_t, axes_t... axes>
+[[nodiscard]] constexpr auto
+expand_dims(detail::expand_dims_source auto &&in,
+            std::integer_sequence<axes_t, axes...> positions) {
+    const auto view = to_mdspan(std::forward<decltype(in)>(in));
+    using view_t = decltype(view);
+    using layout_t = typename view_t::layout_type;
+
+    if constexpr (sizeof...(axes) == 0) {
+        return view;
+    } else {
+        const auto shape = expand_extents_dims(view.extents(), positions);
+        if constexpr (std::same_as<layout_t, stdex::layout_right> ||
+                      std::same_as<layout_t, stdex::layout_left>) {
+            using result_t = mdspan<typename view_t::element_type,
+                                    std::remove_cv_t<decltype(shape)>, layout_t,
+                                    typename view_t::accessor_type>;
+            return result_t{view.data_handle(),
+                            typename result_t::mapping_type{shape},
+                            view.accessor()};
+        } else {
+            return detail::expand_strided_view(view, shape, positions);
+        }
+    }
+}
+
+template <std::int64_t... axes>
+[[nodiscard]] constexpr auto expand_dims(detail::expand_dims_source auto &&in) {
+    return core::expand_dims(std::forward<decltype(in)>(in),
+                             std::integer_sequence<std::int64_t, axes...>{});
+}
+
+} // namespace mdtensor::core
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/expand_dims.hpp
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/reshape.hpp
 /**
  * @file
@@ -2225,6 +2529,7 @@ template <typename dtype = void>
 
 #include <concepts>
 #include <type_traits>
+#include <utility>
 
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/batch.hpp
 /**
@@ -2241,226 +2546,6 @@ template <typename dtype = void>
 #include <stdexcept>
 #include <vector>
 
-//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/overlap.hpp
-/**
- * @file
- * @brief Preserve inputs that overlap a batch destination.
- *
- * @copyright
- * SPDX-License-Identifier: Apache-2.0
- * See README and LICENSE files for full attribution details.
- */
-
-
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <functional>
-#include <memory>
-#include <numeric>
-#include <tuple>
-#include <type_traits>
-#include <utility>
-
-
-namespace mdtensor::core::detail {
-
-// A contiguous range along the innermost axis can yield a padded submdspan.
-template <typename Layout> inline constexpr bool is_padded_layout_v = false;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_left_padded<P>> = true;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_right_padded<P>> = true;
-
-// Only standard strided layouts with ordinary accessors permit reasoning
-// about the addresses from the data handle alone.
-template <typename View>
-concept direct_view =
-    std::same_as<typename View::accessor_type,
-                 stdex::default_accessor<typename View::element_type>> &&
-    (std::same_as<typename View::layout_type, stdex::layout_right> ||
-     std::same_as<typename View::layout_type, stdex::layout_left> ||
-     std::same_as<typename View::layout_type, stdex::layout_stride> ||
-     is_padded_layout_v<typename View::layout_type>);
-
-enum class overlap_status { disjoint, overlap, unknown };
-
-// Every reachable element lies in a block of width contiguous elements
-// starting at a multiple of pitch. Ignore singleton and broadcast axes.
-template <direct_view V>
-[[nodiscard]] constexpr auto stride_blocks(const V &view) {
-    std::size_t pitch = 0, width = 1;
-    if constexpr (V::rank() > 0) {
-        for (std::size_t i = 0; i < V::rank(); i++) {
-            if (view.extent(i) <= 1 || view.stride(i) == 0) {
-                continue;
-            }
-            const auto stride = static_cast<std::size_t>(view.stride(i));
-            if (stride == 1) {
-                width += static_cast<std::size_t>(view.extent(i)) - 1;
-            } else {
-                pitch = pitch == 0 ? stride : std::gcd(pitch, stride);
-            }
-        }
-    }
-    return std::pair{pitch, width};
-}
-
-// The second view starts delta elements inside the first view's span.
-template <direct_view A, direct_view B>
-[[nodiscard]] constexpr overlap_status strided_relation(const A &a, const B &b,
-                                                        std::size_t delta) {
-    if (delta == 0 || A::is_always_exhaustive()) {
-        return overlap_status::overlap;
-    }
-    if constexpr (A::rank() == 1 && B::rank() == 1) {
-        if (a.stride(0) > 0 && cmp_equal(a.stride(0), b.stride(0))) {
-            return delta % static_cast<std::size_t>(a.stride(0)) == 0
-                       ? overlap_status::overlap
-                       : overlap_status::disjoint;
-        }
-    }
-
-    // Test the two blocks modulo their common pitch. An intersection
-    // modulo pitch is only a possibility for finite views.
-    const auto [sa, wa] = stride_blocks(a);
-    if (sa == 0) {
-        // A single contiguous block, possibly repeated by broadcasting.
-        return overlap_status::overlap;
-    }
-    const auto [sb, wb] = stride_blocks(b);
-    const auto pitch = sa == sb ? sa : std::gcd(sa, sb);
-    if (pitch > 1) {
-        const auto offset = delta % pitch;
-        if (offset >= wa && pitch - offset >= wb) {
-            return overlap_status::disjoint;
-        }
-    }
-    return overlap_status::unknown;
-}
-
-template <direct_view A, direct_view B>
-[[nodiscard]] constexpr overlap_status span_relation(const A &a, const B &b) {
-    const auto n = a.mapping().required_span_size();
-    const auto m = b.mapping().required_span_size();
-    if (n == 0 || m == 0) {
-        return overlap_status::disjoint;
-    }
-
-    constexpr bool same_type =
-        std::same_as<typename A::value_type, typename B::value_type>;
-    const auto *p = a.data_handle();
-    const auto *q = b.data_handle();
-    if (std::is_constant_evaluated()) {
-        // Only equality is defined for unrelated arrays at compile time.
-        if constexpr (same_type) {
-            for (typename A::index_type i = 0; i < n; i++) {
-                if (p + i == q) {
-                    return strided_relation(a, b, i);
-                }
-            }
-            for (typename B::index_type i = 0; i < m; i++) {
-                if (q + i == p) {
-                    return strided_relation(b, a, i);
-                }
-            }
-        }
-        return overlap_status::disjoint;
-    }
-
-    const std::less<const void *> before;
-    if (!before(p, q + m) || !before(q, p + n)) {
-        return overlap_status::disjoint;
-    }
-    if constexpr (A::is_always_exhaustive() && B::is_always_exhaustive()) {
-        return overlap_status::overlap;
-    } else if constexpr (same_type) {
-        // Avoid pointer subtraction across unrelated arrays. Verify the
-        // candidate distance using the actual pointers before relying on it.
-        const auto x = reinterpret_cast<std::uintptr_t>(p);
-        const auto y = reinterpret_cast<std::uintptr_t>(q);
-        const auto d = (x <= y ? y - x : x - y) / sizeof(*p);
-        if (x <= y && cmp_less(d, n) && p + d == q) {
-            return strided_relation(a, b, d);
-        }
-        if (y < x && cmp_less(d, m) && q + d == p) {
-            return strided_relation(b, a, d);
-        }
-    }
-    return overlap_status::unknown;
-}
-
-// Compare mappings, not just handles. A transpose can start at exactly the
-// same address while a broadcast row can be read after its first update.
-template <bool Elementwise, direct_view In, direct_view Out>
-[[nodiscard]] constexpr bool needs_snapshot(const In &in, const Out &out) {
-    constexpr bool same_type =
-        std::same_as<typename In::value_type, typename Out::value_type>;
-    // Only scalar kernels finish reading a position before overwriting it.
-    // A matrix or vector kernel can reuse that position for another result.
-    if constexpr (Elementwise && In::rank() == 0 && Out::rank() == 0) {
-        return false;
-    } else if constexpr (Elementwise && same_type &&
-                         In::rank() == Out::rank()) {
-        if (in.data_handle() == out.data_handle() &&
-            is_same_extents(in.extents(), out.extents())) {
-            if (in.mapping().required_span_size() == 0) {
-                return false;
-            }
-            for (std::size_t i = 0; i < In::rank(); i++) {
-                if (in.extent(i) > 1 &&
-                    !cmp_equal(in.stride(i), out.stride(i))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-
-    return span_relation(in, out) != overlap_status::disjoint;
-}
-
-// Avoid an lvalue-to-rvalue conversion of a masked-off, uninitialized
-// arithmetic element. Custom accessors may instead return a proxy.
-template <typename Src, typename T>
-constexpr void snapshot_element(const Src &src, T &dst) {
-    if constexpr (std::same_as<Src, T>) {
-        if (!std::is_constant_evaluated()) {
-            std::memcpy(&dst, &src, sizeof(T));
-            return;
-        }
-    }
-    dst = src;
-}
-
-// Use real T storage, including for mdspan<bool> (vector<bool> has no data()).
-// Keep small fixed-size temporaries local without placing large views on the
-// stack. The callback finishes, including any OpenMP work, before release.
-template <typename T, extents_c E>
-constexpr void with_snapshot_storage(const E &exts, auto &&run) {
-    constexpr std::size_t stack_bytes = 4096;
-    constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
-    if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
-        std::array<T, local_size> buffer;
-        run(buffer.data());
-    } else {
-        const auto size = extents_size(exts);
-        if (std::is_constant_evaluated()) {
-            // unique_ptr is not constexpr until C++23.
-            auto *buffer = new T[size];
-            run(buffer);
-            delete[] buffer;
-        } else {
-            run(std::make_unique_for_overwrite<T[]>(size).get());
-        }
-    }
-}
-
-} // namespace mdtensor::core::detail
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/overlap.hpp
 
 namespace mdtensor::core {
 namespace detail {
@@ -3235,6 +3320,21 @@ namespace mdtensor::core {
     return unwrap_scalar(view);
 }
 
+template <typename T>
+concept ufunc_dtype_c = std::same_as<T, void> || std::is_arithmetic_v<T>;
+
+template <typename T>
+concept ufunc_optional_input_c = nullopt_t_c<T> || arithmetic_tensor_c<T>;
+
+// NumPy same_kind for the real arithmetic types supported here. Width can
+// decrease within a kind. This is separate from the ufunc out constraint.
+template <typename From, typename To>
+concept same_kind_cast_c =
+    arithmetic_c<From> && arithmetic_c<To> &&
+    (bool_c<From> || floating_c<To> ||
+     (integral_c<From> && !bool_c<To> &&
+      (std::is_unsigned_v<From> || std::is_signed_v<To>)));
+
 // Compound assignment must satisfy the same precision rule as resolve_output.
 template <typename out_t, typename result_t>
 concept ufunc_assignable_c =
@@ -3242,6 +3342,23 @@ concept ufunc_assignable_c =
     !std::is_const_v<typename out_t::element_type> &&
     std::same_as<promote_type_t<result_t, typename out_t::value_type>,
                  typename out_t::value_type>;
+
+// Inspect the underlying view so a tagged destination has exactly the same
+// element and precision requirements as an untagged one.
+template <typename T>
+using output_view_t = decltype(core::to_mdspan(std::declval<T>()));
+
+template <typename T>
+concept ufunc_destination_c =
+    (writable_output_c<T &&> || alias_output_c<T>) &&
+    arithmetic_md_c<output_view_t<T>> &&
+    !std::is_const_v<typename output_view_t<T>::element_type>;
+
+template <typename out_t, typename result_t>
+concept ufunc_output_c =
+    nullopt_t_c<out_t> ||
+    (ufunc_destination_c<out_t> &&
+     ufunc_assignable_c<output_view_t<out_t>, result_t>);
 
 } // namespace mdtensor::core
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/ufunc.hpp
@@ -3783,27 +3900,6 @@ template <CopyMode copy = CopyMode::AUTO>
 
 } // namespace mdtensor::core
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/reshape.hpp
-
-namespace mdtensor::core {
-
-template <std::integral axes_t, axes_t... axes>
-[[nodiscard]] constexpr auto
-expand_dims(auto &&in, std::integer_sequence<axes_t, axes...>) {
-    const auto in_mds = to_mdspan(std::forward<decltype(in)>(in));
-
-    return reshape<CopyMode::FALSE>(
-        in_mds, expand_extents_dims(in_mds.extents(),
-                                    std::integer_sequence<axes_t, axes...>{}));
-}
-
-template <std::int64_t... axes>
-[[nodiscard]] constexpr auto expand_dims(auto &&in) {
-    return expand_dims(std::forward<decltype(in)>(in),
-                       std::integer_sequence<std::int64_t, axes...>{});
-}
-
-} // namespace mdtensor::core
-//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/expand_dims.hpp
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/manipulation.hpp
 
 namespace mdtensor {
@@ -5547,12 +5643,18 @@ sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sqrt(const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt) {
+                                  const where_t &where = std::nullopt)
+    requires (std::is_void_v<dtype> || core::floating_c<dtype>) &&
+             core::ufunc_output_c<
+                 out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
     const auto in_mds = core::ufunc_input(in);
     const auto where_mds = core::ufunc_input(where);
 
@@ -5818,13 +5920,23 @@ add_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto add(const core::arithmetic_tensor_c auto &in1,
                                  const core::arithmetic_tensor_c auto &in2,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
+                                 const where_t &where = std::nullopt)
+    requires (std::is_void_v<dtype> ||
+              (core::same_kind_cast_c<core::calc_type_t<void, decltype(in1)>,
+                                      dtype> &&
+               core::same_kind_cast_c<core::calc_type_t<void, decltype(in2)>,
+                                      dtype>)) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
     const auto in1_mds = core::ufunc_input(in1);
     const auto in2_mds = core::ufunc_input(in2);
     const auto where_mds = core::ufunc_input(where);
@@ -6143,6 +6255,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
  */
 
 
+#include <optional>
+#include <type_traits>
+#include <utility>
+
 
 namespace mdtensor {
 namespace ufunc {
@@ -6165,23 +6281,27 @@ constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename where_t = std::nullopt_t>
-constexpr void copyto(auto &&dst, auto &&src,
-                      where_t &&where = where_t{std::nullopt}) {
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+constexpr void copyto(core::ufunc_destination_c auto &&dst,
+                      core::arithmetic_tensor_c auto &&src,
+                      where_t &&where = where_t{std::nullopt})
+    requires core::same_kind_cast_c<
+        core::calc_type_t<dtype, decltype(src)>,
+        typename core::output_view_t<decltype(dst)>::value_type>
+{
     const auto dst_mds = core::to_mdspan(std::forward<decltype(dst)>(dst));
     const auto src_mds =
         core::to_const_mdspan(std::forward<decltype(src)>(src));
 
-    using calc_t =
-        core::calc_type_t<dtype, decltype(dst_mds), decltype(src_mds)>;
-
-    // The common batch path checks the destination shape in every mode.
+    // Copy directly unless an intermediate dtype was explicitly requested.
+    // A common dtype could round mixed int64/uint64 through double.
     constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
     core::elementwise_batch<backend, policy, true>(
         [](auto &&...elems) {
-            ufunc::copyto_ufunc<calc_t>(
+            ufunc::copyto_ufunc<dtype>(
                 std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,
@@ -7126,12 +7246,33 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 
 namespace mdtensor {
+namespace detail {
+
+// NumPy counts bools in a signed platform integer. Other integer inputs
+// keep their sign and at least their own width. Explicit dtypes opt out.
+template <typename dtype, typename Input> struct sum_accumulator {
+    using value_t = core::calc_type_t<dtype, Input>;
+    using platform_t = std::conditional_t<
+        std::is_unsigned_v<value_t> && !core::bool_c<value_t>, std::uintptr_t,
+        std::intptr_t>;
+
+    using type = std::conditional_t<
+        std::is_void_v<dtype> && core::integral_c<value_t> &&
+            (core::bool_c<value_t> || sizeof(value_t) < sizeof(platform_t)),
+        platform_t, value_t>;
+};
+
+template <typename dtype, typename Input>
+using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
+
+} // namespace detail
 
 template <typename dtype = void, bool keepdims = false,
           core::Backend backend = core::Backend::AUTO,
@@ -7140,29 +7281,41 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
-                                 const where_t &where = std::nullopt) {
+                                 const where_t &where = std::nullopt)
+    requires(core::ufunc_dtype_c<dtype> &&
+             core::ufunc_optional_input_c<initial_t> &&
+             core::ufunc_optional_input_c<where_t> &&
+             core::ufunc_output_c<out_t,
+                                  detail::sum_accumulator_t<dtype, decltype(in)>>)
+{
     const auto in_mds = core::ufunc_input(in);
     const auto mask = core::ufunc_input(where);
 
     static_cast<void>(
         core::broadcast_to(mask, core::to_const_mdspan(in_mds).extents()));
 
-    using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
-    using calc_t =
-        std::conditional_t<std::is_void_v<dtype> && core::bool_c<value_t>,
-                           std::intptr_t, value_t>;
-
+    using calc_t = detail::sum_accumulator_t<dtype, decltype(in)>;
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        core::forward_output<out_t>(out),
-        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
+        core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         in_mds);
 
-    auto init = full_like<bool, backend>(out_md, false);
+    // A permitted floating destination can still round integer partial
+    // sums (e.g. int64 to double). Convert only the completed result.
+    using storage_t = core::calc_type_t<void, decltype(out_md)>;
+    if constexpr (core::integral_c<calc_t> && core::floating_c<storage_t> &&
+                  std::numeric_limits<calc_t>::digits >
+                      std::numeric_limits<storage_t>::digits) {
+        const auto sums = sum<calc_t, keepdims, backend, policy>(
+            in, dims, std::nullopt, initial, where);
+        copyto<void, backend, core::AliasMode::NO_ALIAS>(out_md, sums);
+        return out_md;
+    }
 
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    auto init = full_like<bool, backend>(out_md, false);
     core::detail::reduce_masked<keepdims, backend, policy>(
         [&] {
             if constexpr (!core::nullopt_t_c<initial_t>) {
@@ -7178,9 +7331,8 @@ template <typename dtype = void, bool keepdims = false,
                 ufunc::add_ufunc<calc_t>(in_u, out_u, out_u, where_u);
             }
         },
-        std::integer_sequence<axes_t, axes...>{},
-        std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
-        core::detail::scratch_output{init}, mask);
+        dims, std::integer_sequence<bool, true, false, false, true>{}, in_mds,
+        out_md, core::detail::scratch_output{init}, mask);
 
     // Empty and fully masked slices have the additive identity.
     if constexpr (core::nullopt_t_c<initial_t>) {
@@ -7200,7 +7352,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-    requires(!core::integer_sequence_c<initial_t>)
+    requires(!core::integer_sequence_c<initial_t> && core::ufunc_dtype_c<dtype> &&
+             core::ufunc_optional_input_c<initial_t> &&
+             core::ufunc_optional_input_c<where_t>)
 [[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
@@ -9147,9 +9301,12 @@ template <std::int64_t axis = 0, typename dtype = void>
 
                  const index_t extent = static_cast<index_t>(in.extent(baxis));
 
-                 copyto(core::submdspan_from_left<baxis>(
-                            out, core::stdex::extent_slice{offset, extent, 1}),
-                        in);
+                 // The caller may explicitly request a conversion such as
+                 // concatenate<0, bool> on integer tensors.
+                 copyto<value_t>(core::submdspan_from_left<baxis>(
+                                     out, core::stdex::extent_slice{
+                                              offset, extent, 1}),
+                                 in);
 
                  offset += extent;
              })(),
@@ -9178,13 +9335,15 @@ namespace mdtensor {
 
 template <std::integral axes_t, axes_t... axes>
 [[nodiscard]] constexpr auto
-expand_dims(auto &&in, std::integer_sequence<axes_t, axes...>) {
+expand_dims(core::detail::expand_dims_source auto &&in,
+            std::integer_sequence<axes_t, axes...>) {
     return core::expand_dims(std::forward<decltype(in)>(in),
                              std::integer_sequence<axes_t, axes...>{});
 }
 
 template <std::int64_t... axes>
-[[nodiscard]] constexpr auto expand_dims(auto &&in) {
+[[nodiscard]] constexpr auto
+expand_dims(core::detail::expand_dims_source auto &&in) {
     return core::expand_dims<axes...>(std::forward<decltype(in)>(in));
 }
 
