@@ -7,11 +7,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const { env } = process
-const { RUNNER_TEMP, PHASE, COMPILER, VARIANT, GITHUB_SHA } = env
+const { RUNNER_TEMP, COMPILER, VARIANT, GITHUB_SHA } = env
 const root = join(RUNNER_TEMP, 'mdtensor-ci')
 const tmp = mkdtempSync(join(RUNNER_TEMP, 'prepare-ci-'))
 const caches = ['downloads', 'repos', 'build']
-const start = Date.now()
 const output = (key, value) => appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`)
 const exec = promisify(execFile)
 const dockerEnv = { ...env, DOCKER_CONFIG: tmp }
@@ -56,7 +55,6 @@ function reset(name) {
 }
 
 async function restore(name, key, prefix = '') {
-  const t = Date.now()
   const file = join(tmp, name)
   writeFileSync(file, '')
   await run(process.execPath, [join(tmp, 'restore.mjs')], {
@@ -67,15 +65,13 @@ async function restore(name, key, prefix = '') {
   const matched = readFileSync(file, 'utf8').match(/^cache-matched-key<<[^\n]+\n([^\n]+)/m)?.[1]
   const partial = prefix && matched?.startsWith(prefix)
   if (matched !== key && !partial) reset(name)
-  const ms = Date.now() - t
-  console.log(`${name}: ${matched === key ? 'exact' : partial ? 'partial' : 'miss'} (${ms} ms)`)
-  return { name, key, hit: matched === key, ms }
+  console.log(`${name}: ${matched === key ? 'exact' : partial ? 'partial' : 'miss'}`)
+  return { name, key, hit: matched === key }
 }
 
-async function restoreAll(recipe, strategy, digest) {
-  const begin = Date.now()
+async function restoreAll(recipe, digest) {
   const base = `v3-${env.RUNNER_OS}-${env.RUNNER_ARCH}-${recipe}-${env.DEPS}`
-  const tool = `${base}-${strategy}-${COMPILER}-${digest.slice(7)}`
+  const tool = `${base}-${COMPILER}-${digest.slice(7)}`
   const build = `bazel-build-${tool}-${VARIANT}-`
   const results = await Promise.allSettled([
     restore('downloads', `bazel-downloads-${base}`),
@@ -84,7 +80,7 @@ async function restoreAll(recipe, strategy, digest) {
   ])
   // Join every extractor before a retry, fallback or test can reuse its path.
   for (const r of results) if (r.status === 'rejected') throw r.reason
-  return { begin, end: Date.now(), entries: results.map(r => r.value) }
+  return results.map(r => r.value)
 }
 
 async function inspect(tag) {
@@ -97,10 +93,8 @@ async function inspect(tag) {
   }
 }
 
-async function prepare(plan, strategy, client) {
-  const local = strategy === 'local'
-  const tag = local ? 'mdtensor-ci:local' : plan[strategy]
-  if (local) strategy = 'cache'
+async function prepare(plan, client, local = false) {
+  const tag = local ? 'mdtensor-ci:local' : plan.tag
   // Pin the pull to the same manifest used for the cache key, even on a
   // concurrent republish. If inspection fails, read the digest after the pull.
   const digest = local ? null : await inspect(tag)
@@ -114,35 +108,26 @@ async function prepare(plan, strategy, client) {
     if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Invalid local image ID')
     const manifest = manifests?.find(x => x.startsWith(repo + '@sha256:'))?.split('@')[1]
     console.log(`Using ${tag} (${image})`)
-    return { image, ready: Date.now(), identity: local ? image : manifest || image }
+    return { image, identity: local ? image : manifest || image }
   }
   const pending = pull()
   const [image, cache] = await Promise.allSettled([pending, (async () => {
-    if (PHASE === 'cold') return null
     const error = await client
     if (error) throw error
-    return restoreAll(plan.recipe, strategy, digest || (await pending).identity)
+    return restoreAll(plan.recipe, digest || (await pending).identity)
   })()])
   if (image.status === 'rejected') {
-    if (PHASE !== 'ci' || local) throw image.reason
-    console.warn(`::warning::${tag} unavailable. Discarding its caches and trying fallback.`)
+    if (local) throw image.reason
+    console.warn(`::warning::${tag} unavailable. Building the same target locally.`)
     caches.forEach(reset)
     return null
   }
   if (cache.status === 'rejected') {
-    if (PHASE !== 'ci') throw cache.reason
     console.warn(`::warning::Cache restore unavailable (${cache.reason.message}). Testing without caches.`)
     caches.forEach(reset)
   }
-  const { ready } = image.value
   output('image', image.value.image)
-  output('strategy', strategy)
-  output('start', start)
-  output('ready', ready)
-  output('restore_start', cache.value?.begin ?? ready)
-  output('restored', cache.value?.end ?? ready)
-  output('repo_ms', cache.value?.entries.find(r => r.name === 'repos').ms ?? 0)
-  for (const { name, key, hit } of cache.value?.entries ?? []) {
+  for (const { name, key, hit } of cache.value ?? []) {
     output(name, key)
     output(name + '_hit', hit)
   }
@@ -151,20 +136,10 @@ async function prepare(plan, strategy, client) {
 
 try {
   caches.forEach(reset)
-  mkdirSync(join(root, 'profiles'), { recursive: true })
   await run('bash', ['.github/ci/images.sh', 'plan'], { ...dockerEnv, GH_TOKEN: token })
   const plan = JSON.parse(readFileSync(join(tmp, 'plan.json')))
-  const requested = COMPILER === 'clang' ? env.LLVM_SOURCE : 'cache'
-  if (!['cache', 'image', 'slim'].includes(requested)) throw new Error('Unknown LLVM source')
-  const client = PHASE === 'cold' ? null : cacheClient().catch(error => error)
-  const choices = [requested]
-  if (PHASE === 'ci') {
-    if (requested === 'slim') choices.push('image')
-    choices.push('local')
-  }
-  for (const strategy of choices) {
-    if (await prepare(plan, strategy, client)) break
-  }
+  const client = cacheClient().catch(error => error)
+  if (!await prepare(plan, client)) await prepare(plan, client, true)
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

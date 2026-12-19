@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Extract the Linux x86-64 Clang opt runtime for //tests/... from the full image.
-# Coverage, split DWARF, sanitizers and LLVM development files stay in the full image.
+# Select the Linux x86-64 Clang opt runtime for //tests/... from the pinned release.
 set -euo pipefail
 export LC_ALL=C
 root=$(realpath "$1")
@@ -53,4 +52,3 @@ for tool in "${tools[@]}"; do
         fi
     done < <(awk '$2 == "=>" && $3 ~ /^\// {print $3}' <<< "$deps")
 done
-du -sh "$root" "$out"

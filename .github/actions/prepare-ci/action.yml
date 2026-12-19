@@ -3,18 +3,6 @@ description: Pull an immutable CI image and restore independent Bazel caches in 
 outputs:
   image:
     description: Local Docker image ID
-  strategy:
-    description: Effective toolchain after fallback
-  start:
-    description: Start of preparation in milliseconds
-  ready:
-    description: Time the image became usable in milliseconds
-  restore_start:
-    description: Start of concurrent cache restores in milliseconds
-  restored:
-    description: End of all cache restores in milliseconds
-  repo_ms:
-    description: External repository restore duration in milliseconds
   downloads:
     description: Primary key for downloads
   downloads_hit:

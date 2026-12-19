@@ -6,7 +6,6 @@ on:
     paths:
       - .github/ci/Dockerfile
       - .github/ci/images.sh
-      - .github/ci/slim.Dockerfile
       - .github/ci/slim-llvm.sh
       - .github/workflows/ci-images.yml
       - MODULE.bazel
@@ -30,7 +29,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Build CI images and test the slim toolchain before publishing
+      - name: Build and publish GCC and Slim LLVM images
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/ci/images.sh publish

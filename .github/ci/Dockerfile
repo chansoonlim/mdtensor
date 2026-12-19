@@ -53,13 +53,20 @@ RUN name="LLVM-${LLVM_VERSION}-Linux-X64" && \
         "$name/include" "$name/lib" \
         "$name/bin/clang" "$name/bin/clang++" "$name/bin/clang-cpp" \
         "$name/bin/clang-${LLVM_VERSION%%.*}" "$name/bin/ld.lld" "$name/bin/lld" \
-        "$name/bin/llvm-ar" "$name/bin/llvm-cov" "$name/bin/llvm-dwp" \
-        "$name/bin/llvm-nm" "$name/bin/llvm-objcopy" "$name/bin/llvm-objdump" \
-        "$name/bin/llvm-profdata" "$name/bin/llvm-ranlib" "$name/bin/llvm-strip" && \
+        "$name/bin/llvm-ar" "$name/bin/llvm-ranlib" "$name/bin/llvm-strip" \
+        "$name/bin/llvm-nm" "$name/bin/llvm-objcopy" && \
     rm llvm.tar.xz
 
-FROM base AS llvm
-COPY --from=unpack /opt/llvm /opt/llvm
+# Resolve shared libraries in the same environment as the final image.
+# Mount the unpacked distribution only while selecting runtime files.
+FROM base AS trim
+ARG LLVM_VERSION
+COPY slim-llvm.sh /tmp/slim-llvm.sh
+RUN --mount=type=bind,from=unpack,source=/opt/llvm,target=/opt/llvm \
+    bash /tmp/slim-llvm.sh /opt/llvm /runtime "$LLVM_VERSION"
+
+FROM base AS slim
+COPY --from=trim /runtime/ /opt/llvm/
 ARG LLVM_VERSION
 # Exercise the driver, linker and C++ runtime without changing the host PATH.
 RUN /opt/llvm/bin/clang++ --version | grep -F "clang version $LLVM_VERSION" && \

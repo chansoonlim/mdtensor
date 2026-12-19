@@ -42,8 +42,4 @@ jobs:
         with:
           compiler: ${{ matrix.compiler }}
           mode: ${{ matrix.mode }}
-          # The existing image setting prefers slim. Use full to opt out.
-          llvm: >-
-            ${{ (vars.MDTENSOR_LLVM == 'image' || vars.MDTENSOR_LLVM == 'slim') && 'slim'
-                || vars.MDTENSOR_LLVM == 'full' && 'image' || 'cache' }}
           headers: modular

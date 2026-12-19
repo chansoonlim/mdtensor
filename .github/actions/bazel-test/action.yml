@@ -1,5 +1,5 @@
 name: Test mdtensor with Bazel
-description: Run the test suite in the CI image and collect a Bazel profile.
+description: Run the test suite with GCC or Slim LLVM and reuse Bazel caches.
 inputs:
   compiler:
     description: gcc or clang
@@ -10,12 +10,6 @@ inputs:
   headers:
     description: modular or single
     required: true
-  llvm:
-    description: cache (Bazel), image (full LLVM) or slim (CI runtime only)
-    default: cache
-  phase:
-    description: ci for normal tests, prime/warm/cold for the manual comparison
-    default: ci
 
 runs:
   using: composite
@@ -25,98 +19,38 @@ runs:
       uses: ./.github/actions/prepare-ci
       env:
         GH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
-        LLVM_SOURCE: ${{ inputs.llvm }}
         DEPS: ${{ hashFiles('.bazelrc', '.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}
         COMPILER: ${{ inputs.compiler }}
         VARIANT: ${{ inputs.headers }}-${{ inputs.mode }}
-        PHASE: ${{ inputs.phase }}
 
     - name: Test inside the CI container
-      id: test
       shell: bash
       env:
         IMAGE: ${{ steps.prep.outputs.image }}
-        LLVM_SOURCE: ${{ steps.prep.outputs.strategy }}
         CI_COMPILER: ${{ inputs.compiler }}
         CI_MODE: ${{ inputs.mode }}
         CI_HEADERS: ${{ inputs.headers }}
       run: |
-        echo "start=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
         docker run --rm --init \
           --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
           --mount "type=bind,source=$RUNNER_TEMP/mdtensor-ci,target=/ci" \
           --workdir /workspaces/mdtensor \
-          --env CI_COMPILER --env CI_MODE --env CI_HEADERS --env LLVM_SOURCE \
-          "$IMAGE" bash .github/ci/test.sh 2>&1 | tee "$RUNNER_TEMP/mdtensor-ci/test.log"
-        echo "end=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
+          --env CI_COMPILER --env CI_MODE --env CI_HEADERS \
+          "$IMAGE" bash .github/ci/test.sh
 
-    - name: Restore ownership and report cache sizes
-      if: always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
+    # Only main pushes populate caches. Modular opt owns the shared
+    # repositories for each compiler, and GCC owns the common downloads.
+    - name: Restore cache ownership
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       shell: bash
       run: |
         cd "$RUNNER_TEMP/mdtensor-ci"
-        sudo chown -hR "$(id -u):$(id -g)" downloads repos build profiles
-        du -sh downloads repos build profiles
-        df -h .
-
-    - name: Record comparison measurements
-      if: inputs.phase == 'warm' || inputs.phase == 'cold'
-      shell: bash
-      env:
-        IMAGE: ${{ steps.prep.outputs.image }}
-        LLVM_SOURCE: ${{ steps.prep.outputs.strategy }}
-        PHASE: ${{ inputs.phase }}
-        HEADERS: ${{ inputs.headers }}
-        CACHE_HITS: ${{ steps.prep.outputs.repos_hit }},${{ steps.prep.outputs.downloads_hit }},${{ steps.prep.outputs.build_hit }}
-        START: ${{ steps.prep.outputs.start }}
-        READY: ${{ steps.prep.outputs.ready }}
-        RESTORE_START: ${{ steps.prep.outputs.restore_start }}
-        RESTORED: ${{ steps.prep.outputs.restored }}
-        REPO_MS: ${{ steps.prep.outputs.repo_ms }}
-        TEST_START: ${{ steps.test.outputs.start }}
-        END: ${{ steps.test.outputs.end }}
-      run: python3 .github/ci/compare.py record "$RUNNER_TEMP/mdtensor-ci"
-
-    - name: Upload Bazel profile
-      if: always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
-      continue-on-error: ${{ inputs.phase == 'ci' }}
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: bazel-profile-${{ inputs.headers }}-${{ inputs.compiler }}-${{ inputs.mode }}-${{ inputs.phase }}-${{ steps.prep.outputs.strategy }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/mdtensor-ci/profiles/
-        compression-level: 0
-        retention-days: 7
-        if-no-files-found: warn
-
-    - name: Select cache writers
-      id: keys
-      shell: bash
-      env:
-        STRATEGY: ${{ steps.prep.outputs.strategy }}
-        COMPILER: ${{ inputs.compiler }}
-        VARIANT: ${{ inputs.headers }}-${{ inputs.mode }}
-        PHASE: ${{ inputs.phase }}
-      run: |
-        {
-          if [[ $GITHUB_REF == refs/heads/main ]]; then
-            if [[ $GITHUB_EVENT_NAME == push && $PHASE == ci ]]; then
-              echo 'save=true'
-              if [[ $VARIANT == modular-opt ]]; then
-                echo 'shared=true'
-                if [[ $COMPILER == gcc ]]; then echo 'common=true'; fi
-              fi
-            elif [[ $GITHUB_EVENT_NAME == workflow_dispatch && $PHASE == prime ]]; then
-              echo 'save=true'
-              echo 'shared=true'
-              # Never save the large LLVM tarball as a common download.
-              if [[ $STRATEGY == image ]]; then echo 'common=true'; fi
-            fi
-          fi
-        } >> "$GITHUB_OUTPUT"
+        sudo chown -hR "$(id -u):$(id -g)" downloads repos build
 
     - name: Save repository downloads
       if: >-
-        success() && steps.keys.outputs.common == 'true'
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && inputs.headers == 'modular' && inputs.mode == 'opt' && inputs.compiler == 'gcc'
         && steps.prep.outputs.downloads != '' && steps.prep.outputs.downloads_hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -125,7 +59,8 @@ runs:
 
     - name: Save prepared external repositories
       if: >-
-        success() && steps.keys.outputs.shared == 'true'
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && inputs.headers == 'modular' && inputs.mode == 'opt'
         && steps.prep.outputs.repos != '' && steps.prep.outputs.repos_hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -134,7 +69,7 @@ runs:
 
     - name: Save Bazel action results
       if: >-
-        success() && steps.keys.outputs.save == 'true'
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
         && steps.prep.outputs.build != '' && steps.prep.outputs.build_hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
