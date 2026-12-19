@@ -11469,7 +11469,9 @@ template <core::extents_c... ins_t>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 
@@ -11660,6 +11662,15 @@ template <typename in_t>
     return str + "]";
 }
 
+namespace operators {
+
+template <typename in_t>
+    requires(core::md_c<in_t> || core::extents_c<in_t>)
+inline std::ostream &operator<<(std::ostream &os, const in_t &in) {
+    return os << mdtensor::to_string(in);
+}
+
+} // namespace operators
 } // namespace mdtensor
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/to_string.hpp
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/util/util.hpp
