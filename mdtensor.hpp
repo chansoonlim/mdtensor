@@ -2387,6 +2387,11 @@ using linalg_calc_type_t =
                             (bool_c<calc_type_t<void, Ts>> || ...)),
                        double, calc_type_t<dtype, Ts...>>;
 
+// True division uses double for integral input pairs, including small types.
+template <typename dtype, typename L, typename R>
+using divide_calc_type_t = std::conditional_t<
+    integral_c<calc_type_t<dtype, L, R>>, double, calc_type_t<dtype, L, R>>;
+
 // Shift operations use an int8 loop for a pair of Boolean operands.
 template <typename L, typename R>
 using shift_calc_type_t =
@@ -3337,6 +3342,19 @@ concept same_kind_cast_c =
      (integral_c<From> && !bool_c<To> &&
       (std::is_unsigned_v<From> || std::is_signed_v<To>)));
 
+template <typename T>
+concept floating_ufunc_dtype_c =
+    ufunc_dtype_c<T> && (std::is_void_v<T> || floating_c<T>);
+
+// Check each operand separately. A missing clip bound has no element type.
+template <typename In, typename D>
+concept ufunc_castable_input_c =
+    nullopt_t_c<In> || same_kind_cast_c<calc_type_t<void, In>, D>;
+
+template <typename D, typename... In>
+concept ufunc_inputs_c =
+    std::is_void_v<D> || (ufunc_castable_input_c<In, D> && ...);
+
 // Compound assignment must satisfy the same precision rule as resolve_output.
 template <typename out_t, typename result_t>
 concept ufunc_assignable_c =
@@ -3893,6 +3911,123 @@ template <CopyMode copy = CopyMode::AUTO>
 } // namespace mdtensor::core
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/reshape.hpp
 //END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/manipulation/manipulation.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/elementwise.hpp
+/**
+ * @file
+ * @brief Shared execution of built-in masked, single-output scalar kernels.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+#include <cstdint>
+#include <tuple>
+#include <utility>
+
+
+namespace mdtensor::core::detail {
+
+[[nodiscard]] constexpr bool where_enabled(const auto &mask) noexcept {
+    if constexpr (nullopt_t_c<decltype(mask)>) {
+        return true;
+    } else {
+        return static_cast<bool>(mask);
+    }
+}
+
+// Only built-in kernels that read their inputs before writing the result
+// may use elementwise_batch's same-mapping alias optimization.
+template <typename Result, Backend backend, AliasMode mode,
+          typename Kernel, typename Out, typename Where, typename... In>
+[[nodiscard]] constexpr auto apply_elementwise(
+    Kernel kernel, Out &&out, const Where &where, const In &...in) {
+    // Keep the original evaluation order. The tuple holds scalar snapshots
+    // or non-owning views, never copies of the input tensors.
+    const auto inputs = std::tuple{core::ufunc_input(in)...};
+    const auto mask = core::ufunc_input(where);
+    constexpr auto policy = alias_mode_v<Out, mode>;
+
+    return std::apply(
+        [&](const auto &...xs) {
+            auto result = resolve_broadcasted_output<Result>(
+                forward_output<Out>(out), extents<std::uint8_t>{},
+                xs..., mask, out);
+
+            // Check shape before skipping overlap staging. A supplied
+            // destination already holds all of the masked-off values.
+            if constexpr (!nullopt_t_c<Out> && arithmetic_c<decltype(mask)> &&
+                          policy != AliasMode::ALWAYS_COPY) {
+                if (!where_enabled(mask)) {
+                    return result;
+                }
+            }
+
+            // The last two arguments are always the output and the mask.
+            using roles = std::integer_sequence<
+                bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
+            elementwise_batch<backend, policy, true>(
+                kernel, roles{}, xs..., result, mask);
+            return result;
+        },
+        inputs);
+}
+
+} // namespace mdtensor::core::detail
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/elementwise.hpp
+//BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/operators.hpp
+/**
+ * @file
+ * @brief Shared constraints and in-place dispatch for element-wise operators.
+ *
+ * @copyright
+ * SPDX-License-Identifier: Apache-2.0
+ * See README and LICENSE files for full attribution details.
+ */
+
+
+
+namespace mdtensor::operators::detail {
+
+// At least one operand must be a tensor, even with the operators in scope.
+template <typename L, typename R>
+concept binary_operands_c =
+    core::arithmetic_tensor_c<L> && core::arithmetic_tensor_c<R> &&
+    (core::md_c<L> || core::md_c<R>);
+
+template <typename L, typename R>
+concept bitwise_operands_c =
+    binary_operands_c<L, R> && core::integral_tensor_c<L> &&
+    core::integral_tensor_c<R> &&
+    core::integral_c<core::calc_type_t<void, L, R>>;
+
+template <typename T>
+concept unary_numeric_c =
+    core::arithmetic_md_c<T> && !core::bool_c<typename T::value_type>;
+
+template <typename L, typename R>
+concept compound_assignable_c =
+    core::arithmetic_md_c<L> && core::arithmetic_tensor_c<R> &&
+    core::ufunc_assignable_c<L, core::calc_type_t<void, L, R>>;
+
+// Each adapter invokes its named operation directly with an explicit output.
+// Ordinary lvalues return the original object by reference. A temporary policy
+// wrapper must return the operation's view by value, keeping its alias policy.
+template <typename Operation>
+constexpr auto compound_assignment(Operation op) {
+    return [op](auto &lhs, const auto &rhs) -> decltype(auto) {
+        if constexpr (core::alias_output_c<decltype(lhs)>) {
+            return op(lhs.view, rhs, lhs);
+        } else {
+            static_cast<void>(op(lhs, rhs, lhs));
+            return (lhs);
+        }
+    };
+}
+
+} // namespace mdtensor::operators::detail
+//END_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/ufunc/operators.hpp
 
 namespace mdtensor {
 
@@ -4032,10 +4167,8 @@ bitwise_and_ufunc(const core::integral_c auto &in1,
                   const core::integral_c auto &in2,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::bit_and<calc_t>{}(in1, in2);
@@ -4045,49 +4178,42 @@ bitwise_and_ufunc(const core::integral_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 bitwise_and(const core::integral_tensor_c auto &in1,
             const core::integral_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
             const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<void, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<void, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::bitwise_and_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
-             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
+inline constexpr auto bitwise_and_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::bitwise_and(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::bitwise_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator&(const in1_t &in1, const in2_t &in2) {
     return mdtensor::bitwise_and(in1, in2);
 }
 
 template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+    requires detail::compound_assignable_c<in1_t, in2_t>
 constexpr in1_t &operator&=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::bitwise_and(in1, in2, in1));
-    return in1;
+    return detail::bitwise_and_assign(in1, in2);
 }
 
 } // namespace operators
@@ -4097,7 +4223,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator&=(v, r); }
 constexpr auto operator&=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::bitwise_and(out.view, rhs, out);
+    return operators::detail::bitwise_and_assign(out, rhs);
 }
 
 } // namespace core
@@ -4129,10 +4255,8 @@ constexpr void
 bitwise_or_ufunc(const core::integral_c auto &in1,
                  const core::integral_c auto &in2, core::arithmetic_c auto &out,
                  const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::bit_or<calc_t>{}(in1, in2);
@@ -4142,48 +4266,41 @@ bitwise_or_ufunc(const core::integral_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto bitwise_or(const core::integral_tensor_c auto &in1,
                                         const core::integral_tensor_c auto &in2,
                                         out_t &&out = out_t{std::nullopt},
                                         const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<void, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<void, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::bitwise_or_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
-             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
+inline constexpr auto bitwise_or_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::bitwise_or(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::bitwise_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator|(const in1_t &in1, const in2_t &in2) {
     return mdtensor::bitwise_or(in1, in2);
 }
 
 template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+    requires detail::compound_assignable_c<in1_t, in2_t>
 constexpr in1_t &operator|=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::bitwise_or(in1, in2, in1));
-    return in1;
+    return detail::bitwise_or_assign(in1, in2);
 }
 
 } // namespace operators
@@ -4193,7 +4310,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator|=(v, r); }
 constexpr auto operator|=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::bitwise_or(out.view, rhs, out);
+    return operators::detail::bitwise_or_assign(out, rhs);
 }
 
 } // namespace core
@@ -4226,10 +4343,8 @@ bitwise_xor_ufunc(const core::integral_c auto &in1,
                   const core::integral_c auto &in2,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::bit_xor<calc_t>{}(in1, in2);
@@ -4239,49 +4354,42 @@ bitwise_xor_ufunc(const core::integral_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 bitwise_xor(const core::integral_tensor_c auto &in1,
             const core::integral_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
             const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<void, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<void, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::bitwise_xor_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
-             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
+inline constexpr auto bitwise_xor_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::bitwise_xor(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::bitwise_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator^(const in1_t &in1, const in2_t &in2) {
     return mdtensor::bitwise_xor(in1, in2);
 }
 
 template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+    requires detail::compound_assignable_c<in1_t, in2_t>
 constexpr in1_t &operator^=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::bitwise_xor(in1, in2, in1));
-    return in1;
+    return detail::bitwise_xor_assign(in1, in2);
 }
 
 } // namespace operators
@@ -4291,7 +4399,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator^=(v, r); }
 constexpr auto operator^=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::bitwise_xor(out.view, rhs, out);
+    return operators::detail::bitwise_xor_assign(out, rhs);
 }
 
 } // namespace core
@@ -4322,10 +4430,8 @@ template <core::integral_c calc_t>
 constexpr void
 invert_ufunc(const core::integral_c auto &in, core::arithmetic_c auto &out,
              const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     if constexpr (core::bool_c<calc_t>) {
@@ -4340,25 +4446,17 @@ invert_ufunc(const core::integral_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto invert(const core::integral_tensor_c auto &in,
                                     out_t &&out = out_t{std::nullopt},
-                                    const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<void, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                    const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, core::calc_type_t<void, decltype(in)>>
+{
+    using calc_t = core::calc_type_t<void, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::invert_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 namespace operators {
@@ -4397,10 +4495,8 @@ constexpr void
 left_shift_ufunc(const core::integral_c auto &in1,
                  const core::integral_c auto &in2, core::arithmetic_c auto &out,
                  const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     using bits_t = std::make_unsigned_t<calc_t>;
@@ -4418,38 +4514,33 @@ left_shift_ufunc(const core::integral_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto left_shift(const core::integral_tensor_c auto &in1,
                                         const core::integral_tensor_c auto &in2,
                                         out_t &&out = out_t{std::nullopt},
                                         const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::shift_calc_type_t<decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::shift_calc_type_t<decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::shift_calc_type_t<decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::left_shift_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
-             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
+inline constexpr auto left_shift_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::left_shift(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::bitwise_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator<<(const in1_t &in1, const in2_t &in2) {
     return mdtensor::left_shift(in1, in2);
 }
@@ -4458,8 +4549,7 @@ template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
     requires core::ufunc_assignable_c<in1_t,
                                       core::shift_calc_type_t<in1_t, in2_t>>
 constexpr in1_t &operator<<=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::left_shift(in1, in2, in1));
-    return in1;
+    return detail::left_shift_assign(in1, in2);
 }
 
 } // namespace operators
@@ -4470,7 +4560,7 @@ template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator<<=(v, r); }
 constexpr auto operator<<=(const alias_output<Mode, View> &out,
                            const Rhs &rhs) {
-    return mdtensor::left_shift(out.view, rhs, out);
+    return operators::detail::left_shift_assign(out, rhs);
 }
 
 } // namespace core
@@ -4504,10 +4594,8 @@ right_shift_ufunc(const core::integral_c auto &in1,
                   const core::integral_c auto &in2,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     using bits_t = std::make_unsigned_t<calc_t>;
@@ -4527,39 +4615,34 @@ right_shift_ufunc(const core::integral_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 right_shift(const core::integral_tensor_c auto &in1,
             const core::integral_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
             const where_t &where = std::nullopt)
     requires core::integral_c<
-        core::calc_type_t<void, decltype(in1), decltype(in2)>>
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::shift_calc_type_t<decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::shift_calc_type_t<decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::shift_calc_type_t<decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::right_shift_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::integral_tensor_c in1_t, core::integral_tensor_c in2_t>
-    requires((core::integral_md_c<in1_t> || core::integral_md_c<in2_t>) &&
-             core::integral_c<core::calc_type_t<void, in1_t, in2_t>>)
+inline constexpr auto right_shift_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::right_shift(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::bitwise_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator>>(const in1_t &in1, const in2_t &in2) {
     return mdtensor::right_shift(in1, in2);
 }
@@ -4568,8 +4651,7 @@ template <core::integral_md_c in1_t, core::integral_tensor_c in2_t>
     requires core::ufunc_assignable_c<in1_t,
                                       core::shift_calc_type_t<in1_t, in2_t>>
 constexpr in1_t &operator>>=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::right_shift(in1, in2, in1));
-    return in1;
+    return detail::right_shift_assign(in1, in2);
 }
 
 } // namespace operators
@@ -4580,7 +4662,7 @@ template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator>>=(v, r); }
 constexpr auto operator>>=(const alias_output<Mode, View> &out,
                            const Rhs &rhs) {
-    return mdtensor::right_shift(out.view, rhs, out);
+    return operators::detail::right_shift_assign(out, rhs);
 }
 
 } // namespace core
@@ -5614,10 +5696,8 @@ template <core::floating_c calc_t>
 constexpr void
 sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const calc_t x = static_cast<calc_t>(in);
@@ -5637,7 +5717,7 @@ sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
+template <core::floating_ufunc_dtype_c dtype = void,
           core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t,
@@ -5645,25 +5725,13 @@ template <core::ufunc_dtype_c dtype = void,
 [[nodiscard]] constexpr auto sqrt(const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
                                   const where_t &where = std::nullopt)
-    requires (std::is_void_v<dtype> || core::floating_c<dtype>) &&
-             core::ufunc_output_c<
-                 out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
 {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::sqrt_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -5889,10 +5957,8 @@ constexpr void
 add_ufunc(const core::arithmetic_c auto &in1,
           const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -5923,47 +5989,34 @@ template <core::ufunc_dtype_c dtype = void,
                                  const core::arithmetic_tensor_c auto &in2,
                                  out_t &&out = out_t{std::nullopt},
                                  const where_t &where = std::nullopt)
-    requires (std::is_void_v<dtype> ||
-              (core::same_kind_cast_c<core::calc_type_t<void, decltype(in1)>,
-                                      dtype> &&
-               core::same_kind_cast_c<core::calc_type_t<void, decltype(in2)>,
-                                      dtype>)) &&
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
              core::ufunc_output_c<
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::add_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+inline constexpr auto add_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::add(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator+(const in1_t &in1, const in2_t &in2) {
     return mdtensor::add(in1, in2);
 }
 
-template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+template <typename in1_t, typename in2_t>
+    requires detail::compound_assignable_c<in1_t, in2_t>
 constexpr in1_t &operator+=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::add(in1, in2, in1));
-    return in1;
+    return detail::add_assign(in1, in2);
 }
 
 } // namespace operators
@@ -5973,7 +6026,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator+=(v, r); }
 constexpr auto operator+=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::add(out.view, rhs, out);
+    return operators::detail::add_assign(out, rhs);
 }
 
 } // namespace core
@@ -6004,10 +6057,8 @@ constexpr void
 multiply_ufunc(const core::arithmetic_c auto &in1,
                const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -6030,46 +6081,51 @@ multiply_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+namespace detail {
+
+// dot has its own calculation type, including for scalar operands.
+template <typename T> inline constexpr auto multiply_kernel =
+    [](auto &&...elems) { ufunc::multiply_ufunc<T>(elems...); };
+
+} // namespace detail
+
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto multiply(const core::arithmetic_tensor_c auto &in1,
                                       const core::arithmetic_tensor_c auto &in2,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
-        [](auto &&...elems) { ufunc::multiply_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
+        detail::multiply_kernel<calc_t>, std::forward<out_t>(out), where, in1,
+        in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+inline constexpr auto multiply_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::multiply(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator*(const in1_t &in1, const in2_t &in2) {
     return mdtensor::multiply(in1, in2);
 }
 
-template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+template <typename in1_t, typename in2_t>
+    requires detail::compound_assignable_c<in1_t, in2_t>
 constexpr in1_t &operator*=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::multiply(in1, in2, in1));
-    return in1;
+    return detail::multiply_assign(in1, in2);
 }
 
 } // namespace operators
@@ -6079,7 +6135,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator*=(v, r); }
 constexpr auto operator*=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::multiply(out.view, rhs, out);
+    return operators::detail::multiply_assign(out, rhs);
 }
 
 } // namespace core
@@ -6180,7 +6236,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         auto result = core::resolve_output<calc_t>(
             core::forward_output<out_t>(out), shape);
 
-        static_cast<void>(multiply<calc_t, backend, policy>(a, b, result));
+        // Use dot's calculation type just as the contraction path below does.
+        static_cast<void>(
+            core::detail::apply_elementwise<calc_t, backend, policy>(
+                mdtensor::detail::multiply_kernel<calc_t>, result,
+                std::nullopt, a, b));
 
         return result;
 
@@ -6329,10 +6389,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto value = static_cast<calc_t>(in);
@@ -6358,27 +6416,21 @@ absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto absolute(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::absolute_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -7622,10 +7674,8 @@ logical_and_ufunc(const core::arithmetic_c auto &in1,
                   const core::arithmetic_c auto &in2,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = static_cast<bool>(in1) && static_cast<bool>(in2);
@@ -7635,26 +7685,18 @@ logical_and_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_and(const core::arithmetic_tensor_c auto &in1,
             const core::arithmetic_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
-            const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+            const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::logical_and_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -7776,10 +7818,8 @@ namespace ufunc {
 constexpr void
 isinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
             const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     using limits = std::numeric_limits<std::remove_cvref_t<decltype(in)>>;
@@ -7799,23 +7839,16 @@ isinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isinf(const core::arithmetic_tensor_c auto &in,
                                    out_t &&out = out_t{std::nullopt},
-                                   const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                   const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isinf_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -7896,10 +7929,8 @@ namespace ufunc {
 constexpr void
 isnan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
             const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = mdtensor::detail::is_nan(in);
@@ -7909,23 +7940,16 @@ isnan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isnan(const core::arithmetic_tensor_c auto &in,
                                    out_t &&out = out_t{std::nullopt},
-                                   const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                   const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isnan_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -8155,10 +8179,8 @@ logical_or_ufunc(const core::arithmetic_c auto &in1,
                  const core::arithmetic_c auto &in2,
                  core::arithmetic_c auto &out,
                  const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = static_cast<bool>(in1) || static_cast<bool>(in2);
@@ -8168,26 +8190,18 @@ logical_or_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_or(const core::arithmetic_tensor_c auto &in1,
            const core::arithmetic_tensor_c auto &in2,
            out_t &&out = out_t{std::nullopt},
-           const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+           const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::logical_or_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -8381,10 +8395,8 @@ constexpr void
 equal_ufunc(const core::arithmetic_c auto &in1,
             const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
             const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_equal(in1, in2);
@@ -8394,31 +8406,23 @@ equal_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto equal(const core::arithmetic_tensor_c auto &in1,
                                    const core::arithmetic_tensor_c auto &in2,
                                    out_t &&out = out_t{std::nullopt},
-                                   const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                   const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::equal_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator==(const in1_t &in1, const in2_t &in2) {
     return mdtensor::equal(in1, in2);
 }
@@ -8449,10 +8453,8 @@ constexpr void
 greater_ufunc(const core::arithmetic_c auto &in1,
               const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_greater(in1, in2);
@@ -8462,31 +8464,23 @@ greater_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto greater(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,
                                      out_t &&out = out_t{std::nullopt},
-                                     const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                     const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator>(const in1_t &in1, const in2_t &in2) {
     return mdtensor::greater(in1, in2);
 }
@@ -8517,10 +8511,8 @@ constexpr void greater_equal_ufunc(
     const core::arithmetic_c auto &in1, const core::arithmetic_c auto &in2,
     core::arithmetic_c auto &out,
     const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_greater_equal(in1, in2);
@@ -8530,32 +8522,24 @@ constexpr void greater_equal_ufunc(
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 greater_equal(const core::arithmetic_tensor_c auto &in1,
               const core::arithmetic_tensor_c auto &in2,
               out_t &&out = out_t{std::nullopt},
-              const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+              const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::greater_equal_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator>=(const in1_t &in1, const in2_t &in2) {
     return mdtensor::greater_equal(in1, in2);
 }
@@ -8588,10 +8572,8 @@ namespace ufunc {
 constexpr void
 isfinite_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     if constexpr (core::integral_c<decltype(in)>) {
@@ -8610,23 +8592,16 @@ isfinite_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isfinite(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isfinite_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -8655,10 +8630,8 @@ namespace ufunc {
 constexpr void
 isneginf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     using limits = std::numeric_limits<std::remove_cvref_t<decltype(in)>>;
@@ -8675,23 +8648,16 @@ isneginf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isneginf(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isneginf_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -8720,10 +8686,8 @@ namespace ufunc {
 constexpr void
 isposinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     using limits = std::numeric_limits<std::remove_cvref_t<decltype(in)>>;
@@ -8740,23 +8704,16 @@ isposinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isposinf(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
-                                      const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                      const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::isposinf_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -8784,10 +8741,8 @@ constexpr void
 less_ufunc(const core::arithmetic_c auto &in1,
            const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_less(in1, in2);
@@ -8797,31 +8752,23 @@ less_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto less(const core::arithmetic_tensor_c auto &in1,
                                   const core::arithmetic_tensor_c auto &in2,
                                   out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                  const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::less_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator<(const in1_t &in1, const in2_t &in2) {
     return mdtensor::less(in1, in2);
 }
@@ -8853,10 +8800,8 @@ less_equal_ufunc(const core::arithmetic_c auto &in1,
                  const core::arithmetic_c auto &in2,
                  core::arithmetic_c auto &out,
                  const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_less_equal(in1, in2);
@@ -8866,32 +8811,24 @@ less_equal_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 less_equal(const core::arithmetic_tensor_c auto &in1,
            const core::arithmetic_tensor_c auto &in2,
            out_t &&out = out_t{std::nullopt},
-           const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+           const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::less_equal_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator<=(const in1_t &in1, const in2_t &in2) {
     return mdtensor::less_equal(in1, in2);
 }
@@ -8922,10 +8859,8 @@ constexpr void
 logical_not_ufunc(const core::arithmetic_c auto &in,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = !static_cast<bool>(in);
@@ -8935,24 +8870,17 @@ logical_not_ufunc(const core::arithmetic_c auto &in,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_not(const core::arithmetic_tensor_c auto &in,
             out_t &&out = out_t{std::nullopt},
-            const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+            const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::logical_not_ufunc(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 namespace operators {
@@ -8988,10 +8916,8 @@ logical_xor_ufunc(const core::arithmetic_c auto &in1,
                   const core::arithmetic_c auto &in2,
                   core::arithmetic_c auto &out,
                   const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = static_cast<bool>(in1) != static_cast<bool>(in2);
@@ -9001,26 +8927,18 @@ logical_xor_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_xor(const core::arithmetic_tensor_c auto &in1,
             const core::arithmetic_tensor_c auto &in2,
             out_t &&out = out_t{std::nullopt},
-            const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+            const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::logical_xor_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -9049,10 +8967,8 @@ not_equal_ufunc(const core::arithmetic_c auto &in1,
                 const core::arithmetic_c auto &in2,
                 core::arithmetic_c auto &out,
                 const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = core::cmp_not_equal(in1, in2);
@@ -9062,32 +8978,24 @@ not_equal_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 not_equal(const core::arithmetic_tensor_c auto &in1,
           const core::arithmetic_tensor_c auto &in2,
           out_t &&out = out_t{std::nullopt},
-          const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    auto out_md = core::resolve_broadcasted_output<bool>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+          const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, backend, mode>(
         [](auto &&...elems) { ufunc::not_equal_ufunc(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator!=(const in1_t &in1, const in2_t &in2) {
     return mdtensor::not_equal(in1, in2);
 }
@@ -9459,10 +9367,8 @@ constexpr void
 atan2_ufunc(const core::arithmetic_c auto &in1,
             const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
             const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::atan2(static_cast<calc_t>(in1), static_cast<calc_t>(in2));
@@ -9470,30 +9376,23 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto atan2(const core::arithmetic_tensor_c auto &in1,
                                    const core::arithmetic_tensor_c auto &in2,
                                    out_t &&out = out_t{std::nullopt},
-                                   const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
+                                   const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
     using calc_t =
-        core::floating_calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        core::floating_calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::atan2_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -9537,10 +9436,8 @@ constexpr void
 maximum_ufunc(const core::arithmetic_c auto &in1,
               const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -9559,30 +9456,23 @@ maximum_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto maximum(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,
                                      out_t &&out = out_t{std::nullopt},
-                                     const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                     const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::maximum_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -9611,10 +9501,8 @@ constexpr void
 minimum_ufunc(const core::arithmetic_c auto &in1,
               const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
               const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -9633,30 +9521,23 @@ minimum_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto minimum(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,
                                      out_t &&out = out_t{std::nullopt},
-                                     const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                     const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::minimum_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 } // namespace mdtensor
@@ -9672,10 +9553,8 @@ clip_ufunc(const core::arithmetic_c auto &in,
            const core::arithmetic_or_nullopt_t_c auto &max,
            core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     // Apply the limits in order so reversed bounds produce the upper limit.
@@ -9691,32 +9570,28 @@ clip_ufunc(const core::arithmetic_c auto &in,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename min_t = std::nullopt_t, typename max_t = std::nullopt_t,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          core::ufunc_optional_input_c min_t = std::nullopt_t,
+          core::ufunc_optional_input_c max_t = std::nullopt_t,
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 clip(const core::arithmetic_tensor_c auto &in, const min_t &min = std::nullopt,
      const max_t &max = std::nullopt, out_t &&out = out_t{std::nullopt},
-     const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto min_mds = core::ufunc_input(min);
-    const auto max_mds = core::ufunc_input(max);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds), decltype(min_mds),
-                                     decltype(max_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        min_mds, max_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+     const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in), min_t, max_t> &&
+             // With no bounds, NumPy uses positive, which has no bool loop.
+             (!(core::bool_c<dtype> && core::nullopt_t_c<min_t> &&
+                core::nullopt_t_c<max_t>)) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in), min_t, max_t>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in), min_t, max_t>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::clip_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, true, false, true>{}, in_mds,
-        min_mds, max_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in, min, max);
 }
 
 } // namespace mdtensor
@@ -9745,10 +9620,8 @@ template <core::floating_c calc_t>
 constexpr void
 cos_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::cos(static_cast<calc_t>(in));
@@ -9756,27 +9629,21 @@ cos_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto cos(const core::arithmetic_tensor_c auto &in,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                 const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::cos_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -9799,12 +9666,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
 namespace mdtensor {
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto deg2rad(const core::arithmetic_tensor_c auto &in,
                                      out_t &&out = out_t{std::nullopt},
-                                     const where_t &where = std::nullopt) {
+                                     const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
     using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
     constexpr calc_t D2R = std::numbers::pi_v<calc_t> / calc_t{180};
 
@@ -9839,10 +9711,8 @@ constexpr void
 divide_ufunc(const core::arithmetic_c auto &in1,
              const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
              const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = static_cast<calc_t>(in1) / static_cast<calc_t>(in2);
@@ -9850,49 +9720,44 @@ divide_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
-    requires(std::is_void_v<dtype> || core::floating_c<dtype>)
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto divide(const core::arithmetic_tensor_c auto &in1,
                                     const core::arithmetic_tensor_c auto &in2,
                                     out_t &&out = out_t{std::nullopt},
-                                    const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using common_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
+                                    const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
     using calc_t =
-        std::conditional_t<core::integral_c<common_t>, double, common_t>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+        core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::divide_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+inline constexpr auto divide_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::divide(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator/(const in1_t &in1, const in2_t &in2) {
     return mdtensor::divide(in1, in2);
 }
 
-template <core::floating_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires core::ufunc_assignable_c<in1_t,
-                                      core::calc_type_t<void, in1_t, in2_t>>
+template <typename in1_t, typename in2_t>
+    requires (core::floating_md_c<in1_t> &&
+             detail::compound_assignable_c<in1_t, in2_t>)
 constexpr in1_t &operator/=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::divide(in1, in2, in1));
-    return in1;
+    return detail::divide_assign(in1, in2);
 }
 
 } // namespace operators
@@ -9902,7 +9767,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator/=(v, r); }
 constexpr auto operator/=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::divide(out.view, rhs, out);
+    return operators::detail::divide_assign(out, rhs);
 }
 
 } // namespace core
@@ -10026,10 +9891,8 @@ template <core::floating_c calc_t>
 constexpr void
 log_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const calc_t x = static_cast<calc_t>(in);
@@ -10045,27 +9908,21 @@ log_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto log(const core::arithmetic_tensor_c auto &in,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                 const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::log_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -10501,10 +10358,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto value = static_cast<calc_t>(in);
@@ -10521,35 +10376,27 @@ negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto negative(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
-    requires(!core::bool_c<core::calc_type_t<dtype, decltype(in)>>)
+    requires core::ufunc_inputs_c<dtype, decltype(in)> &&
+             (!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::negative_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 namespace operators {
 
-template <core::arithmetic_md_c in_t>
-    requires(!core::bool_c<typename in_t::value_type>)
+template <detail::unary_numeric_c in_t>
 [[nodiscard]] constexpr auto operator-(const in_t &in) {
     return mdtensor::negative(in);
 }
@@ -10582,10 +10429,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 positive_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = static_cast<calc_t>(in);
@@ -10593,35 +10438,27 @@ positive_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto positive(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
-    requires(!core::bool_c<core::calc_type_t<dtype, decltype(in)>>)
+    requires core::ufunc_inputs_c<dtype, decltype(in)> &&
+             (!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::positive_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 namespace operators {
 
-template <core::arithmetic_md_c in_t>
-    requires(!core::bool_c<typename in_t::value_type>)
+template <detail::unary_numeric_c in_t>
 [[nodiscard]] constexpr auto operator+(const in_t &in) {
     return mdtensor::positive(in);
 }
@@ -10647,12 +10484,17 @@ template <core::arithmetic_md_c in_t>
 
 namespace mdtensor {
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto rad2deg(const core::arithmetic_tensor_c auto &in,
                                      out_t &&out = out_t{std::nullopt},
-                                     const where_t &where = std::nullopt) {
+                                     const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
     using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
     constexpr calc_t R2D = std::numbers::inv_pi_v<calc_t> * calc_t{180};
 
@@ -10731,10 +10573,8 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
                 const core::arithmetic_c auto &in2,
                 core::arithmetic_c auto &out,
                 const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -10771,38 +10611,36 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t,
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(std::is_void_v<dtype> || core::floating_c<dtype> ||
-             (core::integral_c<dtype> && !core::bool_c<dtype> &&
-              core::integral_tensor_c<in1_t> && core::integral_tensor_c<in2_t>))
+    requires (!core::bool_c<dtype>) &&
+             core::ufunc_inputs_c<dtype, in1_t, in2_t>
 [[nodiscard]] constexpr auto remainder(const in1_t &in1, const in2_t &in2,
                                        out_t &&out = out_t{std::nullopt},
-                                       const where_t &where = std::nullopt) {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
+                                       const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+{
     using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::remainder_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>)
+inline constexpr auto remainder_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::remainder(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires detail::binary_operands_c<in1_t, in2_t>
 [[nodiscard]] constexpr auto operator%(const in1_t &in1, const in2_t &in2) {
     return mdtensor::remainder(in1, in2);
 }
@@ -10811,8 +10649,7 @@ template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
     requires core::ufunc_assignable_c<
         in1_t, mdtensor::detail::remainder_calc_t<void, in1_t, in2_t>>
 constexpr in1_t &operator%=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::remainder(in1, in2, in1));
-    return in1;
+    return detail::remainder_assign(in1, in2);
 }
 
 } // namespace operators
@@ -10822,7 +10659,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator%=(v, r); }
 constexpr auto operator%=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::remainder(out.view, rhs, out);
+    return operators::detail::remainder_assign(out, rhs);
 }
 
 } // namespace core
@@ -10851,6 +10688,21 @@ namespace detail {
 // An explicit sign<void> already requests signed promotion for integers.
 struct default_sign_dtype {};
 
+template <typename D, typename In>
+concept sign_dtype_c =
+    std::same_as<D, default_sign_dtype> ||
+    (core::ufunc_dtype_c<D> && !core::bool_c<D> &&
+     (core::ufunc_inputs_c<D, In> ||
+      (core::floating_tensor_c<In> && std::signed_integral<D>)));
+
+template <typename D, typename In>
+using sign_calc_t = std::conditional_t<
+    std::same_as<D, default_sign_dtype>,
+    std::conditional_t<core::floating_tensor_c<In>, core::calc_type_t<void, In>,
+                       std::int8_t>,
+    std::conditional_t<std::is_void_v<D>, core::signed_calc_type_t<void, In>,
+                       std::remove_cv_t<D>>>;
+
 } // namespace detail
 
 namespace ufunc {
@@ -10859,10 +10711,8 @@ template <core::arithmetic_c calc_t>
 constexpr void
 sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
            const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     if constexpr (core::floating_c<decltype(in)>) {
@@ -10886,31 +10736,33 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 template <typename dtype = detail::default_sign_dtype,
           core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using default_t =
-        std::conditional_t<core::floating_tensor_c<decltype(in_mds)>, void,
-                           std::int8_t>;
-    using requested_t =
-        std::conditional_t<std::is_same_v<dtype, detail::default_sign_dtype>,
-                           default_t, dtype>;
-    using calc_t = core::signed_calc_type_t<requested_t, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
-        [](auto &&...elems) { ufunc::sign_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+                                  const where_t &where = std::nullopt)
+    requires detail::sign_dtype_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<
+                 out_t, detail::sign_calc_t<dtype, decltype(in)>>
+{
+    using calc_t = detail::sign_calc_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
+        [](const auto &x, auto &dst, const auto &mask) {
+            // An explicit NumPy loop casts before comparison. Keep fractional
+            // signs for the C++ floating-to-signed extension and avoid casting
+            // NaN to an integer. Default sign and sign<void> compare as before.
+            if constexpr (core::arithmetic_c<dtype> &&
+                          !(core::floating_c<decltype(x)> &&
+                            core::integral_c<calc_t>)) {
+                if (core::detail::where_enabled(mask)) {
+                    ufunc::sign_ufunc<calc_t>(static_cast<calc_t>(x), dst,
+                                              std::nullopt);
+                }
+            } else {
+                ufunc::sign_ufunc<calc_t>(x, dst, mask);
+            }
+        },
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -10939,10 +10791,8 @@ template <core::floating_c calc_t>
 constexpr void
 sin_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::sin(static_cast<calc_t>(in));
@@ -10950,27 +10800,21 @@ sin_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto sin(const core::arithmetic_tensor_c auto &in,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                 const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::sin_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
@@ -11001,10 +10845,8 @@ constexpr void
 subtract_ufunc(const core::arithmetic_c auto &in1,
                const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
                const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     const auto in1_casted = static_cast<calc_t>(in1);
@@ -11023,51 +10865,47 @@ subtract_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto subtract(const core::arithmetic_tensor_c auto &in1,
                                       const core::arithmetic_tensor_c auto &in2,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
-    requires(
-        !core::bool_c<core::calc_type_t<dtype, decltype(in1), decltype(in2)>>)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             (!core::bool_c<
+                 core::calc_type_t<dtype, decltype(in1), decltype(in2)>>) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    const auto in1_mds = core::ufunc_input(in1);
-    const auto in2_mds = core::ufunc_input(in2);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t =
-        core::calc_type_t<dtype, decltype(in1_mds), decltype(in2_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-        in1_mds, in2_mds, where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, true, false, true>{}, in1_mds,
-        in2_mds, out_md, where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in1, in2);
 }
 
 namespace operators {
+namespace detail {
 
-template <core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires((core::arithmetic_md_c<in1_t> || core::arithmetic_md_c<in2_t>) &&
+inline constexpr auto subtract_assign = compound_assignment(
+    [](auto &...args) { return mdtensor::subtract(args...); });
+
+} // namespace detail
+
+template <typename in1_t, typename in2_t>
+    requires (detail::binary_operands_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 [[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
     return mdtensor::subtract(in1, in2);
 }
 
-template <core::arithmetic_md_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(
-        !core::bool_c<core::calc_type_t<void, in1_t, in2_t>> &&
-        core::ufunc_assignable_c<in1_t, core::calc_type_t<void, in1_t, in2_t>>)
+template <typename in1_t, typename in2_t>
+    requires (detail::compound_assignable_c<in1_t, in2_t> &&
+             !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
-    static_cast<void>(mdtensor::subtract(in1, in2, in1));
-    return in1;
+    return detail::subtract_assign(in1, in2);
 }
 
 } // namespace operators
@@ -11077,7 +10915,7 @@ namespace core {
 template <AliasMode Mode, mdspan_c View, typename Rhs>
     requires requires(View &v, const Rhs &r) { operators::operator-=(v, r); }
 constexpr auto operator-=(const alias_output<Mode, View> &out, const Rhs &rhs) {
-    return mdtensor::subtract(out.view, rhs, out);
+    return operators::detail::subtract_assign(out, rhs);
 }
 
 } // namespace core
@@ -11107,10 +10945,8 @@ template <core::floating_c calc_t>
 constexpr void
 tan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
           const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
-    if constexpr (!core::nullopt_t_c<decltype(where)>) {
-        if (!static_cast<bool>(where)) {
-            return;
-        }
+    if (!core::detail::where_enabled(where)) {
+        return;
     }
 
     out = std::tan(static_cast<calc_t>(in));
@@ -11118,27 +10954,21 @@ tan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
+template <core::floating_ufunc_dtype_c dtype = void,
+          core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t, typename where_t = std::nullopt_t>
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto tan(const core::arithmetic_tensor_c auto &in,
                                  out_t &&out = out_t{std::nullopt},
-                                 const where_t &where = std::nullopt) {
-    const auto in_mds = core::ufunc_input(in);
-    const auto where_mds = core::ufunc_input(where);
-
-    using calc_t = core::floating_calc_type_t<dtype, decltype(in_mds)>;
-
-    auto out_md = core::resolve_broadcasted_output<calc_t>(
-        core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, in_mds,
-        where_mds, out);
-
-    core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>, true>(
+                                 const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::floating_calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, backend, mode>(
         [](auto &&...elems) { ufunc::tan_ufunc<calc_t>(elems...); },
-        std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-        where_mds);
-
-    return out_md;
+        std::forward<out_t>(out), where, in);
 }
 
 } // namespace mdtensor
