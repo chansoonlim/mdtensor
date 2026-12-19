@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Vector norm (L2) utilities for mdtensor (linalg).
+ * @brief Vector L2 norm along the last axis (NumPy axis=-1).
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -12,6 +12,8 @@
 #include "../math/multiply.hpp"
 #include "../math/sqrt.hpp"
 #include "../math/sum.hpp"
+
+#include "detail/factorization.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -41,7 +43,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                   out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
-    using calc_t = core::linalg_calc_type_t<dtype, decltype(in_mds)>;
+    // Promote integers before squaring, including on the SIMD path.
+    using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), std::index_sequence<1>{},

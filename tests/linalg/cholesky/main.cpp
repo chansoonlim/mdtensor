@@ -9,11 +9,15 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <type_traits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/cholesky.hpp"
+#include "mdtensor/linalg/matmul.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -54,4 +58,63 @@ TEST(compile_time, 1) {
     STATIC_ASSERT_MD_ALLCLOSE(l, expected);
 
     static_assert(valid);
+}
+
+TEST(Cholesky, IntegerInputsReconstructBothTriangles) {
+    constexpr md::tensor<int, md::extents<std::size_t, 2, 2>> a{{2, 1, 1, 2}};
+    constexpr auto lower = md::linalg::cholesky(a);
+    constexpr auto upper = md::linalg::cholesky<int>(a, true);
+    static_assert(lower.second && upper.second);
+    static_assert(std::is_same_v<typename decltype(lower.first)::value_type,
+                                 double>);
+    static_assert(std::is_same_v<typename decltype(upper.first)::value_type,
+                                 double>);
+    static_assert(lower.first(0, 1) == 0 && upper.first(1, 0) == 0);
+    STATIC_ASSERT_MD_EQ(upper.first, md::transpose(lower.first));
+    STATIC_ASSERT_MD_NEAR(
+        md::linalg::matmul(lower.first, md::transpose(lower.first)), a, 1e-14);
+    STATIC_ASSERT_MD_NEAR(
+        md::linalg::matmul(md::transpose(upper.first), upper.first), a, 1e-14);
+}
+
+TEST(Cholesky, BatchValidityUsesFloatingPivots) {
+    // The first two matrices are positive definite. Rounding the first
+    // pivot of the second matrix to 1 would make its next pivot negative.
+    const md::tensor<int, md::dims<3>> a{
+        {2, 1, 1, 2, 2, 2, 2, 3, 1, 1, 1, 1}, 3, 2, 2};
+    const md::tensor<bool, md::dims<1>> expected{{true, true, false}, 3};
+    for (const bool upper : {false, true}) {
+        const auto [factors, valid] = md::linalg::cholesky(a, upper);
+        ASSERT_MD_EQ(valid, expected);
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto f = md::submdspan(factors, i, md::full_extent,
+                                         md::full_extent);
+            const auto t = md::transpose(f);
+            const auto original =
+                md::submdspan(a, i, md::full_extent, md::full_extent);
+            if (upper) {
+                EXPECT_MD_NEAR(md::linalg::matmul(t, f), original, 1e-14);
+            } else {
+                EXPECT_MD_NEAR(md::linalg::matmul(f, t), original, 1e-14);
+            }
+        }
+    }
+}
+
+TEST(Cholesky, CalculationTypeControlsInputsAndWiderOutput) {
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    Matrix out{};
+    for (bool upper : {false, true}) {
+        const Matrix a{{2., 1., 1., 2.}};
+        const auto [ref, ok] = md::linalg::cholesky<float>(a, upper);
+        const auto [view, valid] = md::linalg::cholesky<float>(a, upper, out);
+        ASSERT_TRUE(ok && valid);
+        EXPECT_EQ(view.data_handle(), out.data());
+        EXPECT_MD_EQ(out, ref);
+
+        // The last diagonal rounds to 1 in float before subtracting 1.
+        const Matrix b{{1., 1., 1., 1. + 0x1p-25}};
+        EXPECT_TRUE(md::linalg::cholesky(b, upper).second);
+        EXPECT_FALSE(md::linalg::cholesky<float>(b, upper, out).second);
+    }
 }

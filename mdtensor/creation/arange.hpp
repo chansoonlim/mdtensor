@@ -205,21 +205,32 @@ template <typename dtype = void, core::extents_c exts_t,
         }
 
     } else {
-        using work_t = std::common_type_t<start_t, step_t>;
+        const auto first = static_cast<calc_t>(start);
+        if (out_md.extent(0) == 1) {
+            out_md(0) = first;
+            return out_md;
+        }
 
-        const calc_t actual_step = [&] {
-            if constexpr (core::integral_c<work_t>) {
-                return static_cast<calc_t>(step);
+        // NumPy seeds the range with dtype(start) and dtype(start + step).
+        // Add integral inputs before rounding to a floating dtype, without
+        // overflowing the input integer type.
+        using add_t = std::conditional_t<
+            core::integral_c<start_t> && core::integral_c<step_t>, long double,
+            core::calc_type_t<void, start_t, step_t>>;
+        const auto second = static_cast<calc_t>(static_cast<add_t>(start) +
+                                                static_cast<add_t>(step));
 
-            } else {
-                return static_cast<calc_t>(start + step) -
-                       static_cast<calc_t>(start);
-            }
-        }();
-
-        out_md(0) = start;
-        for (index_t i = 1; i < out_md.extent(0); i++) {
-            out_md(i) = out_md(i - 1) + actual_step;
+        // Index from the first sample so neither rounding drift nor the
+        // storage type of out feeds back into subsequent samples.
+        using work_t = std::conditional_t<core::integral_c<calc_t>,
+                                          std::uintmax_t, calc_t>;
+        const auto base = static_cast<work_t>(first);
+        const auto stride = static_cast<work_t>(second) - base;
+        out_md(0) = first;
+        out_md(1) = second;
+        for (index_t i = 2; i < out_md.extent(0); i++) {
+            const auto offset = static_cast<work_t>(i) * stride;
+            out_md(i) = static_cast<calc_t>(base + offset);
         }
     }
 
@@ -233,8 +244,9 @@ template <typename dtype = void, core::arithmetic_c start_t,
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {
     const auto num = detail::arange_length(start, stop, step);
-    return arange<dtype>(core::dims<1>{num}, std::forward<start_t>(start),
-                         std::forward<step_t>(step), std::forward<out_t>(out));
+    using calc_t = core::calc_type_t<dtype, start_t, stop_t, step_t>;
+    return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
+                          std::forward<step_t>(step), std::forward<out_t>(out));
 }
 
 template <typename dtype = void, core::arithmetic_c stop_t>

@@ -9,6 +9,7 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <stdexcept>
 #include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -82,4 +83,28 @@ TEST(ConcatenateDtype, AcceptsOwnedTensorsAndMixedViews) {
     constexpr auto ints = md::concatenate<0, int>(mask, mask);
     static_assert(std::is_same_v<typename decltype(ints)::value_type, int>);
     static_assert(ints(0) == 1 && ints(1) == 0 && ints(2) == 1 && ints(3) == 0);
+}
+
+TEST(ConcatenateShape, RejectsBroadcastingOutsideTheSelectedAxis) {
+    const md::tensor<int, md::dims<2>> matrix{{1, 2, 3, 4}, 2, 2};
+    const md::tensor<int, md::dims<2>> single{{5}, 1, 1};
+    const md::tensor<int, md::extents<std::size_t, 1, 2>> row{{6, 7}};
+
+    EXPECT_THROW((void)md::concatenate(matrix, single), std::invalid_argument);
+    EXPECT_THROW((void)md::concatenate(single, matrix), std::invalid_argument);
+    EXPECT_THROW((void)md::concatenate(matrix, row, single),
+                 std::invalid_argument);
+    EXPECT_THROW((void)md::concatenate<-1>(matrix, row),
+                 std::invalid_argument);
+}
+
+TEST(ConcatenateShape, KeepsKnownExtentsWithDynamicInputs) {
+    const md::tensor<int, md::extents<std::size_t, 1, 2>> row{{1, 2}};
+    const md::tensor<int, md::dims<2>> matrix{{3, 4, 5, 6}, 2, 2};
+    const md::tensor<int, md::dims<2>> empty{md::dims<2>{0, 2}};
+    const auto rows = md::concatenate(row, empty, matrix);
+    static_assert(decltype(rows)::static_extent(1) == 2);
+    const md::tensor<int, md::extents<std::size_t, 3, 2>> expected{
+        {1, 2, 3, 4, 5, 6}};
+    EXPECT_MD_EQ(rows, expected);
 }

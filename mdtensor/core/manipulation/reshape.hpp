@@ -98,12 +98,7 @@ template <CopyMode copy = CopyMode::AUTO>
                                         "requires a C-contiguous input.");
         }
 
-        if constexpr (is_always_same_extents<in_exts_t, exts_t>()) {
-            return std::forward<decltype(in)>(in);
-
-        } else {
-            return detail::make_reshape_view(in_mds, exts);
-        }
+        return detail::make_reshape_view(in_mds, exts);
     }
 }
 

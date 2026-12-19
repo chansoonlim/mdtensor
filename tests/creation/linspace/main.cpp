@@ -9,6 +9,9 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <stdexcept>
+#include <type_traits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -113,4 +116,75 @@ TEST(compile_time, 3) {
     STATIC_ASSERT_MD_EQ(out3, out4);
     STATIC_ASSERT_MD_EQ(out2, out5);
     STATIC_ASSERT_MD_EQ(out1, out6);
+}
+
+TEST(Linspace, ZeroAndOneSample) {
+    static_assert(md::linspace<0>(2., 3.).size() == 0);
+    static_assert(md::linspace<1>(2., 3.)(0) == 2.);
+    static_assert(md::linspace<1>(2., 3., false)(0) == 2.);
+
+    for (const bool endpoint : {false, true}) {
+        EXPECT_EQ(md::linspace(0, 2., 3., endpoint).size(), 0u);
+        EXPECT_EQ(md::linspace(1, 2., 3., endpoint)(0), 2.);
+    }
+
+    md::tensor<double, md::dims<1>> out{{42.}, 1};
+    EXPECT_THROW(static_cast<void>(md::linspace(0, 2., 3., true, out)),
+                 std::invalid_argument);
+    EXPECT_EQ(out(0), 42.);
+}
+
+TEST(Linspace, TwoDescendingSamplesRespectEndpoint) {
+    constexpr auto closed = md::linspace<2>(4., -2.);
+    constexpr auto open = md::linspace<2>(4., -2., false);
+    static_assert(closed(0) == 4. && closed(1) == -2.);
+    static_assert(open(0) == 4. && open(1) == 1.);
+    EXPECT_MD_EQ(md::linspace(2, 4., -2.), closed);
+    EXPECT_MD_EQ(md::linspace(2, 4., -2., false), open);
+}
+
+TEST(Linspace, FloatSamplesDoNotAccumulateRoundingErrors) {
+    // NumPy 2.3.5: np.linspace(np.float32(0), np.float32(1), 100001).
+    const auto x = md::linspace(100001, 0.f, 1.f);
+    static_assert(std::is_same_v<typename decltype(x)::value_type, float>);
+    ASSERT_EQ(x.extent(0), 100001u);
+    EXPECT_FLOAT_EQ(x(50000), 0.5f);
+    EXPECT_FLOAT_EQ(x(99999), 0.99999f);
+    EXPECT_EQ(x(0), 0.f);
+    EXPECT_EQ(x(100000), 1.f);
+    for (std::size_t i = 1; i < x.size(); ++i) {
+        ASSERT_LT(x(i - 1), x(i));
+    }
+}
+
+TEST(Linspace, WiderOutputPreservesCalculationType) {
+    using Shape = md::extents<std::size_t, 11>;
+    md::tensor<double, Shape> out{};
+    const auto expected = md::linspace<11, 0, float>(1. / 3., 2. / 3.);
+    const auto actual =
+        md::linspace<0, float>(11, 1. / 3., 2. / 3., true, out);
+    EXPECT_MD_EQ(actual, expected);
+    EXPECT_EQ(out(0), static_cast<float>(1. / 3.));
+    EXPECT_EQ(out(10), static_cast<float>(2. / 3.));
+}
+
+TEST(Linspace, BroadcastEndpointsAroundTheSampleAxis) {
+    constexpr md::tensor<float, md::extents<std::size_t, 2, 1>> start{{0, 2}};
+    constexpr md::tensor<float, md::extents<std::size_t, 2>> stop{{4, 8}};
+    constexpr md::tensor<float, md::extents<std::size_t, 2, 3, 2>> expected{
+        {0, 0, 2, 4, 4, 8, 2, 2, 3, 5, 4, 8}};
+    constexpr auto actual = md::linspace<3, -2>(start, stop);
+    STATIC_ASSERT_MD_EQ(actual, expected);
+    EXPECT_MD_EQ(md::linspace<-2>(3, start, stop), expected);
+}
+
+TEST(Linspace, OverlappingEndpointsAndStridedOutput) {
+    using Storage = md::tensor<double, md::extents<std::size_t, 3, 2, 2>>;
+    Storage storage{{10, -1, 0, -1, 0, -1, 0, -1, 2, -1, 4, -1}};
+    auto out = md::submdspan(storage, md::full_extent, md::full_extent, 0);
+    auto start = md::submdspan(out, 2, md::full_extent);
+    // The first write replaces the scalar stop needed by the second column.
+    static_cast<void>(md::linspace(3, start, out(0, 0), true, out));
+    const Storage expected{{2, -1, 4, -1, 6, -1, 7, -1, 10, -1, 10, -1}};
+    EXPECT_MD_EQ(storage, expected);
 }

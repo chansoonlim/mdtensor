@@ -9,12 +9,15 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <type_traits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/core/manipulation/reshape.hpp"
 #include "mdtensor/creation/arange.hpp"
+#include "mdtensor/manipulation/reshape.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -87,4 +90,41 @@ TEST(compile_time, 3) {
     constexpr md::core::tensor<value_t, md::extents<index_t, 6>> expected{
         {1, 2, 3, 4, 5, 6}};
     STATIC_ASSERT_MD_EQ(md::core::reshape(a, 6), expected);
+}
+
+TEST(ReshapeCopyMode, SameStaticShapePreservesSharingAndConstness) {
+    constexpr auto check = [] {
+        using shape = md::extents<std::size_t, 2, 2>;
+        using md::core::CopyMode;
+        md::tensor<int, shape> input{{1, 2, 3, 4}};
+        const auto &source = input;
+        auto view = md::reshape<CopyMode::FALSE>(input, shape{});
+        auto read_only = md::reshape<CopyMode::FALSE>(source, shape{});
+        auto automatic = md::reshape(input, shape{});
+        auto copy = md::reshape<CopyMode::TRUE>(input, shape{});
+
+        static_assert(md::mdspan_c<decltype(view)>);
+        static_assert(md::mdspan_c<decltype(read_only)>);
+        static_assert(std::is_const_v<typename decltype(read_only)::element_type>);
+        static_assert(md::mdspan_c<decltype(automatic)>);
+        static_assert(md::mdarray_c<decltype(copy)>);
+
+        view(1, 0) = 9;
+        return view.data_handle() == input.data() &&
+               read_only.data_handle() == input.data() && input(1, 0) == 9 &&
+               read_only(1, 0) == 9 && automatic(1, 0) == 9 && copy(1, 0) == 3;
+    };
+    static_assert(check());
+    EXPECT_TRUE(check());
+}
+
+TEST(ReshapeCopyMode, SameDynamicShapeAndMixedExtentsShareStorage) {
+    using md::core::CopyMode;
+    md::tensor<int, md::dims<2>> input{{1, 2, 3, 4}, 2, 2};
+    auto view = md::reshape<CopyMode::FALSE>(input, input.extents());
+    auto mixed = md::reshape<CopyMode::FALSE>(
+        input, md::extents<std::size_t, 2, md::dyn>{2});
+    view(1, 1) = 8;
+    EXPECT_EQ(input(1, 1), 8);
+    EXPECT_EQ(mixed(1, 1), 8);
 }

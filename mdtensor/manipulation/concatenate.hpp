@@ -56,7 +56,7 @@ template <bool concatenate, typename index_t,
     } else {
         const index_t cext = std::get<0>(std::forward_as_tuple(exts...));
 
-        if (((cext != static_cast<index_t>(exts)) && ...)) {
+        if (((cext != static_cast<index_t>(exts)) || ...)) {
             throw std::invalid_argument(
                 "Incompatible extents for concatenation.");
         }

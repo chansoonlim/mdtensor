@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -271,4 +272,49 @@ TEST(ArangeLength, ChecksRoundedIndexLimitsBeforeClamping) {
     constexpr auto end = -lower - 0.5L;
     EXPECT_THROW(static_cast<void>(md::detail::arange_length(0.L, end, 1.L)),
                  std::invalid_argument);
+}
+
+// NumPy 2.3.5, np.arange(np.int32(2147483646), np.float64(2147483649)).
+TEST(ArangeValues, StopParticipatesInDtypeInference) {
+    const auto values = md::arange(std::int32_t{2147483646}, 2147483649.0);
+    static_assert(std::is_same_v<typename decltype(values)::value_type, double>);
+    ASSERT_EQ(values.size(), 3u);
+    EXPECT_EQ(values(0), 2147483646.);
+    EXPECT_EQ(values(1), 2147483647.);
+    EXPECT_EQ(values(2), 2147483648.);
+}
+
+TEST(ArangeValues, UsesTheEffectiveStepInTheRequestedDtype) {
+    // NumPy 2.3.5, integer inputs with dtype=float32 at the 24-bit boundary.
+    constexpr auto flat = md::arange<4, float>(16777216, 1);
+    static_assert(flat(0) == 16777216.f && flat(3) == flat(0));
+    constexpr auto up = md::arange<4, float>(16777217, 1);
+    static_assert(up(0) == 16777216.f && up(1) == 16777218.f &&
+                  up(3) == 16777222.f);
+
+    auto storage = md::zeros<double>(4);
+    const auto down = md::arange<float>(16777217., 16777213., -1., storage);
+    EXPECT_EQ(down(0), 16777216.);
+    EXPECT_EQ(down(3), down(0));
+}
+
+TEST(ArangeValues, FloatSamplesDoNotAccumulateRoundingError) {
+    // np.arange(float32(0), float32(1), float32(1e-5), dtype=float32)
+    const auto values = md::arange(0.f, 1.f, 1.e-5f);
+    static_assert(std::is_same_v<typename decltype(values)::value_type, float>);
+    ASSERT_EQ(values.size(), 100000u);
+    EXPECT_EQ(values(99999), 0.9999899864196777f);
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        ASSERT_LT(values(i - 1), values(i));
+    }
+}
+
+TEST(ArangeValues, WiderOutputOnlyChangesStorage) {
+    const auto values = md::arange(0.f, 1000.f, 0.1f);
+    auto storage = md::zeros<double>(values.size());
+    const auto wide = md::arange(0.f, 1000.f, 0.1f, storage);
+    ASSERT_EQ(wide.size(), 10000u);
+    for (std::size_t i = 0; i < wide.size(); ++i) {
+        ASSERT_EQ(wide(i), static_cast<double>(values(i)));
+    }
 }
