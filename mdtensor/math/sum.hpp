@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -110,80 +111,102 @@ template <auto Reduced, typename View>
     }(std::make_index_sequence<rank>{});
 }
 
-// Order non-singleton reduced axes fastest first, before any alias copy.
-// A faster *unreduced* axis requires serial accumulation (e.g. columns
-// of a C-order matrix). Padding alone does not split a pairwise run.
+// Choose the traversal before an alias snapshot can change either layout.
+// Axes are stored fastest first, in the coordinates of the reduced slice.
 template <std::size_t N> struct sum_plan {
     std::array<std::size_t, N> axes{};
     std::size_t count = 0;
     std::size_t run = 0;
+    std::size_t chunk = 0;
 
-    template <typename Rows, typename Mask>
-    constexpr sum_plan(const Rows &rows, const Mask &mask) {
-        constexpr auto batch = Rows::rank() - N;
-        const auto pitch = [&](std::size_t i) {
-            return static_cast<std::size_t>(rows.stride(batch + i));
+    template <typename Input, typename Mask>
+    constexpr sum_plan(const Input &input, const Mask &mask,
+                       const std::array<std::size_t, N> &reduced) {
+        constexpr auto rank = Input::rank();
+        const auto pitch = [&](std::size_t d) {
+            return static_cast<std::size_t>(input.stride(d));
         };
-        for (std::size_t i = 0; i < N; ++i) {
-            if (rows.extent(batch + i) <= 1) {
-                continue;
-            }
-            std::size_t j = count++;
-            while (j && pitch(i) &&
-                   (!pitch(axes[j - 1]) || pitch(i) < pitch(axes[j - 1]))) {
-                axes[j] = axes[j - 1];
-                --j;
-            }
-            axes[j] = i;
-        }
-        if (!count || !pitch(axes[0])) {
-            return;
-        }
-        auto fastest_kept = std::numeric_limits<std::size_t>::max();
-        for (std::size_t i = 0; i < batch; ++i) {
-            const auto s = static_cast<std::size_t>(rows.stride(i));
-            if (rows.extent(i) > 1 && s && s < fastest_kept) {
-                fastest_kept = s;
-            }
-        }
-        if (fastest_kept < pitch(axes[0])) {
-            return;
-        }
-        run = 1;
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!pitch(axes[i]) || pitch(axes[i]) > fastest_kept) {
-                break;
-            }
-            run *= static_cast<std::size_t>(rows.extent(batch + axes[i]));
-        }
-
-        // NumPy 2.3.5 keeps two separate subtotals when a full reduction
-        // has exactly two uniform runs and both operands break stride at
-        // their boundary. Inspect the original mask before alias staging.
-        if constexpr (Mask::rank() > 0 && N > 1) {
-            if (count < 2 || rows.extent(batch + axes[count - 1]) != 2 ||
-                run != core::extents_size(rows.extents())) {
-                return;
-            }
-            const auto mask_pitch = [&](std::size_t i) {
-                const auto d = batch + i;
-                return mask.extent(d) == 1 ? std::size_t{0}
-                    : static_cast<std::size_t>(mask.stride(d));
-            };
-            std::size_t inner = 1;
-            for (std::size_t i = 1; i < count; ++i) {
-                inner *= static_cast<std::size_t>(
-                    rows.extent(batch + axes[i - 1]));
-                const bool data_gap = pitch(axes[i]) != inner * pitch(axes[0]);
-                const bool mask_gap =
-                    mask_pitch(axes[i]) != inner * mask_pitch(axes[0]);
-                if (data_gap || mask_gap) {
-                    if (data_gap && mask_gap && i + 1 == count) {
-                        run = inner;
-                    }
-                    break;
+        const auto mask_pitch = [&](std::size_t d) -> std::size_t {
+            if constexpr (Mask::rank() > 0) {
+                constexpr auto leading = rank - Mask::rank();
+                if (d >= leading && mask.extent(d - leading) > 1) {
+                    return static_cast<std::size_t>(mask.stride(d - leading));
                 }
             }
+            return 0;
+        };
+
+        // Start in C order. A zero stride has no preference. Move an axis
+        // only when at least one operand prefers it and neither objects.
+        const auto compare = [](std::size_t a, std::size_t b) {
+            if (!a || !b || a == b) {
+                return 0;
+            }
+            return a < b ? -1 : 1;
+        };
+        std::array<std::size_t, rank> order{};
+        std::size_t length = 0;
+        for (std::size_t d = rank; d-- > 0;) {
+            if (input.extent(d) <= 1) {
+                continue;
+            }
+            auto pos = length;
+            for (auto j = length; j > 0; --j) {
+                const auto other = order[j - 1];
+                const auto x = compare(pitch(d), pitch(other));
+                const auto m = compare(mask_pitch(d), mask_pitch(other));
+                if (x > 0 || m > 0) {
+                    break;
+                }
+                if (x < 0 || m < 0) {
+                    pos = j - 1;
+                }
+            }
+            for (auto j = length; j > pos; --j) {
+                order[j] = order[j - 1];
+            }
+            order[pos] = d;
+            ++length;
+        }
+
+        // A kept axis separates pairwise runs. If it is fastest, add
+        // serially in the same traversal order, including repeated axes.
+        for (std::size_t i = 0; i < length; ++i) {
+            const auto d = order[i];
+            std::size_t axis = 0;
+            while (axis < N && reduced[axis] != d) {
+                ++axis;
+            }
+            if (axis == N) {
+                continue;
+            }
+            axes[count++] = axis;
+            if (count != i + 1) {
+                continue;
+            }
+
+            if (i == 0) {
+                run = 1;
+            } else if (!chunk) {
+                const bool data_gap = pitch(d) != run * pitch(order[0]);
+                const bool mask_gap =
+                    mask_pitch(d) != run * mask_pitch(order[0]);
+                if (data_gap || mask_gap) {
+                    // NumPy 2.3.5 buffers whole inner rows, up to its
+                    // default of 8192 elements. Keep a longer row intact.
+                    // When only two fit and both operands need packing,
+                    // it visits them separately. No data buffer is needed.
+                    constexpr std::size_t capacity = 8192;
+                    const auto total = core::extents_size(input.extents());
+                    const auto rows = std::min(capacity, total) / run;
+                    const bool split = rows == 2 && data_gap && mask_gap;
+                    chunk = rows && !split ? rows * run : run;
+                }
+            }
+            run *= static_cast<std::size_t>(input.extent(d));
+        }
+        if (!chunk) {
+            chunk = run;
         }
     }
 };
@@ -265,24 +288,27 @@ __attribute__((optimize("no-associative-math")))
         }
         return pairwise_sum<Calc, small>(data, first, length);
     };
-    if constexpr (scalar_mask) {
-        for (std::size_t i = 0; i < n; i += plan.run) {
-            seed += subtotal(i, plan.run);
-        }
-    } else {
-        const sum_slice selected(mask, plan);
-        for (std::size_t i = 0; i < n;) {
-            const auto end = i + plan.run;
-            while (i < end) {
-                if (!core::detail::where_enabled(selected[i])) {
-                    ++i;
-                    continue;
+    const sum_slice selected(mask, plan);
+    for (std::size_t i = 0; i < n;) {
+        const auto end = i + plan.run;
+        while (i < end) {
+            // A buffer boundary can cut a selected run or leave a short tail.
+            const auto next = i + std::min(plan.chunk, end - i);
+            if constexpr (scalar_mask) {
+                seed += subtotal(i, next - i);
+                i = next;
+            } else {
+                while (i < next) {
+                    if (!core::detail::where_enabled(selected[i])) {
+                        ++i;
+                        continue;
+                    }
+                    const auto first = i++;
+                    while (i < next && core::detail::where_enabled(selected[i])) {
+                        ++i;
+                    }
+                    seed += subtotal(first, i - first);
                 }
-                const auto first = i++;
-                while (i < end && core::detail::where_enabled(selected[i])) {
-                    ++i;
-                }
-                seed += subtotal(first, i - first);
             }
         }
     }
@@ -355,7 +381,7 @@ template <typename dtype = void, bool keepdims = false,
                     core::expand_dims(mask, leading{}));
             }
         }();
-        const detail::sum_plan<reduced.size()> plan(rows, selection);
+        const detail::sum_plan plan(values, mask, reduced);
         const auto run = [&](const auto &src, const auto &dst, const auto &use) {
             const auto masks = core::broadcast_to(use, src.extents());
             const auto out_rows = [&] {

@@ -65,6 +65,20 @@ template <std::floating_point F>
     return last - first;
 }
 
+// A rounded reciprocal can move a sample across an integer boundary.
+// Round the division before multiplication on both interpolation paths.
+template <typename Result, std::floating_point F>
+[[nodiscard]] constexpr F linspace_ratio(F value, F divisor) {
+    if constexpr (core::integral_c<Result>) {
+        if (!std::is_constant_evaluated()) {
+            const volatile F denom = divisor;
+            const volatile F ratio = value / denom;
+            return ratio;
+        }
+    }
+    return value / divisor;
+}
+
 template <typename Result, std::floating_point F, typename Index>
 [[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
                                                bool endpoint, bool scale_index) {
@@ -74,7 +88,7 @@ template <typename Result, std::floating_point F, typename Index>
     const F delta = linspace_delta(first, last);
     const bool finite = core::is_finite_value(delta);
     const F divisor = num == 1 ? F{1} : static_cast<F>(intervals);
-    const F step = finite ? delta / divisor : F{0};
+    const F step = finite ? linspace_ratio<Result>(delta, divisor) : F{0};
 
     return [=](Index i) {
         if (i != 0 && i == intervals) {
@@ -90,16 +104,7 @@ template <typename Result, std::floating_point F, typename Index>
             if (!scale_index && step != 0) {
                 return index * step;
             }
-            // On the zero-step path, replacing division with a rounded
-            // reciprocal can change an integer sample by one.
-            if constexpr (core::integral_c<Result>) {
-                if (!std::is_constant_evaluated()) {
-                    const volatile F denom = divisor;
-                    const volatile F ratio = index / denom;
-                    return ratio * delta;
-                }
-            }
-            return (index / divisor) * delta;
+            return linspace_ratio<Result>(index, divisor) * delta;
         }();
 
         // Match NumPy's separate multiply and add for every dtype. Fusing
@@ -196,8 +201,9 @@ template <std::int64_t axis = 0, typename dtype = void,
                 [=](calc_t a, calc_t b) {
                     return with_precision(a, b, [=](auto lo, auto hi) {
                         const auto delta = detail::linspace_delta(lo, hi);
+                        const auto n = static_cast<decltype(lo)>(intervals);
                         return !core::is_finite_value(delta) ||
-                               delta / static_cast<decltype(lo)>(intervals) != 0;
+                               detail::linspace_ratio<result_t>(delta, n) != 0;
                     });
                 },
                 start_mds, stop_mds);

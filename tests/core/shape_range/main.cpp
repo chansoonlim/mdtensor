@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -276,6 +277,80 @@ TEST(ShapeRange, DefaultLayoutStrideChecksOnlyImpliedProducts) {
     using Fits = md::extents<std::uint8_t, md::dyn, 15, 17>;
     constexpr md::core::mdarray<int, Fits, ex::layout_stride> ok{};
     static_assert(ok.size() == 0 && ok.stride(0) == 255);
+}
+
+TEST(ShapeRange, EmptyStrideConversionPreservesShapeAndStorage) {
+    using Src = md::core::mdarray<int, Small, ex::layout_stride>;
+    using Dst = md::core::mdarray<int, md::dims<2>, ex::layout_stride>;
+    constexpr Src empty{};
+    constexpr Dst converted(empty);
+    constexpr Dst mapped(empty.mapping());
+    static_assert(empty.stride(0) == 0 && empty.stride(1) == 1);
+    static_assert(converted.size() == 0 && converted.stride(0) == 1);
+    static_assert(mapped.size() == 0 && mapped.stride(0) == 1);
+
+    Src src(empty.mapping(), std::vector<int>{7, 9});
+    Dst dst(src, std::allocator<int>{});
+    EXPECT_EQ(dst.stride(0), 1u);
+    EXPECT_EQ(dst.container(), src.container());
+    EXPECT_NE(dst.data(), src.data());
+    dst = Dst(src.mapping(), std::vector<int>{1});
+    EXPECT_EQ(dst.stride(0), 1u);
+    EXPECT_EQ(dst.container().size(), 1u);
+    dst = src;
+    EXPECT_EQ(dst.stride(0), 1u);
+    EXPECT_EQ(dst.container(), src.container());
+    EXPECT_NE(dst.data(), src.data());
+    const auto *data = src.data();
+    dst = std::move(src);
+    EXPECT_EQ(dst.stride(0), 1u);
+    EXPECT_EQ(dst.stride(1), 1u);
+    EXPECT_EQ(dst.data(), data);
+    EXPECT_EQ(dst.size(), 0u);
+
+    // An explicit positive stride remains observable, even on an empty axis.
+    const Dst keep(Dst::mapping_type{md::dims<2>{0, 2}, std::array{17, 1}});
+    EXPECT_EQ(Src(keep).stride(0), 17);
+    Dst large(Dst::mapping_type{md::dims<2>{0, 2}, std::array{256, 1}},
+              std::vector<int>{1});
+    Src target(empty.mapping(), std::vector<int>{3});
+    EXPECT_THROW(target = std::move(large), std::length_error);
+    EXPECT_EQ(large.container().front(), 1);
+    EXPECT_EQ(target.container().front(), 3);
+}
+
+TEST(ShapeRange, GeneratedEmptyStrideConversionsKeepPositiveStrides) {
+    using E = md::dims<4>;
+    using Left = md::core::mdarray<int, E, ex::layout_left>;
+    using Right = md::core::mdarray<int, E, ex::layout_right>;
+    using Dst = md::core::mdarray<int, md::dims<4, std::uint8_t>,
+                                  ex::layout_stride>;
+    md_test::for_cases(0x5e70u, 96, [](auto &rng) {
+        const int a = rng.integer(0, 8);
+        const int b = rng.integer(0, 8);
+        const int c = rng.integer(1, 8);
+        const auto check = [](const auto &src, bool left) {
+            const Dst dst(src);
+            EXPECT_EQ(dst.size(), 0);
+            EXPECT_EQ(dst.mapping().required_span_size(), 0);
+            int expected = 1;
+            for (int i = 0; i < 4; ++i) {
+                const int j = left ? i : 3 - i;
+                EXPECT_EQ(dst.extent(j), src.extent(j));
+                EXPECT_EQ(dst.stride(j), expected);
+                expected = src.extent(j) ? expected * src.extent(j) : 1;
+            }
+        };
+        check(Right(a, b, 0, c), false);
+        check(Left(c, 0, b, a), true);
+    });
+    EXPECT_THROW(static_cast<void>(Dst(Right(1, 20, 20, 0))),
+                 std::length_error);
+    // Each new stride fits, but mdspan's signed prefix sum would overflow.
+    using Signed = md::core::mdarray<int, md::dims<4, std::int32_t>,
+                                     ex::layout_stride>;
+    EXPECT_THROW(static_cast<void>(Signed(Right(50000, 50000, 0, 1))),
+                 std::length_error);
 }
 
 TEST(ShapeRange, RejectsIncompatibleLayoutsBeforeMutation) {

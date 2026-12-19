@@ -136,6 +136,19 @@ constexpr std::partial_ordering order(A a, B b) {
         if (x != number_kind::finite || y != number_kind::finite) {
             return x <=> y;
         }
+        // Compare same-type IEEE bits in sign/magnitude order. A fast
+        // math runtime may otherwise treat subnormal operands as zero.
+        if constexpr (std::is_same_v<A, B> && std::numeric_limits<A>::is_iec559 &&
+                      (sizeof(A) == 4 || sizeof(A) == 8)) {
+            using bits = std::conditional_t<sizeof(A) == 4, std::uint32_t,
+                                            std::uint64_t>;
+            const auto key = [](A v) {
+                constexpr auto sign = bits{1} << (sizeof(A) * 8 - 1);
+                const auto raw = std::bit_cast<bits>(v);
+                return raw & sign ? bits{0} - raw : raw | sign;
+            };
+            return key(a) <=> key(b);
+        }
         // Compare mixed integer/float pairs at least in double precision.
         using real = std::common_type_t<double, A, B>;
         return static_cast<real>(a) <=> static_cast<real>(b);
@@ -144,18 +157,89 @@ constexpr std::partial_ordering order(A a, B b) {
 
 template <class T> constexpr T magnitude(T v) { return v < 0 ? -v : v; }
 
+// A uint64_t and a negative int64_t can be 65 bits apart. Keep the
+// carry through the comparison, even if long double has only 64 digits.
+using word = std::uintmax_t;
+inline constexpr int word_bits = std::numeric_limits<word>::digits;
+
+constexpr word unsigned_abs(auto x) {
+    const auto u = static_cast<word>(x);
+    return std::cmp_less(+x, 0) ? word{0} - u : u;
+}
+
+struct integer_gap {
+    word low;
+    bool carry;
+};
+
+constexpr integer_gap exact_gap(auto a, auto b) {
+    const word x = unsigned_abs(a), y = unsigned_abs(b);
+    if (std::cmp_less(+a, 0) != std::cmp_less(+b, 0)) {
+        return {x + y, x + y < x};
+    }
+    return {x < y ? y - x : x - y, false};
+}
+
+// A nonnegative binary64 tolerance as significand * 2^shift.
+struct binary_term {
+    word significand;
+    int shift;
+
+    constexpr explicit binary_term(double value) {
+        constexpr auto hidden = std::uint64_t{1} << 52;
+        const auto bits = std::bit_cast<std::uint64_t>(value) &
+                          0x7fffffffffffffffULL;
+        const auto exponent = static_cast<int>(bits >> 52);
+        significand = (bits & (hidden - 1)) | (exponent ? hidden : 0);
+        shift = bits ? (exponent ? exponent : 1) - 1023 - 52 : 0;
+    }
+
+    constexpr bool bit(int i) const {
+        return i >= shift && i <= shift + 52 &&
+               ((significand >> (i - shift)) & 1);
+    }
+};
+
+constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
+    if (!ref || t.rtol == 0.) {
+        constexpr auto high = word{1} << (word_bits - 1);
+        constexpr double unit = static_cast<double>(high) * 2;
+        if (t.atol >= 2 * unit) return true;
+        if ((t.atol >= unit) != gap.carry) return !gap.carry;
+        return gap.low <= static_cast<word>(gap.carry ? t.atol - unit : t.atol);
+    }
+    const binary_term absolute(t.atol), relative(t.rtol);
+    // A higher bit (including an infinite tolerance) covers every gap.
+    if (absolute.shift + 52 > word_bits || relative.shift + 52 > word_bits) {
+        return true;
+    }
+
+    // Add atol and rtol * ref from low to high. Each set bit contributes
+    // one or ref units. Carry fractional bits into the units column before
+    // comparing, so rounding the bound cannot admit the next integer.
+    int first = absolute.shift < relative.shift ? absolute.shift : relative.shift;
+    word carry = 0;
+    bool fits = true;
+    for (int i = first < 0 ? first : 0; i <= word_bits; ++i) {
+        const word extra = relative.bit(i) ? ref : 0;
+        const word sum = carry + extra;
+        const word digit = sum + absolute.bit(i);
+        if (i >= 0) {
+            const bool required = i == word_bits ? gap.carry : (gap.low >> i) & 1;
+            if (required != bool(digit & 1)) {
+                fits = !required; // The most significant difference wins.
+            }
+        }
+        const word overflow = sum < carry || digit < sum;
+        carry = (digit >> 1) | (overflow << (word_bits - 1));
+    }
+    return carry || fits;
+}
+
 template <class A, class B>
 constexpr auto distance(A lhs, B rhs) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
-        // Subtract before rounding. Same-sign distances fit in uintmax_t
-        // even at the signed minimum. Opposite signs cannot cancel.
-        if (std::cmp_less(+lhs, 0) != std::cmp_less(+rhs, 0)) {
-            return magnitude(static_cast<long double>(lhs) -
-                             static_cast<long double>(rhs));
-        }
-        const auto a = static_cast<std::uintmax_t>(lhs);
-        const auto b = static_cast<std::uintmax_t>(rhs);
-        return static_cast<long double>(a < b ? b - a : a - b);
+        return exact_gap(lhs, rhs);
     } else {
         using real = std::common_type_t<double, A, B>;
         const real a = static_cast<real>(lhs);
@@ -184,22 +268,37 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
     if (classify(a) != number_kind::finite || classify(b) != number_kind::finite) {
         return absolute_only && classify(t.atol) == number_kind::positive_inf;
     }
-    const auto error = distance(a, b);
-    if (absolute_only) {
-        return error <= t.atol;
+    if (absolute_only) t.rtol = 0.;
+    if (classify(t.rtol) == number_kind::positive_inf) {
+        return b != 0; // Infinity times zero makes the bound unordered.
     }
-    using real = std::remove_cv_t<decltype(error)>;
-    constexpr real max = std::numeric_limits<real>::max();
-    const real ref = magnitude(static_cast<real>(b));
-    if (classify(t.rtol) == number_kind::positive_inf && ref == 0.) {
-        return false; // Infinity times zero makes the bound unordered.
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
+        return within_integer_bound(exact_gap(a, b), unsigned_abs(b), t);
+    } else {
+        using real = std::common_type_t<double, A, B>;
+        constexpr real max = std::numeric_limits<real>::max();
+        const real x = static_cast<real>(a), y = static_cast<real>(b);
+        const real ref = magnitude(y);
+        // Leave headroom for both the difference and the tolerance sum.
+        // A rounded max / rtol can overflow when multiplied back, even
+        // at equality. Scale both sides before any unsafe arithmetic.
+        if (magnitude(x) > max / 2 || ref > max / 2 ||
+            (t.rtol > 1 && ref >= (max / 2) / t.rtol)) {
+            const auto quarter = [](real v) -> real {
+                if (std::is_constant_evaluated()) return v / 4;
+                // Keep fast-math from factoring the scale out again.
+                const volatile real scaled = v / 4;
+                return scaled;
+            };
+            const real scaled_ref = quarter(ref);
+            if (t.rtol > 1 && scaled_ref > (max / 2) / t.rtol) {
+                return true; // The bound exceeds every scaled difference.
+            }
+            return magnitude(quarter(x) - quarter(y)) <=
+                   quarter(t.atol) + scaled_ref * t.rtol;
+        }
+        return distance(a, b) <= distance(t.atol, -(ref * t.rtol));
     }
-    if (t.rtol > 1. && ref > max / t.rtol) {
-        return true; // The bound is positive infinity.
-    }
-    const real scaled = t.rtol * ref;
-    // Both terms are nonnegative. Use the same overflow guard for their sum.
-    return error <= distance(t.atol, -scaled);
 }
 
 // A false predicate stops the scan. NE and ANY invert the final result.

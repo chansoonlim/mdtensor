@@ -356,3 +356,19 @@ TEST(Linspace, FloatingOffsetRoundsBeforeAddingTheStart) {
     check.template operator()<float>();
     check.template operator()<double>();
 }
+
+TEST(Linspace, RoundsTheStepBeforeIntegralInterpolation) {
+    // NumPy 2.3.5, dtype=int32. With float64, 3 * (56 / 6) rounds to
+    // 28. With float32, 7 * (62 / 14) rounds just below 31.
+    static_assert(md::linspace<7, 0, int>(-50., 6.)(3) == -22);
+    static_assert(md::linspace<15, 0, int>(-50.f, 12.f)(7) == -20);
+    md_test::for_cases(0x11D1u, 64, [](auto &rng) {
+        const int first = rng.integer(-50, -1);
+        const volatile double lo = first, hi = first + 56;
+        const volatile float a = first, b = first + 62;
+        const auto wide = md::linspace<0, int>(7, double(lo), double(hi));
+        const auto single = md::linspace<0, int>(15, float(a), float(b));
+        EXPECT_EQ(wide(3), first + 28);
+        EXPECT_EQ(single(7), first + 30);
+    });
+}

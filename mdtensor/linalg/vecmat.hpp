@@ -24,16 +24,10 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
     using out_index_t = typename decltype(out_mds)::index_type;
-    using in1_index_t = typename decltype(in1_mds)::index_type;
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
-        detail::product_accumulator<calc_t> acc;
-
-        for (in1_index_t j = 0; j < in1_mds.extent(0); j++) {
-            acc.add(in1_mds(j), in2_mds(j, i));
-        }
-
-        out_mds(i) = acc.value();
+        out_mds(i) = detail::contract<calc_t>(
+            in1_mds.extent(0), in1_mds, [&](auto j) { return in2_mds(j, i); });
     }
 }
 

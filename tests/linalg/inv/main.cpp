@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -280,10 +281,57 @@ TEST(Inverse, LargeGrowthReconstructsIdentityAfterColumnPivoting) {
         }
     };
     check(64, 15. / 16, [](int i) { return i ? 2. : 1.; });
+    check(23, 61. / 64, [](int i) { return i ? 2. : 1.; });
+    // Exercise both sides of the growth threshold, including cases
+    // where the old inverse-norm probe alone did not request a retry.
+    md_test::for_cases(0x6123u, 48, [&](auto &rng) {
+        const int n = rng.integer(16, 32);
+        const double c = rng.integer(64, 127) / 128.;
+        check(n, c, [&](int) { return std::ldexp(1., rng.integer(-20, 20)); });
+    });
     md_test::for_cases(0x5712u, 24, [&](auto &rng) {
         constexpr int sizes[]{32, 48, 56, 64, 80};
         const int n = sizes[rng.integer(0, 4)];
         const double c = 1. - std::ldexp(1., -rng.integer(3, 5));
         check(n, c, [&](int) { return std::ldexp(1., rng.integer(-24, 24)); });
+    });
+}
+
+TEST(Inverse, DependentColumnsSurviveEliminationGrowth) {
+    // NumPy 2.3.5 rejects the 14x14 example. Column n is exactly column k
+    // plus half column n-1, independently of row scaling and RHS choice.
+    const auto check = []<class T>(int n, int k, int exponent, bool swap) {
+        md::tensor<T, md::dims<2>> a(n + 1, n + 1);
+        md::tensor<T, md::dims<1>> b(n + 1);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                a(i, j) = i == j || j == n - 1 ? 1 : i > j ? -15. / 16 : 0.;
+            }
+            a(i, n) = a(i, k) + T{0.5};
+        }
+        a(n, k) = a(n, n) = std::ldexp(T{1}, exponent);
+        if (swap) {
+            for (int i = 0; i <= n; ++i) {
+                std::swap(a(i, 0), a(i, n));
+            }
+        }
+        EXPECT_FALSE(md::linalg::inv(a).second);
+        EXPECT_FALSE(md::linalg::solve(a, b).second);
+        for (int i = 0; i <= n; ++i) {
+            b(i) = a(i, 0);
+        }
+        EXPECT_FALSE(md::linalg::solve(a, b).second);
+        b(n) += 1;
+        EXPECT_FALSE(md::linalg::solve(a, b).second);
+    };
+    check.template operator()<float>(13, 10, 1, false);
+    check.template operator()<double>(13, 10, 1, false);
+    md_test::for_cases(0xd3e1u, 64, [&](auto &rng) {
+        const int n = rng.integer(9, 28);
+        const int k = rng.integer(0, n - 2);
+        const int power = rng.integer(-10, 10);
+        const bool swap = rng.integer(0, 1) != 0;
+        check.template operator()<float>(n, k, power, swap);
+        check.template operator()<double>(n, k, power, swap);
     });
 }

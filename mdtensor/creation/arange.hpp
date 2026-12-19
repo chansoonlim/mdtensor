@@ -163,7 +163,14 @@ template <typename A, typename B, typename S>
         const T delta = arange_delta<T>(start, stop);
         // Keep a long double quotient through the ceiling. Narrowing to
         // binary64 as in NumPy 2.3.5 can discard a final in-range sample.
-        const T n = delta / static_cast<T>(step);
+        // A rounded reciprocal can also change the ceiling by one.
+        const T n = [&] {
+            if (std::is_constant_evaluated()) {
+                return delta / static_cast<T>(step);
+            }
+            const volatile T divisor = static_cast<T>(step);
+            return delta / divisor;
+        }();
 
         // Check ceil(n) before conversion. The cast of max() may round up
         // to -lower, while a value just below lower can still ceil to it.
@@ -221,7 +228,8 @@ template <typename dtype = void, core::extents_c exts_t,
             }
 
         } else {
-            using work_t = std::common_type_t<start_t, step_t>;
+            // Match the numeric path's input promotion before testing zero.
+            using work_t = core::calc_type_t<void, start_t, step_t>;
 
             const auto first = static_cast<work_t>(start);
             const auto stride = static_cast<work_t>(step);

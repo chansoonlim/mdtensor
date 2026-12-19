@@ -286,6 +286,19 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return product - pitch + width;
     }
 
+    template <typename M>
+    static constexpr bool convert_stride =
+        std::same_as<LayoutPolicy, stdex::layout_stride> &&
+        extents_type::rank() > 0 &&
+        !std::same_as<std::remove_cvref_t<M>, mapping_t> &&
+        requires(const M &m) { m.required_span_size(); m.stride(0); };
+
+    template <typename A>
+    static constexpr bool convert_stride_owner = requires(const A &a) {
+        a.container();
+        requires convert_stride<decltype(a.mapping())>;
+    };
+
     template <typename Shape>
     static constexpr std::size_t required_storage(const Shape &shape) {
         constexpr bool mapped = requires { shape.required_span_size(); };
@@ -313,14 +326,15 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             }
             return count;
         } else if constexpr (mapped) {
-            if constexpr (std::same_as<LayoutPolicy, stdex::layout_stride> &&
-                          extents_type::rank() > 0 &&
-                          !std::same_as<Shape, mapping_t>) {
+            if constexpr (convert_stride<Shape>) {
                 // A singleton or empty axis can hide stride narrowing.
                 for (std::size_t i = 0; i < extents_type::rank(); ++i) {
-                    if (dimension(shape.stride(i)) == 0) {
+                    if (dimension(shape.stride(i)) == 0 && count != 0) {
                         throw std::invalid_argument("Nonpositive stride.");
                     }
+                }
+                if (count == 0) {
+                    return 0;
                 }
             }
             return dimension(shape.required_span_size());
@@ -329,11 +343,56 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
+    // Dense and default layout_stride mappings can have zero strides
+    // outside an empty axis. Kokkos requires every converted stride to be
+    // positive. Restart at one after each empty axis, then keep successive
+    // nontrivial axes disjoint as required by the stride permutation rule.
+    template <typename M>
+    static constexpr mapping_t empty_mapping(const M &map) {
+        constexpr auto rank = extents_type::rank();
+        constexpr bool left = detail::left_order_v<typename M::layout_type>;
+        const auto exts = shape_of(map.extents());
+        std::array<index_t, rank> strides{};
+        for (std::size_t i = 0; i < rank; ++i) {
+            const auto axis = left ? i : rank - 1 - i;
+            const auto stride = dimension(map.stride(axis));
+            if (stride != 0) {
+                strides[axis] = stride;
+                continue;
+            }
+            const auto prev = left ? axis - 1 : axis + 1;
+            if (i == 0 || exts.extent(prev) == 0) {
+                strides[axis] = 1;
+            } else {
+                const auto width = exts.extent(prev);
+                if (strides[prev] > std::numeric_limits<index_t>::max() / width) {
+                    throw std::length_error("Empty stride exceeds index range.");
+                }
+                strides[axis] = strides[prev] * width;
+            }
+        }
+        // mdspan 5.3 evaluates the span up to the first empty axis.
+        // Avoid overflowing a signed intermediate on a large prefix.
+        using promoted = decltype(+index_t{});
+        if constexpr (std::is_signed_v<promoted>) {
+            auto room = std::numeric_limits<promoted>::max() - 1;
+            for (std::size_t i = 0; i < rank && exts.extent(i); ++i) {
+                const auto last = exts.extent(i) - 1;
+                if (last > room / strides[i]) {
+                    throw std::length_error("Empty span exceeds index range.");
+                }
+                room -= last * strides[i];
+            }
+        }
+        return mapping_t(exts, strides);
+    }
+
     // Validate before Kokkos can allocate or take ownership of the buffer.
     template <typename Shape, typename... Args>
     static constexpr decltype(auto) checked(Shape &&shape, const Args &...args) {
         if constexpr (requires { shape.mapping(); shape.container(); }) {
             checked(shape.mapping(), shape.container());
+            return std::forward<Shape>(shape);
         } else {
             [[maybe_unused]] const auto required = required_storage(shape);
             if ((too_small(args, required) || ...)) {
@@ -344,8 +403,12 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                     throw std::length_error("Insufficient static storage.");
                 }
             }
+            if constexpr (convert_stride<Shape>) {
+                return required == 0 ? empty_mapping(shape) : mapping_t(shape);
+            } else {
+                return std::forward<Shape>(shape);
+            }
         }
-        return std::forward<Shape>(shape);
     }
 
     static constexpr auto checked_default() {
@@ -390,9 +453,10 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                           { src.container() } -> std::same_as<container_type &>;
                       }) {
             // Kokkos's converting constructor takes const&, even for rvalues.
-            checked(src.mapping(), src.container());
-            const typename base_type::mapping_type map(src.mapping());
+            const mapping_t map(checked(src.mapping(), src.container()));
             base_type::operator=(base_type(map, std::move(src.container())));
+        } else if constexpr (convert_stride_owner<Other>) {
+            base_type::operator=(mdarray(src));
         } else {
             // Includes assignment from an extents or mapping object.
             base_type::operator=(checked(std::forward<Other>(src)));
@@ -410,8 +474,18 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return static_cast<index_t>(count);
     }
 
+    // Pass the validated mapping explicitly. Converting the owner in
+    // Kokkos would reconstruct it from the original, possibly zero strides.
     template <typename Shape, typename... Args>
-        requires(!(sizeof...(Args) == 0 && same_owner<Shape>) &&
+        requires(convert_stride_owner<Shape> &&
+                 std::is_constructible_v<base_type, Shape &&, Args &&...>)
+    constexpr explicit mdarray(Shape &&shape, Args &&...args)
+        : base_type(checked(shape.mapping(), shape.container()),
+                    shape.container(), std::forward<Args>(args)...) {}
+
+    template <typename Shape, typename... Args>
+        requires(!convert_stride_owner<Shape> &&
+                 !(sizeof...(Args) == 0 && same_owner<Shape>) &&
                  !(std::is_convertible_v<Shape, index_t> &&
                    (std::is_convertible_v<Args, index_t> && ...)) &&
                  std::is_constructible_v<base_type, Shape &&, Args &&...>)

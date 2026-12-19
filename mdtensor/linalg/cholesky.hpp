@@ -30,6 +30,9 @@ namespace detail {
 template <class T>
 struct cholesky_pair {
     T hi = 0, lo = 0;
+    // A zero low part alone cannot certify an earlier rounded operation.
+    // Keep the proof local to the operands so disjoint blocks stay independent.
+    bool exact = true;
 
     static constexpr T rounded(T x) {
         if (std::is_constant_evaluated()) {
@@ -41,15 +44,24 @@ struct cholesky_pair {
 
     static constexpr cholesky_pair sum(T a, T b) {
         const T s = rounded(a + b), v = rounded(s - a);
-        return {s, rounded(rounded(a - rounded(s - v)) + rounded(b - v))};
+        const T e = rounded(rounded(a - rounded(s - v)) + rounded(b - v));
+        return {s, e, e == 0};
     }
 
     friend constexpr cholesky_pair operator-(cholesky_pair a, cholesky_pair b) {
+        if (b.exact && b.hi == 0) {
+            return a;
+        }
         const auto d = sum(a.hi, -b.hi);
-        return sum(d.hi, d.lo + (a.lo - b.lo));
+        auto result = sum(d.hi, d.lo + (a.lo - b.lo));
+        result.exact = a.exact && b.exact && d.exact;
+        return result;
     }
 
     friend constexpr cholesky_pair operator*(cholesky_pair a, cholesky_pair b) {
+        if ((a.exact && a.hi == 0) || (b.exact && b.hi == 0)) {
+            return {};
+        }
         const auto high = [](T x) {
             constexpr int bits = (std::numeric_limits<T>::digits + 1) / 2;
             constexpr T splitter = (std::uint64_t{1} << bits) + 1;
@@ -63,13 +75,23 @@ struct cholesky_pair {
         e = rounded(e + rounded(ah * bl));
         e = rounded(e + rounded(al * bh));
         e = rounded(e + rounded(al * bl));
-        return sum(p, e + (a.hi * b.lo + a.lo * b.hi));
+        auto result = sum(p, e + (a.hi * b.lo + a.lo * b.hi));
+        // Near underflow a product residual can itself round to zero.
+        constexpr T eps = std::numeric_limits<T>::epsilon();
+        constexpr T safe = std::numeric_limits<T>::min() / (eps * eps);
+        result.exact = a.exact && b.exact && e == 0 && magnitude(p) >= safe;
+        return result;
     }
 
     friend constexpr cholesky_pair operator/(cholesky_pair a, cholesky_pair b) {
+        if (a.exact && a.hi == 0) {
+            return {};
+        }
         const T q = rounded(a.hi / b.hi);
         const auto rem = a - b * cholesky_pair{q};
-        return sum(q, rem.hi / b.hi);
+        auto result = sum(q, rem.hi / b.hi);
+        result.exact = rem.exact && rem.hi == 0;
+        return result;
     }
 };
 
@@ -119,7 +141,13 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         // before the sign of the final Schur complement is known.
         for (index_t j = 0; j <= i; ++j) {
             const T a = static_cast<calc_t>(entry(src, i, j));
-            pair r{a / scale(i) / scale(j)};
+            // Combine opposite powers before division to avoid a transient
+            // underflow. Two tiny scales can have an unrepresentable product.
+            const T x = scale(i) < 1 && scale(j) < 1
+                            ? a / scale(i) / scale(j)
+                            : a / pair::rounded(scale(i) * scale(j));
+            const bool normal = magnitude(x) >= std::numeric_limits<T>::min();
+            pair r{x, 0, a == 0 || normal};
             for (index_t k = 0; k < j; ++k) {
                 r = r - ld(i, k) * ld(j, k) * ld(k, k);
             }
@@ -129,6 +157,12 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
             }
             if (!(r.hi > 0 && core::is_finite_value(r.hi))) {
                 return false;
+            }
+            // Exact elimination has no rounding error to propagate, even
+            // for a badly conditioned block with a large inverse factor.
+            if (r.exact) {
+                ld(i, i) = r;
+                continue;
             }
             // Only columns in the triangular solve L^T z = e_i
             // contribute to the propagated second-order rounding error.
@@ -248,11 +282,35 @@ template <bool upper, core::floating_c calc_t>
             if (!core::is_finite_value(pivot)) {
                 return false;
             }
-            if (i != 0 && pivot <= sqrt(2 * (i + 1) * eps) * aii) {
+            const work_t tol = sqrt(2 * (i + 1) * eps);
+            if (i != 0 && pivot <= tol * aii) {
                 return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
             }
+
+            // Estimate how earlier errors grow along the triangular solve.
+            // Sum squared path weights (L_ik / L_ii)^2, where L denotes
+            // the Cholesky factor. Local pivots alone miss long chains.
+            // The opposite triangle is unused until the final zero fill.
+            const work_t root = sqrt(pivot);
+            const work_t inv_root = 1 / root;
+            work_t growth = 1;
+            for (index_t k = 0; k < i; ++k) {
+                const work_t ratio = static_cast<work_t>(work(i, k)) * inv_root;
+                work_t weight = ratio * ratio;
+                if constexpr (widen) {
+                    // The float32 path stores L_ik * sqrt(D_k).
+                    weight /= static_cast<work_t>(work(k, k));
+                }
+                growth += weight * static_cast<work_t>(entry(dst, k, n - 1));
+            }
+            if (growth * tol >= 1) {
+                return detail::cholesky_retry<calc_t, work_t>(src, dst, entry);
+            }
+            if (i + 1 < n) {
+                entry(dst, i, n - 1) = static_cast<calc_t>(growth);
+            }
             if constexpr (!widen) {
-                work(i, i) = sqrt(pivot);
+                work(i, i) = root;
             }
         }
 

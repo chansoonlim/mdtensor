@@ -328,6 +328,7 @@ TEST(Solve, CombiningAndPermutingRightHandSidesPreservesEachSolution) {
         const auto [y, valid] = md::linalg::solve(a, h);
         ASSERT_TRUE(ok && valid);
         EXPECT_EQ(x(0), 5 * s);
+        EXPECT_EQ(x(1), 1.); // Check the cancellation itself in both FMA modes.
         EXPECT_EQ(x(2), -5);
         EXPECT_NEAR(y(1) / large, -.2, 1.e-15);
         for (int col : {0, 1}) {
@@ -349,6 +350,69 @@ TEST(Solve, CombiningAndPermutingRightHandSidesPreservesEachSolution) {
         const double s = std::ldexp(1., rng.integer(48, 80));
         const double h = std::ldexp(1., rng.integer(1021, 1023));
         check(s, rng.integer(0, 1) ? h : -h);
+    });
+}
+
+TEST(Solve, RefineZeroComponentsAfterCompletePivoting) {
+    // NumPy 2.3.5. Growth in W must not invalidate the independent B
+    // block. The first equation of B contains only zero components of x.
+    const auto check = [](int n, double c, double y, int shift) {
+        md::tensor<double, md::dims<2>> a(n + 3, n + 3);
+        md::tensor<double, md::dims<1>> b(n + 3);
+        const int off = shift ? 3 : 0;
+        const int p = shift ? 0 : n;
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                a(off + i, off + j) = i == j || j == n - 1 ? 1. : i > j ? -c : 0.;
+            }
+        }
+        constexpr double block[]{-1, 0, -2, 4, 0, 1, 1, 2, -4};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                a(p + i, p + j) = block[i * 3 + j];
+            }
+        }
+        b(p + 2) = 2 * y;
+        const auto [x, ok] = md::linalg::solve(a, b, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n + 3; ++i) {
+            EXPECT_NEAR(x(i) / y, i == p + 1 ? 1. : 0., 1.e-12);
+        }
+    };
+    check(24, 1., 3., 0);
+    md_test::for_cases(0x2616u, 48, [&](auto &rng) {
+        const int n = rng.integer(23, 40);
+        const double c = rng.integer(14, 16) / 16.;
+        const double y = std::ldexp(3., rng.integer(-100, 100));
+        check(n, c, y, rng.integer(0, 1));
+    });
+}
+
+TEST(Solve, IndependentRowsPreserveCancellationWithinOneRhs) {
+    // With s a power of two the exact solution is [s, 0, h]. NumPy
+    // 2.3.5 keeps x[1] invariant but its BLAS also incurs cancellation.
+    constexpr Fixed<double, 3, 3> a{{5, 0, 0, 3, 5, 0, 0, 0, 1}};
+    constexpr Fixed<double, 3> b{{5 * 0x1p64, 3 * 0x1p64, 0x1p1020}};
+    constexpr auto solution = md::linalg::solve(a, b);
+    static_assert(solution.second && solution.first(1) == 0.);
+    md_test::for_cases(0xc011u, 64, [&](auto &rng) {
+        const double s = std::ldexp(1., rng.integer(40, 100));
+        const double h = std::ldexp(1., rng.integer(1018, 1023));
+        for (const double last : {1., h, -h}) {
+            const Fixed<double, 3> rhs{{5 * s, 3 * s, last}};
+            const auto [x, valid] = md::linalg::solve(a, rhs);
+            ASSERT_TRUE(valid);
+            EXPECT_MD_EQ(x, (Fixed<double, 3>{{s, 0., last}}));
+        }
+        // A second independent extreme can force wider exponents. It
+        // must not change the precision of the first two equations.
+        constexpr Fixed<double, 4, 4> block{{5, 0, 0, 0, 3, 5, 0, 0,
+                                             0, 0, 1, 0, 0, 0, 0, 1}};
+        constexpr double small = 0x1p-1022;
+        const Fixed<double, 4> both{{5 * s, 3 * s, h, small}};
+        const auto [mixed, ok] = md::linalg::solve(block, both);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_EQ(mixed, (Fixed<double, 4>{{s, 0., h, small}}));
     });
 }
 

@@ -42,6 +42,17 @@ template <class T> void print_value(std::ostream &os, T value) {
     }
 }
 
+inline void print_value(std::ostream &os, integer_gap gap) {
+    if (!gap.carry) {
+        os << gap.low;
+        return;
+    }
+    // Divide (UINTMAX_MAX + 1 + low) by ten without overflowing.
+    constexpr auto max = std::numeric_limits<word>::max();
+    const auto units = max % 10 + 1 + gap.low % 10;
+    os << (max / 10 + gap.low / 10 + units / 10) << (units % 10);
+}
+
 constexpr const char *relation(op check) {
     switch (check) {
     case op::eq:       return "==";

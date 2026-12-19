@@ -46,7 +46,7 @@ fi
 
 # Exercise the same floating-point regressions with and without FMA.
 # Limit code generation flags to the tests so dependency caches stay shared.
-if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]] &&
+if [[ $CI_MODE == opt && $CI_HEADERS == modular ]] &&
     grep -qw fma /proc/cpuinfo; then
     sources='tests/(creation/(arange|linspace)|linalg/solve)/main[.]cpp$'
     for contract in fast off; do

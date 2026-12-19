@@ -411,3 +411,130 @@ TEST(Cholesky, RectangularGramNeedsPositiveShift) {
         check.template operator()<double>(1e-12);
     });
 }
+
+TEST(Cholesky, PropagatesPivotErrorsThroughBidiagonalChains) {
+    // A = L D L^T with unit bidiagonal L. Every entry is representable.
+    // NumPy 2.3.5 rejects all three float32 cases at k=256. Use D.back()
+    // as the exact Schur complement, including for its positive neighbor.
+    using Shape = md::extents<std::size_t, 5, 5>;
+    constexpr md::tensor<float, Shape> singular{{
+        91, 23296, 0, 0, 0, 23296, 5963779, 768, 0, 0, 0, 768, 196611,
+        768, 0, 0, 0, 768, 196611, 768, 0, 0, 0, 768, 196608}};
+    static_assert(!md::linalg::cholesky(singular).second);
+    static_assert([=] {
+        auto a = singular;
+        a(4, 4) += 0x1p-6f;
+        const auto [f, ok] = md::linalg::cholesky(a, true);
+        return ok && f(4, 4) == 0.125f;
+    }());
+
+    const auto check = []<class T>(int k, int first, int rest, T root) {
+        constexpr int n = std::is_same_v<T, float> ? 5 : 4;
+        using Extents = md::extents<std::size_t, n, n>;
+        for (int sign : {-1, 0, 1}) {
+            md::tensor<T, Extents> a{};
+            a(0, 0) = first;
+            for (int i = 1; i < n; ++i) {
+                const int d = i == 1 ? first : rest;
+                a(i, i - 1) = a(i - 1, i) = k * d;
+                a(i, i) = k * k * d + (i == n - 1 ? sign * root * root : rest);
+            }
+            for (bool upper : {false, true}) {
+                md::tensor<double, Extents> out{};
+                const auto [f, ok] = md::linalg::cholesky(a, upper);
+                const auto [view, valid] = md::linalg::cholesky(a, upper, out);
+                ASSERT_EQ(static_cast<bool>(ok), sign > 0);
+                ASSERT_EQ(static_cast<bool>(valid), sign > 0);
+                if (ok) {
+                    EXPECT_EQ(f(n - 1, n - 1), root);
+                    EXPECT_MD_EQ(view, f);
+                }
+            }
+        }
+    };
+    check(256, 91, 3, 0.125f);
+    check(128, 2, 2, 0x1p-5);
+    md_test::for_cases(0xC101u, 48, [&](auto &rng) {
+        check(rng.integer(160, 280), 91, 3, 0.125f);
+        check(rng.integer(64, 512), 2, 2, 0x1p-5);
+    });
+}
+
+TEST(Cholesky, ExactFactorsStayValidBesideASensitiveBlock) {
+    // NumPy 2.3.5 float32 and float64. A = L L^T for unit bidiagonal
+    // L with subdiagonal k. Both blocks have determinant one.
+    const auto check = []<class T>(int k) {
+        using Matrix = md::tensor<T, md::dims<2>>;
+        Matrix a(6, 6);
+        a(0, 0) = 1;
+        for (int i = 1; i < 6; ++i) {
+            a(i, i) = k * k + 1;
+            a(i, i - 1) = a(i - 1, i) = k;
+        }
+        const Matrix b{{65537, 65793, 65793, 66050}, 2, 2};
+        for (bool upper : {false, true}) {
+            const auto [fa, av] = md::linalg::cholesky(a, upper);
+            const auto [fb, bv] = md::linalg::cholesky(b, upper);
+            ASSERT_TRUE(av && bv);
+            EXPECT_EQ(fa(5, 5), 1);
+            EXPECT_EQ(upper ? fa(4, 5) : fa(5, 4), k);
+            for (int p : {0, 2}) {
+                const int q = p ? 0 : 6;
+                Matrix c(8, 8);
+                for (int i = 0; i < 6; ++i) {
+                    for (int j = 0; j < 6; ++j) {
+                        c(p + i, p + j) = a(i, j);
+                    }
+                }
+                for (int i = 0; i < 2; ++i) {
+                    for (int j = 0; j < 2; ++j) {
+                        c(q + i, q + j) = b(i, j);
+                    }
+                }
+                const auto [f, valid] = md::linalg::cholesky(c, upper, c);
+                ASSERT_TRUE(valid);
+                for (int i = 0; i < 6; ++i) {
+                    for (int j = 0; j < 6; ++j) {
+                        EXPECT_EQ(f(p + i, p + j), fa(i, j));
+                    }
+                }
+                EXPECT_EQ(f(q + 1, q + 1), fb(1, 1));
+            }
+        }
+    };
+    check.template operator()<float>(1024);
+    check.template operator()<double>(1024);
+    md_test::for_cases(0xC304u, 32, [&](auto &rng) {
+        const int k = rng.integer(512, 4095);
+        check.template operator()<float>(k);
+        check.template operator()<double>(-k);
+    });
+}
+
+TEST(Cholesky, EquilibrationPreservesRepresentableCrossTerms) {
+    // NumPy 2.3.5 float64. The last pivot forces a retry, and dividing
+    // the first cross term by the large row scale alone underflows.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    constexpr Matrix a{{0x1p-1000, 0x1p-600, 0, 0x1p-600, 0x1p1000,
+                        0x1p500, 0, 0x1p500, 1 + 0x1p-40}};
+    constexpr auto ref = md::linalg::cholesky(a);
+    static_assert(ref.second && ref.first(1, 0) == 0x1p-100);
+    const auto check = [](int exponent, double cross) {
+        const auto scale = std::ldexp(1., exponent);
+        const Matrix x{{1 / (scale * scale), cross, 0, cross, scale * scale,
+                        scale, 0, scale, 1 + 0x1p-40}};
+        for (bool upper : {false, true}) {
+            const auto [f, ok] = md::linalg::cholesky(x, upper);
+            ASSERT_TRUE(ok);
+            const double value = upper ? f(0, 1) : f(1, 0);
+            EXPECT_EQ(value, cross * scale);
+            EXPECT_EQ(f(0, 0) * value, cross);
+            EXPECT_EQ(f(2, 2), 0x1p-20);
+        }
+    };
+    check(500, 0x1p-600);
+    md_test::for_cases(0xC505u, 48, [&](auto &rng) {
+        const int exponent = rng.integer(450, 510);
+        check(exponent, -std::ldexp(1., -rng.integer(630, 1000)));
+    });
+}

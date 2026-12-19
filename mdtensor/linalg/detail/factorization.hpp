@@ -67,6 +67,11 @@ template <core::floating_c T>
 template <typename Score, typename Columns = std::nullptr_t>
 constexpr void factor_lu(auto &lu, auto &rows, const Score &score,
                          Columns *columns = nullptr) {
+#if defined(__clang__) && __clang_major__ >= 12
+    // A shared reciprocal rounds 3/5 upwards under fast-math, changing
+    // cancellation during substitution. Preserve the division here.
+#pragma float_control(precise, on)
+#endif
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t m = lu.extent(0), n = lu.extent(1);
     for (index_t i = 0; i < std::min(m, n); ++i) {

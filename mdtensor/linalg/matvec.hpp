@@ -49,13 +49,8 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     }
 
     for (; i < out_mds.extent(0); i++) {
-        detail::product_accumulator<calc_t> acc;
-
-        for (in1_index_t j = 0; j < in1_mds.extent(1); j++) {
-            acc.add(in1_mds(i, j), in2_mds(j));
-        }
-
-        out_mds(i) = acc.value();
+        out_mds(i) = detail::contract<calc_t>(
+            in1_mds.extent(1), [&](auto j) { return in1_mds(i, j); }, in2_mds);
     }
 }
 

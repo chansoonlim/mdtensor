@@ -473,3 +473,38 @@ TEST(ArangeLength, KeepsExtendedPrecisionThroughTheCeiling) {
         });
     }
 }
+
+TEST(ArangeValues, MixedBooleanInputsKeepTheIntegerResidual) {
+    // NumPy 2.3.5, int32 start and float32 step with dtype=bool.
+    // The second sample is 1, which would disappear in float32.
+    constexpr auto pair = md::arange<2, bool>(std::int32_t{16777217}, -0x1p24f);
+    static_assert(pair(0) && pair(1));
+
+    md_test::for_cases(0xA2B1u, 64, [](auto &rng) {
+        const auto base = std::int32_t{1} << rng.integer(24, 29);
+        const auto residual = rng.integer(-7, 7);
+        for (const int sign : {-1, 1}) {
+            const std::int32_t integer = sign * (base + residual);
+            const float real = sign * static_cast<float>(base);
+            const std::int32_t stop = -sign * 32;
+            const auto a = md::arange<bool>(integer, stop, -real);
+            const auto b = md::arange<bool>(real, stop, -integer);
+            ASSERT_EQ(a.size(), 2u);
+            ASSERT_EQ(b.size(), 2u);
+            EXPECT_TRUE(a(0) && b(0));
+            EXPECT_EQ(a(1), residual != 0);
+            EXPECT_EQ(b(1), residual != 0);
+        }
+    });
+}
+
+TEST(ArangeLength, RoundsTheDivisionBeforeTakingTheCeiling) {
+    // NumPy 2.3.5, np.arange(0., n * .7, .7) for n in range(1, 90).
+    // Only these three binary64 quotients round above the integer.
+    static_assert(md::arange(0., 10.5, .7).size() == 16);
+    for (std::size_t n = 1; n < 90; ++n) {
+        const volatile double stop = n * .7;
+        const auto range = md::arange(0., double(stop), .7);
+        EXPECT_EQ(range.size(), n + (n == 15 || n == 30 || n == 60));
+    }
+}

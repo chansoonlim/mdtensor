@@ -190,6 +190,61 @@ TEST(Contraction, FloatCancellationBeforeFinalRounding) {
     EXPECT_EQ(md::vecmat(x, b)(0), 0.f);
 }
 
+TEST(Contraction, DoubleRecoversOverflowingProductsAndPartialSums) {
+    // NumPy 2.3.5 (local BLAS) returns max and 0 respectively. A fused
+    // multiply-add alone fixes only the first example.
+    constexpr double m = std::numeric_limits<double>::max();
+    constexpr Fixed<double, 2> x{{-m, m}}, y{{1., 2.}};
+    constexpr Fixed<double, 16> terms{{m, m, -m, -m}};
+    constexpr Fixed<double, 16> ones{{1, 1, 1, 1, 1, 1, 1, 1,
+                                     1, 1, 1, 1, 1, 1, 1, 1}};
+    static_assert(md::dot(x, y) == m);
+    static_assert(md::matmul(terms, ones) == 0.);
+    EXPECT_EQ(md::dot(x, y), m);
+    EXPECT_EQ(md::dot(terms, ones), 0.);
+
+    const Fixed<double, 1, 16> row{{m, m, -m, -m}};
+    const Fixed<double, 16, 1> col{{1, 1, 1, 1, 1, 1, 1, 1,
+                                    1, 1, 1, 1, 1, 1, 1, 1}};
+    EXPECT_EQ(md::matvec(row, ones)(0), 0.);
+    EXPECT_EQ(md::vecmat(terms, col)(0), 0.);
+    EXPECT_EQ(md::matmul(row, col)(0, 0), 0.);
+}
+
+TEST(Contraction, DoubleCancellationPreservesSmallTerms) {
+    // The two outer products cancel exactly, even if each exceeds
+    // binary64 range. Scaling every product alike could lose the middle.
+    md_test::for_cases(0xd078u, 96, [](auto &rng) {
+        const double m = std::numeric_limits<double>::max();
+        const double large = m / rng.integer(1, 128);
+        const double scale = m / rng.integer(1, 128);
+        const double tail = rng.integer(-16, 16) * 0x1p-900;
+        const double weight = rng.integer(-8, 8);
+        const Fixed<double, 3> x{{large, tail, -large}};
+        const Fixed<double, 3> y{{scale, weight, scale}};
+        const Fixed<double, 1, 3> row{{large, tail, -large}};
+        const Fixed<double, 3, 2> cols{{scale, 2, weight, 1, scale, -2}};
+        const double expected = tail * weight;
+        EXPECT_EQ(md::dot(x, y), expected);
+        EXPECT_EQ(md::matvec(row, y)(0), expected);
+        EXPECT_EQ(md::vecmat(x, cols)(0), expected);
+        const auto mm = md::matmul(row, cols);
+        EXPECT_EQ(mm(0, 0), expected);
+        EXPECT_EQ(mm(0, 1), 4 * large);
+    });
+}
+
+TEST(Contraction, NonfiniteDoubleInputsRetainNativeSemantics) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr Fixed<double, 2> x{{-inf, 1}}, y{{1, 1}};
+    static_assert(md::dot(x, y) == -inf);
+    EXPECT_EQ(md::dot(x, y), -inf);
+    const Fixed<double, 2> mixed{{inf, -inf}}, z{{nan, 1}};
+    EXPECT_MD_EQ_NAN(md::dot(mixed, y), nan);
+    EXPECT_MD_EQ_NAN(md::dot(z, y), nan);
+}
+
 TEST(Contraction, FloatRoundsOperandsAndResultEvenWithDoubleOutput) {
     // 2^24 + 1 rounds down in float. Converting after the sum instead
     // of before each product would leave a spurious unit in the first row.

@@ -9,11 +9,16 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
+#include "../../core/base/checked_cast.hpp"
 #include "../../math/add.hpp"
 #include "../../math/multiply.hpp"
 
@@ -91,6 +96,87 @@ concept product_inputs_c =
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
     product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
 
+// Revisit only nonfinite binary64 contractions. A single rescaling can
+// discard small terms between cancelling products as large as DBL_MAX^2.
+// Sum integer significands in units of 2^-2148, even if long double has
+// the same exponent range. Only this exceptional path needs the scratch.
+template <class T>
+inline constexpr bool binary64_product =
+    std::numeric_limits<T>::is_iec559 && sizeof(T) == 8 &&
+    std::numeric_limits<T>::digits == 53;
+
+template <class T, class Index>
+constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
+    using word = std::uint64_t;
+    constexpr word hidden = word{1} << 52;
+    constexpr std::int64_t base = 1 << 16;
+    // Each finite operand occupies at most 2098 bits in units of 2^-1074.
+    constexpr int count =
+        (2 * 2098 + std::numeric_limits<std::size_t>::digits + 15) / 16;
+    std::array<std::int64_t, count> digits{};
+    for (Index i = 0; i < n; ++i) {
+        const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
+        if (!core::is_finite_value(a) || !core::is_finite_value(b)) {
+            return original; // Preserve the native NaN and infinity rules.
+        }
+        const word u = std::bit_cast<word>(a), v = std::bit_cast<word>(b);
+        if (!(u << 1) || !(v << 1)) continue;
+        const int ea = (u >> 52) & 2047, eb = (v >> 52) & 2047;
+        const word ma = (u & (hidden - 1)) | (ea ? hidden : 0);
+        const word mb = (v & (hidden - 1)) | (eb ? hidden : 0);
+        const int offset = (ea ? ea - 1 : 0) + (eb ? eb - 1 : 0);
+        const auto scale = ((u ^ v) >> 63 ? -1LL : 1LL) * (1 << (offset % 16));
+        const int start = offset / 16;
+        // Four 16-bit chunks suffice for each 53-bit significand. Carry
+        // after each product so even long contractions fit signed 64 bits.
+        for (int j = 0; j < 4; ++j) {
+            const std::int64_t left = (ma >> (16 * j)) & (base - 1);
+            for (int k = 0; k < 4; ++k) {
+                const std::int64_t right = (mb >> (16 * k)) & (base - 1);
+                digits[start + j + k] += left * right * scale;
+            }
+        }
+        for (int j = start; j + 1 < count; ++j) {
+            const auto carry = digits[j] / base;
+            digits[j] %= base;
+            digits[j + 1] += carry;
+            if (j >= start + 6 && !carry) break;
+        }
+    }
+
+    // The most significant nonzero digit fixes the sign. Borrow once
+    // across the signed digits to recover the unsigned magnitude.
+    int top = count - 1;
+    while (top && !digits[top]) --top;
+    if (!digits[top]) return T{0};
+    const bool negative = digits[top] < 0;
+    std::int64_t borrow = 0;
+    for (int j = 0; j <= top; ++j) {
+        const auto d = (negative ? -digits[j] : digits[j]) + borrow;
+        digits[j] = d & (base - 1);
+        borrow = d >> 16;
+    }
+    while (!digits[top]) --top;
+    const int high = top * 16 + std::bit_width(unsigned(digits[top])) - 1;
+    const int low = high > 1074 + 52 ? high - 52 : 1074;
+    if (low - 1074 >= 2046) {
+        constexpr T inf = std::numeric_limits<T>::infinity();
+        return negative ? -inf : inf;
+    }
+    // Round once to nearest, ties to even, including subnormals. The
+    // implicit leading bit supplies one unit of the biased exponent.
+    const auto bit = [&](int i) { return (digits[i / 16] >> (i % 16)) & 1; };
+    word bits = 0;
+    for (int i = high; i >= low; --i) bits = 2 * bits + bit(i);
+    if (bit(low - 1)) {
+        bool up = bits & 1;
+        for (int i = low - 2; i >= 0 && !up; --i) up = bit(i);
+        bits += up;
+    }
+    bits += word(low - 1074) << 52;
+    return std::bit_cast<T>(bits | (word(negative) << 63));
+}
+
 // Float products and partial sums can overflow even when the final value
 // is representable. Widen only after converting each operand to the requested
 // dtype, and round back to that dtype even when out has wider storage.
@@ -108,11 +194,40 @@ template <core::arithmetic_c T> class product_accumulator {
         } else {
             const wide_t a = static_cast<T>(x);
             const wide_t b = static_cast<T>(y);
+            if constexpr (binary64_product<T>) {
+                // C++20 constant expressions cannot overflow. Flag a retry
+                // before forming a product or sum that would overflow.
+                if (std::is_constant_evaluated() && core::is_finite_value(a) &&
+                    core::is_finite_value(b)) {
+                    if (!core::is_finite_value(sum_)) return;
+                    constexpr T max = std::numeric_limits<T>::max();
+                    const auto abs = [](T v) { return v < 0 ? -v : v; };
+                    if ((abs(a) > 1 && abs(b) > max / abs(a)) ||
+                        abs((a * 0.5) * b) > max * 0.5 ||
+                        abs(sum_ * 0.5 + (a * b) * 0.5) > max * 0.5) {
+                        constexpr T inf = std::numeric_limits<T>::infinity();
+                        sum_ = (a < 0) != (b < 0) ? -inf : inf;
+                        return;
+                    }
+                }
+            }
             sum_ += a * b;
         }
     }
 
     [[nodiscard]] constexpr T value() const { return static_cast<T>(sum_); }
 };
+
+template <class T, class Index>
+constexpr T contract(Index n, const auto &x, const auto &y) {
+    product_accumulator<T> acc;
+    for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
+    if constexpr (binary64_product<T>) {
+        if (!core::is_finite_value(acc.value())) [[unlikely]] {
+            return retry_product(n, x, y, acc.value());
+        }
+    }
+    return acc.value();
+}
 
 } // namespace mdtensor::linalg::detail

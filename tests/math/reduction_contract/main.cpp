@@ -25,6 +25,7 @@
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/logic/all.hpp"
 #include "mdtensor/logic/any.hpp"
+#include "mdtensor/manipulation/broadcast_to.hpp"
 #include "mdtensor/manipulation/transpose.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
@@ -504,6 +505,101 @@ TEST(ReductionContract, SerialSumKeepsPhysicalOrderWhenAxesAreSwapped) {
         static_cast<void>(md::sum(t, axes, out));
         EXPECT_MD_EQ(out, total);
     });
+}
+
+TEST(ReductionContract, ConflictingMaskStridesRetainCOrder) {
+    // NumPy 2.3.5. The input prefers axis 0 and the C-order mask prefers
+    // axis 1. Swapping both instead would lose a unit or overflow.
+    md_test::for_cases(0x535641u, 32, [](auto &rng) {
+        const bool extreme = rng.integer(0, 1) != 0;
+        const double a = extreme ? 1e308 : 1e16;
+        Fixed<double, 2, 2, 2> x{{a, 0., extreme ? a : 1., 0.,
+                                   -a, 0., extreme ? -a : 1., 0.}};
+        const auto t = md::transpose<1, 0, 2>(x);
+        Fixed<bool, 2, 2, 2> mask{};
+        Fixed<double, 2> expected{{extreme ? 0. : 2., 0.}};
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                mask(i, j, 0) = true;
+                mask(i, j, 1) = rng.integer(0, 1) != 0;
+                t(i, j, 1) = rng.integer(-64, 64);
+                if (mask(i, j, 1)) {
+                    expected(1) += t(i, j, 1);
+                }
+            }
+        }
+        constexpr auto axes = md::axes<0, 1>{};
+        EXPECT_MD_EQ(md::sum(t, axes, std::nullopt, 0., mask), expected);
+        const Fixed<bool, 2, 2, 1> repeated{{1, 1, 1, 1}};
+        EXPECT_EQ(md::sum(t, axes, std::nullopt, 0., repeated)(0), expected(0));
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(t, axes, md::always_copy(copied), 0., mask));
+        EXPECT_MD_EQ(copied, expected);
+        auto out = md::submdspan(x, 1, 1, md::full_extent);
+        static_cast<void>(md::sum(t, axes, out, 0., mask));
+        EXPECT_MD_EQ(out, expected);
+    });
+}
+
+TEST(ReductionContract, BroadcastAxesHaveNoStridePreference) {
+    // NumPy 2.3.5. Repeated values cancel first in C order. Transposing
+    // the two reduced axes retains only the final unit in the first lane.
+    static_assert([] {
+        Fixed<double, 4, 1> x{{1e308, 1e308, -1e308, -1e308}};
+        return md::sum(md::broadcast_to(x, md::extents<std::size_t, 4, 4>{})) ==
+               0.;
+    }());
+    md_test::for_cases(0x535642u, 32, [](auto &rng) {
+        const int n = rng.integer(2, 7);
+        const double unit = rng.integer(0, 1) ? 1. : -1.;
+        Fixed<double, 3, 1, 2> x{{1e16, 3., -1e16, 5., unit, 1.}};
+        const auto t = md::broadcast_to(x, md::dims<3>{3, n, 2});
+        constexpr auto axes = md::axes<0, 1>{};
+        const Fixed<double, 2> expected{{n * unit, 9. * n}};
+        EXPECT_MD_EQ(md::sum(t, axes), expected);
+        EXPECT_EQ(md::sum(md::transpose<1, 0, 2>(t), axes)(0), unit);
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(t, axes, md::always_copy(copied), 0., true));
+        EXPECT_MD_EQ(copied, expected);
+        auto out = md::submdspan(x, 1, 0, md::full_extent);
+        static_cast<void>(md::sum(t, axes, out));
+        EXPECT_MD_EQ(out, expected);
+    });
+}
+
+TEST(ReductionContract, BufferedSumsKeepWholeRowsAcrossSnapshots) {
+    // NumPy 2.3.5, float64, default 8192-element buffer. A uniform input
+    // and mask use one tree. A gap in either can split it at a row boundary.
+    md_test::for_cases(0x535643u, 24, [](auto &rng) {
+        constexpr std::array widths{2048, 2731, 4095, 4096, 4097, 8192};
+        const auto n = widths[rng.integer(0, 5)];
+        const int pad = rng.integer(1, 5);
+        md::tensor<double, md::dims<2>> storage(3, n + pad);
+        auto x = md::submdspan(storage, md::full_extent, std::pair{0, n});
+        x(0, 0) = 1e16;
+        x(1, 0) = x(1, n - 1) = 1.;
+        x(2, n - 1) = -1e16;
+        const double expected = 3 * n > 8192 ? 2. : 0.;
+        EXPECT_EQ(md::sum(x), expected);
+        EXPECT_EQ(md::sum(md::transpose(x)), expected);
+        auto dense = md::full<double>(md::dims<2>{3, n}, 0.);
+        dense(0, 0) = 1e16;
+        dense(1, 0) = dense(1, n - 1) = 1.;
+        dense(2, n - 1) = -1e16;
+        EXPECT_EQ(md::sum(dense), 0.);
+        const Fixed<bool, 3, 1> mask{{1, 1, 1}};
+        EXPECT_EQ(md::sum(dense, 0., mask), expected);
+        double copied{};
+        static_cast<void>(md::sum(x, md::axes<>{}, md::always_copy(copied)));
+        EXPECT_EQ(copied, expected);
+        static_cast<void>(md::sum(x, md::axes<>{}, x(2, n - 1)));
+        EXPECT_EQ(x(2, n - 1), expected);
+    });
+    md::tensor<double, md::dims<2>> storage(3, 4097);
+    auto x = md::submdspan(storage, md::full_extent, std::pair{0, 4096});
+    x(0, 0) = x(1, 0) = 1e308;
+    x(1, 4095) = x(2, 4095) = -1e308;
+    EXPECT_EQ(md::sum(x), 0.);
 }
 
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
