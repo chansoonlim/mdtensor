@@ -586,6 +586,38 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         requires(!borrowed_storage)
     void to_mdspan(const A & = {}) const && = delete;
 
+    // ADL must see the same lifetime rules as the member functions. In
+    // particular, a const lvalue reference by itself also binds temporaries.
+    [[nodiscard]] friend constexpr auto to_mdspan(mdarray &a) {
+        return a.to_mdspan();
+    }
+    [[nodiscard]] friend constexpr auto to_mdspan(const mdarray &a) {
+        return a.to_mdspan();
+    }
+    [[nodiscard]] friend constexpr auto to_mdspan(mdarray &&a)
+        requires(borrowed_storage)
+    {
+        return a.to_mdspan();
+    }
+    friend void to_mdspan(const mdarray &&) requires(!borrowed_storage) = delete;
+
+    [[nodiscard]] friend constexpr auto to_const_mdspan(const mdarray &a) {
+        return a.to_mdspan();
+    }
+    friend void to_const_mdspan(const mdarray &&)
+        requires(!borrowed_storage) = delete;
+
+    [[nodiscard]] friend constexpr auto to_output_mdspan(mdarray &a)
+        requires(!std::is_const_v<ElementType>)
+    {
+        return a.to_mdspan();
+    }
+    [[nodiscard]] friend constexpr auto to_output_mdspan(mdarray &&a)
+        requires(borrowed_storage && !std::is_const_v<ElementType>)
+    {
+        return a.to_mdspan();
+    }
+
     // An inherited base assignment can implicitly convert the source mapping
     // before validation. Check the original axes and span before any move.
     template <typename Other>

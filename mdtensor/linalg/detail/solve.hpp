@@ -79,7 +79,12 @@ constexpr bool substitute(const auto &lu, auto &rows) {
             const auto product = substitution_product(lu(i, j) * rows(j).value);
             const auto term = rhs_precision<WideRhs>(product);
             value = rhs_precision<WideRhs>(value - term);
-            if constexpr (Check) peak = std::max(peak, magnitude(value));
+            if constexpr (Check) {
+                // A later term can hide complete cancellation of a rounded
+                // product against the partial sum.
+                lost |= value == 0 && term != 0;
+                peak = std::max(peak, magnitude(value));
+            }
         }
         if constexpr (Check) {
             using limits = std::numeric_limits<double>;
@@ -90,7 +95,11 @@ constexpr bool substitute(const auto &lu, auto &rows) {
                     lost = lu(i, j) != 0 && rows(j).value != 0;
                 }
             } else {
-                lost |= magnitude(value) <= (2 * limits::epsilon() * n) * peak ||
+                // A small nonzero tail can hide the rounding error of an
+                // earlier product. Trigger at half the significand as well
+                // as at the forward error bound for very long rows.
+                const auto cutoff = std::max(0x1p-26, 2 * limits::epsilon() * n);
+                lost |= magnitude(value) <= cutoff * peak ||
                         magnitude(value) < limits::min();
             }
         }
@@ -345,12 +354,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         const auto v = magnitude(lu(i, j));
         return rows(i).weight == 1 ? v : v / rows(i).weight;
     };
-    // Prefer an already isolated equation with a full-size pivot.
-    // It introduces no fill and preserves its RHS when another row has
-    // a much larger RHS. Check the active row to handle permutations.
+    // An isolated pivot introduces no fill and preserves a small RHS
+    // beside a much larger one. Accept it even after an earlier, larger
+    // coefficient was eliminated, unless it needs a rank check.
+    using rank_t = std::conditional_t<std::same_as<Calc, float>, double, Calc>;
+    const work_t eps = n * std::numeric_limits<rank_t>::epsilon();
     const auto partial_score = [&](index_t i, index_t j) {
         const auto s = score(i, j);
-        if (s >= 1) {
+        if (s >= 1 || s * s > eps * norm) {
             for (index_t k = j + 1; k < n; ++k) {
                 if (lu(i, k) != 0) return s;
             }
@@ -368,8 +379,6 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     }
 
     // Extra exponent range must not relax the original rank policy.
-    using rank_t = std::conditional_t<std::same_as<Calc, float>, double, Calc>;
-    const work_t eps = n * std::numeric_limits<rank_t>::epsilon();
     const auto suspect_rank = [&] {
         for (index_t i = 0; i < n; ++i) {
             const auto d = score(i, i);
@@ -437,6 +446,23 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         return *scratch;
     };
+    // A signed basis vector can be certified in linear time: its
+    // corresponding signed matrix column must equal the original RHS.
+    // This avoids refining an entire column for exact cancellations.
+    const auto exact_basis_solution = [&](col_t col) {
+        index_t k = 0;
+        while (k < n && rows(k).value == 0) ++k;
+        if (k == n || magnitude(rows(k).value) != 1) return false;
+        for (index_t j = k + 1; j < n; ++j) {
+            if (rows(j).value != 0) return false;
+        }
+        const auto src = variable(k);
+        for (index_t i = 0; i < n; ++i) {
+            if (static_cast<Calc>(rhs(i, col)) !=
+                static_cast<Calc>(a(i, src)) * rows(k).value) return false;
+        }
+        return true;
+    };
     const auto exact_residual = [&](index_t i, col_t col, const auto &value) {
         const auto src = rows(i).source;
         const auto length = static_cast<std::size_t>(n);
@@ -472,7 +498,24 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 if (!core::is_finite_value(r)) return;
                 nonzero += r != 0;
                 trial(i).value = static_cast<long double>(r) / rows(i).scale;
-                error = std::max(error, magnitude(trial(i).value) / rows(i).weight);
+                if (r != 0) {
+                    // Compare row-wise backward errors. A large equation
+                    // can have an irreducible residual exceeding the entire
+                    // RHS of a different equation. Use the same headroom
+                    // as substitution on binary64-only platforms.
+                    const long double scale = rows(i).scale * rows(i).weight;
+                    const long double down = wider_solve_v<Calc> ? 1.L : 1.L / room;
+                    const auto src = rows(i).source;
+                    long double bound = magnitude(scaled_rhs(
+                        static_cast<long double>(rhs(src, col)), scale, down));
+                    for (index_t j = 0; j < n; ++j) {
+                        bound += magnitude(coefficient(i, j) / rows(i).weight) *
+                                 (magnitude(trial(j).bound) * down);
+                    }
+                    const auto residual = magnitude(scaled_rhs(
+                        static_cast<long double>(r), scale, down));
+                    error = std::max(error, bound == 0 ? 1.L : residual / bound);
+                }
             }
             // A much larger, independent equation can set an irreducible
             // error floor. On a tie keep the more exact equations.
@@ -510,6 +553,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 const auto term = coefficient(i, j) * (rows(j).value * shrink);
                 r -= term;
                 bound += magnitude(term);
+            }
+            if constexpr (!wider_solve_v<Calc> && std::same_as<Calc, double> &&
+                          binary64_product<Calc>) {
+                // With no extra exponent range the verification itself
+                // can lose several products below the subnormal floor.
+                // Preserve their combined contribution before correcting x.
+                if (bound < std::numeric_limits<Calc>::min() /
+                                std::numeric_limits<Calc>::epsilon()) {
+                    const auto exact = exact_residual(
+                        i, col, [&](index_t j) { return rows(j).value; });
+                    if (core::is_finite_value(exact)) {
+                        r = scaled_rhs(static_cast<long double>(exact), scale, shrink);
+                    }
+                }
             }
             return correction{r, bound};
         };
@@ -682,7 +739,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             constexpr bool check =
                 std::same_as<Calc, double> && binary64_product<Calc>;
-            const bool lost = substitute<wide_rhs, check>(lu, values);
+            bool lost = substitute<wide_rhs, check>(lu, values);
             bool boundary = false;
             for (index_t i = 0; i < n; ++i) {
                 const auto v = values(i).value * restore;
@@ -726,12 +783,15 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         }
                     }
                 }
+                if (lost && !sensitive && !tiny && !growth) {
+                    lost = !exact_basis_solution(col);
+                }
                 // Refine from A and b. Recombining rounded LU entries can
                 // turn an exact cancellation into a spurious residual.
                 // After growth, verify() already performs row-wise refinement.
                 if (sensitive || tiny || (lost && !growth)) refine_sensitive(col);
             }
-            return !(growth || sensitive || wide_rhs || tiny || boundary) ||
+            return !(growth || sensitive || wide_rhs || tiny || boundary || lost) ||
                    verify(col, factor);
         };
         // The inputs alone cannot predict underflow of a product in

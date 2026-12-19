@@ -9,16 +9,25 @@
 
 #pragma once
 
+#include "extents.hpp"
 #include "type/type.hpp"
 
 namespace mdtensor::core {
 
 namespace detail {
 
-// Constrain escaping views only. Eager kernels may borrow a temporary
-// internally for the duration of the call.
+// A view can outlive a temporary wrapper only if its elements have an
+// independent lifetime. Match the storage rule of mdarray::to_mdspan() &&.
 template <typename T>
-concept borrowed_source = std::is_lvalue_reference_v<T> || mdspan_c<T>;
+inline constexpr bool borrowed_wrapper = false;
+
+template <typename T, typename E, typename L, typename C>
+inline constexpr bool borrowed_wrapper<mdarray<T, E, L, C>> =
+    std::ranges::enable_borrowed_range<C>;
+
+template <typename T>
+concept borrowed_source = std::is_lvalue_reference_v<T> || mdspan_c<T> ||
+                          borrowed_wrapper<std::remove_cvref_t<T>>;
 
 // Eager operations may use views of temporaries until the call returns.
 // Function objects keep these helpers out of argument-dependent lookup,
@@ -35,9 +44,13 @@ struct to_output_mdspan_fn {
 
 } // namespace detail
 
+// Keep eager callables separate from the hidden friends of mdarray.
+// Qualified core calls still see these objects, while ADL ignores them.
+inline namespace eager {
 inline constexpr detail::to_mdspan_fn to_mdspan{};
 inline constexpr detail::to_const_mdspan_fn to_const_mdspan{};
 inline constexpr detail::to_output_mdspan_fn to_output_mdspan{};
+} // namespace eager
 
 constexpr auto detail::to_mdspan_fn::operator()(auto &&io) const {
     if constexpr (mdspan_c<decltype(io)>) {
@@ -130,7 +143,7 @@ constexpr auto detail::to_output_mdspan_fn::operator()(auto &&out) const {
         return std::forward<decltype(out)>(out);
 
     } else {
-        static_assert(std::is_lvalue_reference_v<decltype(out)>,
+        static_assert(detail::borrowed_source<decltype(out)>,
                       "Output owners and scalars must be passed as lvalues.");
 
         return to_mdspan(std::forward<decltype(out)>(out));

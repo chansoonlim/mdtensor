@@ -118,7 +118,7 @@ to_const_mdspan(core::detail::borrowed_source auto &&in) {
 }
 
 [[nodiscard]] constexpr auto
-to_output_mdspan(core::writable_output_c auto &&out) {
+to_output_mdspan(core::writable_view_source_c auto &&out) {
     return core::to_output_mdspan(std::forward<decltype(out)>(out));
 }
 

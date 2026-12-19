@@ -13,13 +13,6 @@
 
 namespace mdtensor {
 
-template <core::CopyMode copy = core::CopyMode::AUTO>
-[[nodiscard]] constexpr auto reshape(auto &&in, auto &&shape)
-    requires(copy != core::CopyMode::FALSE ||
-             core::detail::borrowed_source<decltype(in)>)
-{
-    return core::reshape<copy>(std::forward<decltype(in)>(in),
-                               std::forward<decltype(shape)>(shape));
-}
+using core::reshape;
 
 } // namespace mdtensor

@@ -98,10 +98,9 @@ concept product_inputs_c =
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
     product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
 
-// Revisit nonfinite binary64 sums and severe cancellation. Rescaling
-// can discard small terms between products as large as DBL_MAX^2.
-// Sum integer significands in units of 2^-2148, even if long double has
-// the same exponent range. Only this exceptional path needs the scratch.
+// Rescaling can discard small terms between products as large as
+// DBL_MAX^2. Accumulate integer significands in units of denorm_min()
+// squared, then round directly to the requested binary format.
 template <class T>
 inline constexpr bool binary64_product =
     std::numeric_limits<T>::is_iec559 && sizeof(T) == 8 &&
@@ -109,12 +108,22 @@ inline constexpr bool binary64_product =
 
 template <class T, class Index>
 constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
+    using limits = std::numeric_limits<T>;
+    using bits_t =
+        std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
     using word = std::uint64_t;
-    constexpr word hidden = word{1} << 52;
+    constexpr int fraction = limits::digits - 1;
+    constexpr int sign = std::numeric_limits<bits_t>::digits - 1;
+    constexpr int exponent_mask = 2 * limits::max_exponent - 1;
+    constexpr word hidden = word{1} << fraction;
     constexpr std::int64_t base = 1 << 16;
-    // Each finite operand occupies at most 2098 bits in units of 2^-1074.
+    constexpr int chunks = (limits::digits + 15) / 16;
+    // denorm_min is 2^-149 or 2^-1074. Reserve enough high digits
+    // for the sum of any addressable number of finite products.
+    constexpr int shift = limits::digits - limits::min_exponent;
+    constexpr int width = limits::max_exponent + shift;
     constexpr int count =
-        (2 * 2098 + std::numeric_limits<std::size_t>::digits + 15) / 16;
+        (2 * width + std::numeric_limits<std::size_t>::digits + 15) / 16;
     std::array<std::int64_t, count> digits{};
     // Restrict normalization to touched words. In particular, a tiny
     // residual of normal operands rarely spans the whole exponent range.
@@ -124,20 +133,20 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
         if (!core::is_finite_value(a) || !core::is_finite_value(b)) {
             return original; // Preserve the native NaN and infinity rules.
         }
-        const word u = std::bit_cast<word>(a), v = std::bit_cast<word>(b);
+        const auto u = std::bit_cast<bits_t>(a), v = std::bit_cast<bits_t>(b);
         if (!(u << 1) || !(v << 1)) continue;
-        const int ea = (u >> 52) & 2047, eb = (v >> 52) & 2047;
+        const int ea = (u >> fraction) & exponent_mask;
+        const int eb = (v >> fraction) & exponent_mask;
         const word ma = (u & (hidden - 1)) | (ea ? hidden : 0);
         const word mb = (v & (hidden - 1)) | (eb ? hidden : 0);
         const int offset = (ea ? ea - 1 : 0) + (eb ? eb - 1 : 0);
-        const auto scale = ((u ^ v) >> 63 ? -1LL : 1LL) * (1 << (offset % 16));
+        const auto scale = ((u ^ v) >> sign ? -1LL : 1LL) * (1 << (offset % 16));
         const int start = offset / 16;
         if (start < bottom) bottom = start;
-        // Four 16-bit chunks suffice for each 53-bit significand. Carry
-        // after each product so even long contractions fit signed 64 bits.
-        for (int j = 0; j < 4; ++j) {
+        // Carry after each product so even long contractions fit signed 64 bits.
+        for (int j = 0; j < chunks; ++j) {
             const std::int64_t left = (ma >> (16 * j)) & (base - 1);
-            for (int k = 0; k < 4; ++k) {
+            for (int k = 0; k < chunks; ++k) {
                 const std::int64_t right = (mb >> (16 * k)) & (base - 1);
                 digits[start + j + k] += left * right * scale;
             }
@@ -146,7 +155,7 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
             const auto carry = digits[j] / base;
             digits[j] %= base;
             digits[j + 1] += carry;
-            if (j >= start + 6 && !carry) {
+            if (j >= start + 2 * (chunks - 1) && !carry) {
                 if (j > top) top = j;
                 break;
             }
@@ -167,8 +176,8 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     }
     while (!digits[top]) --top;
     const int high = top * 16 + std::bit_width(unsigned(digits[top])) - 1;
-    const int low = high > 1074 + 52 ? high - 52 : 1074;
-    if (low - 1074 >= 2046) {
+    const int low = std::max(shift, high - fraction);
+    if (low - shift >= exponent_mask - 1) {
         constexpr T inf = std::numeric_limits<T>::infinity();
         return negative ? -inf : inf;
     }
@@ -185,8 +194,38 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
         for (int i = low - 2; i >= bottom * 16 && !up; --i) up = bit(i);
         bits += up;
     }
-    bits += word(low - 1074) << 52;
-    return std::bit_cast<T>(bits | (word(negative) << 63));
+    bits += word(low - shift) << fraction;
+    return std::bit_cast<T>(static_cast<bits_t>(bits | (word(negative) << sign)));
+}
+
+// A finite binary32 product is exact in binary64. Check for lost addends
+// with TwoSum before paying for integer accumulation. In particular, an
+// exactly orthogonal pair often needs no correction at all.
+template <class Index>
+constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
+#if defined(__clang__)
+#pragma clang fp reassociate(off)
+#endif
+    const auto rounded = [](double a) {
+#if defined(REAL_GCC) && REAL_GCC >= 12 && defined(__ASSOCIATIVE_MATH__)
+        return __builtin_assoc_barrier(a);
+#else
+        return a;
+#endif
+    };
+    double sum{};
+    for (Index i = 0; i < n; ++i) {
+        const double a = static_cast<float>(x(i));
+        const double b = static_cast<float>(y(i));
+        const double term = a * b;
+        const double next = rounded(sum + term);
+        const double delta = rounded(next - sum);
+        if (delta != term || rounded(next - delta) != sum) {
+            return retry_product<float>(n, x, y, 0.f);
+        }
+        sum = next;
+    }
+    return static_cast<float>(sum);
 }
 
 // Float products and partial sums can overflow even when the final value
@@ -223,15 +262,25 @@ template <core::arithmetic_c T> class product_accumulator {
 
     template <class Index>
     [[nodiscard]] constexpr T value(Index n, const auto &x, const auto &y) const {
-        if constexpr (std::same_as<T, float> && binary64_product<double>) {
-            const auto mag = sum_ < 0 ? -sum_ : sum_;
-            if (absolute_sum_ != 0 && mag <= 0x1p-26 * absolute_sum_ &&
-                core::is_finite_value(sum_)) [[unlikely]] {
-                // Replay with the same operand conversions, including
-                // explicit dot<float> on higher-precision inputs.
-                return static_cast<T>(retry_product<double>(
-                    n, [&](Index i) { return static_cast<T>(x(i)); },
-                    [&](Index i) { return static_cast<T>(y(i)); }, sum_));
+        if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
+                      std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
+            // Enclose the true sum using the length and the rounded sum
+            // of magnitudes. If both ends round alike, cancellation and
+            // binary32 midpoints cannot affect the result. The factor 2
+            // covers rounding of the bound itself for n*eps < 1/4.
+            if (n > 1 && absolute_sum_ != 0 && core::is_finite_value(sum_)) {
+                const double scale = n * std::numeric_limits<double>::epsilon();
+                const double error = 2 * scale * absolute_sum_;
+                // Compare encodings to distinguish two signed zeros. Do
+                // not overflow a trial conversion just to test the bound.
+                const auto bits = [](double v) {
+                    return std::bit_cast<std::uint32_t>(static_cast<T>(v));
+                };
+                const double mag = sum_ < 0 ? -sum_ : sum_;
+                if (scale >= 0.25 || mag + error > std::numeric_limits<T>::max() ||
+                    bits(sum_ - error) != bits(sum_ + error)) {
+                    return refine_float_product(n, x, y);
+                }
             }
         }
         return static_cast<T>(sum_);
@@ -315,11 +364,13 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         constexpr word gap = 26 * normal;
         const word mag = key(sum);
         if (mag - normal < infinity - normal && (peak < gap || mag > peak - gap)) {
-            // Up to 4096 terms, 2*eps*n^2 is below 2^-26. Beyond that,
-            // account for growth of the partial sums up to n*max|term|.
-            if (n <= 4096) return sum;
+            // Account for the growth of partial sums even at moderate
+            // lengths. The worst-case forward error scales as eps*n^2
+            // times the largest term. Reserve at least 20 reliable bits
+            // before accepting the ordinary sum on this estimate.
+            if (n <= 8) return sum;
             const T len = static_cast<T>(n);
-            const T scale = 2 * std::numeric_limits<T>::epsilon() * len;
+            const T scale = (0x1p20 * std::numeric_limits<T>::epsilon()) * len;
             if (scale < 1 && std::bit_cast<T>(mag >> 1) / len >
                                  scale * std::bit_cast<T>(peak >> 1)) {
                 return sum;

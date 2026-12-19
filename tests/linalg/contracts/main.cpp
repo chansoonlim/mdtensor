@@ -361,6 +361,84 @@ TEST(Contraction, FloatCancellationWithNonzeroTail) {
     EXPECT_EQ(md::dot<float>(a, ones), 0.f);
 }
 
+TEST(Contraction, RoundDirectlyToFloatAtMidpoints) {
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr float unit = std::numeric_limits<float>::denorm_min();
+    constexpr Fixed<float, 6> x{{0x1p80f, -0x1p80f, top, 0x1p103f,
+                                  -0x1.8p74f, 0x1p73f}};
+    constexpr Fixed<float, 6> y{{0x1p80f, 0x1p80f, 1, 1, 1, 1}};
+    // Just below the overflow midpoint. Rounding to double first loses
+    // the -2^74 remainder and a second rounding would return infinity.
+    static_assert(md::dot(x, y) == top);
+    constexpr Fixed<float, 6> u{{0x1p-60f, -0x1p-60f, 0x1p-75f,
+                                  0x1.8p-102f, -0x1p-102f, 0}};
+    constexpr Fixed<float, 6> v{{0x1p-60f, 0x1p-60f, 0x1p-75f,
+                                  0x1p-101f, 0x1p-102f, 1}};
+    static_assert(md::dot(u, v) == unit);
+    const auto check = [](auto a, const auto &b, float expected) {
+        Fixed<float, 1, 6> row{};
+        Fixed<float, 6, 1> col{};
+        for (int sign : {1, -1}) {
+            for (int i = 0; i < 6; ++i) {
+                a(i) *= sign;
+                row(0, i) = a(i);
+                col(i, 0) = b(i);
+            }
+            EXPECT_EQ(md::dot(a, b), sign * expected);
+            EXPECT_EQ(md::matvec(row, b)(0), sign * expected);
+            EXPECT_EQ(md::vecmat(a, col)(0), sign * expected);
+            EXPECT_EQ(md::matmul(row, col)(0, 0), sign * expected);
+        }
+    };
+    check(x, y, top);
+    const volatile float tiny = unit;
+    if (tiny != 0.f) check(u, v, unit);
+    const Fixed<float, 6> ones{{1, 1, 1, 1, 1, 1}};
+    for (float tail : {-0x1p-54f, 0.f, 0x1p-54f}) {
+        const Fixed<float, 6> a{{0x1p30f, -0x1p30f, 1, 0x1p-24f, tail, 0}};
+        check(a, ones, tail > 0 ? 0x1.000002p0f : 1.f);
+    }
+    // The same rounding hazard needs no large leading cancellation.
+    constexpr Fixed<float, 3> a{{1, 0x1p-24f, 0x1p-54f}}, b{{1, 1, 1}};
+    static_assert(md::dot(a, b) == 0x1.000002p0f);
+}
+
+TEST(Contraction, AccumulationErrorGrowsWithLength) {
+    const md::dims<1> shape{4096};
+    auto x = md::full(shape, 0x1p-43);
+    const auto ones = md::full(shape, 1.);
+    for (int i = 0; i < 1024; ++i) {
+        x(i) = 1;
+        x(3071 + i) = -1;
+    }
+    // Neighbouring tails used to land on opposite sides of a fixed cutoff.
+    for (double t : {0x1p-26, 0x1.0000000000001p-26, 0x1p-22}) {
+        x(4095) = t;
+        EXPECT_EQ(md::dot(x, ones), t + 2047 * 0x1p-43);
+    }
+    auto a = md::full(shape, 1.f);
+    const auto b = md::full(shape, 1.f);
+    a(0) = 0x1p53f;
+    a(4094) = -0x1p53f;
+    for (float t : {0x1p28f, 0x1.000002p28f}) {
+        a(4095) = t;
+        EXPECT_EQ(md::dot(a, b), t + 4093.f);
+    }
+}
+
+TEST(Contraction, ExactOrthogonalityWithinConstantEvaluationBudget) {
+    constexpr auto a = md::full(md::extents<std::size_t, 24, 24>{}, 1.f);
+    constexpr auto b = [] {
+        auto m = md::full(md::extents<std::size_t, 24, 24>{}, 1.f);
+        for (int i = 1; i < 24; i += 2)
+            for (int j = 0; j < 24; ++j) m(i, j) = -1.f;
+        return m;
+    }();
+    constexpr auto zeros = md::matmul(a, b);
+    static_assert(zeros(0, 0) == 0.f && zeros(23, 23) == 0.f);
+    EXPECT_MD_EQ(md::matmul(a, b), zeros);
+}
+
 TEST(Contraction, ReassociationCannotHidePartialOverflow) {
     // NumPy 2.3.5 (local BLAS). The small term is nonzero even when
     // vector lanes cancel large terms before combining partial sums.

@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -298,7 +297,7 @@ template <bool upper, core::floating_c calc_t>
         // Keep reductions and divisions consistent for either triangle.
 #pragma float_control(precise, on)
 #endif
-        work_t largest_diagonal = 0;
+        work_t first_diagonal = 0;
         for (index_t i = 0; i < n; ++i) {
             const work_t aii = static_cast<calc_t>(entry(src, i, i));
             if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
@@ -344,11 +343,14 @@ template <bool upper, core::floating_c calc_t>
                 // one rounding unit in the update.
                 constexpr work_t floor = limits::min() / limits::epsilon();
                 const work_t tiny = floor * n;
-                // Cauchy-Schwarz bounds the sum of absolute products by
-                // the largest diagonal of a positive definite prefix. Only
-                // small updates need a tighter, entry-specific error check.
-                if (aii > largest_diagonal) largest_diagonal = aii;
-                const work_t check = 4 * limits::epsilon() * n * largest_diagonal;
+                // Cauchy-Schwarz bounds the absolute sum by sqrt(Aii*Ajj).
+                // Every earlier pivot j > 0 passed the test below, hence
+                // sqrt(Ajj) <= Ljj / sqrt(min_tol). This cheap prefilter
+                // depends only on the two rows, even for disjoint scales.
+                constexpr work_t min_tol = sqrt(2 * limits::epsilon());
+                const work_t rel = 4 * limits::epsilon() * n;
+                const work_t check = sqrt(aii) * (rel / sqrt(min_tol));
+                if (i == 0) first_diagonal = aii;
                 for (index_t j = 0; j <= i; ++j) {
                     work_t sum = 0;
                     for (index_t k = 0; k < j; ++k) {
@@ -365,40 +367,50 @@ template <bool upper, core::floating_c calc_t>
                         }
                         work_t delta = aij - sum;
                         const work_t size = detail::magnitude(delta);
-                        if (j && (size <= check || size <= tiny)) {
-                            // Recover product and sum roundoff locally.
-                            // Exact cancellations are common in sparse factors.
-                            using pair = detail::cholesky_pair<work_t>;
-                            pair residual{aij};
+                        if (j && (size <= check * root || size <= tiny)) {
+                            work_t weight = 0;
+                            bool later = false;
                             for (index_t k = 0; k < j; ++k) {
                                 const work_t u = work(i, k), v = work(j, k);
                                 if (u == 0 || v == 0) continue;
+                                const work_t term = detail::magnitude(u * v);
                                 // Even a product rounded to zero can matter
                                 // after division by a small diagonal.
-                                if (size <= tiny &&
-                                    detail::magnitude(u * v) < floor) {
+                                if (size <= tiny && term < floor) {
                                     return detail::cholesky_retry<calc_t, work_t>(
                                         src, dst, entry);
                                 }
-#if defined(FP_FAST_FMA) || defined(__FP_FAST_FMA)
-                                // A single exact product often cancels the
-                                // source entry. Keep even its lowest possible
-                                // residual bit above the subnormal range.
-                                if constexpr (std::same_as<work_t, double>) {
-                                    if (!std::is_constant_evaluated() &&
-                                        residual.lo == 0 &&
-                                        detail::magnitude(residual.hi) >
-                                            8 * floor / limits::epsilon() &&
-                                        std::fma(u, v, -residual.hi) == 0) {
-                                        residual = {};
-                                        continue;
-                                    }
-                                }
-#endif
-                                residual = pair::difference(
-                                    residual, pair::product(pair{u}, pair{v}));
+                                weight += term;
+                                later |= k != 0;
                             }
-                            delta = residual.hi;
+                            if (weight > 0 && size <= rel * weight) {
+                                // A compensated product of rounded factors
+                                // cannot recover the earlier sqrt/division.
+                                // For the first column form A_i0*A_j0/A_00
+                                // directly. Later columns require the full
+                                // scaled LDL recurrence from the input.
+                                if (later) {
+                                    return detail::cholesky_retry<calc_t, work_t>(
+                                        src, dst, entry);
+                                }
+                                using pair = detail::cholesky_pair<work_t>;
+                                const auto original = [&](index_t row) {
+                                    const work_t x = first_diagonal == 1
+                                        ? work(row, 0)
+                                        : static_cast<calc_t>(entry(src, row, 0));
+                                    return pair{x}.normalized();
+                                };
+                                const auto term = pair::update(
+                                    original(i), original(j),
+                                    pair{first_diagonal}.normalized());
+                                const auto rem = pair{aij}.normalized() - term;
+                                delta = pair::restore(rem.hi, 2 * rem.blocks);
+                                if (rem.hi != 0 &&
+                                    detail::magnitude(delta) < limits::min()) {
+                                    return detail::cholesky_retry<calc_t, work_t>(
+                                        src, dst, entry);
+                                }
+                            }
                         }
                         // Keep squares and sums of up to n products in range.
                         if (detail::magnitude(delta) > bound * root) {

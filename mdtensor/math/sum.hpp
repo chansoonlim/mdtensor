@@ -368,7 +368,7 @@ constexpr void snapshot_sum_rows(const Rows &rows, const auto &selection,
                                  const sum_plan<N> &plan, auto &&run) {
     using value_t = typename Rows::value_type;
     using shape_t = typename Rows::extents_type;
-    core::detail::with_snapshot_storage<value_t>(rows.extents(), [&](auto *p) {
+    core::detail::with_snapshot_storage<value_t, true>(rows.extents(), [&](auto *p) {
         const core::mdspan<value_t, shape_t> tmp(p, rows.extents());
         const auto masks = core::broadcast_to(selection, rows.extents());
         core::detail::batch_impl<core::Backend::NATIVE, Rows::rank() - N>(

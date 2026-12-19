@@ -186,12 +186,15 @@ constexpr void snapshot_element(const Src &src, T &dst) {
 // Use real T storage, including for mdspan<bool> (vector<bool> has no data()).
 // Keep small fixed-size temporaries local without placing large views on the
 // stack. The callback finishes, including any OpenMP work, before release.
-template <typename T, extents_c E>
+template <typename T, bool Partial = false, extents_c E>
 constexpr void with_snapshot_storage(const E &exts, auto &&run) {
     constexpr std::size_t stack_bytes = 4096;
     constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
     if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
         std::array<T, local_size> buffer;
+        // A masked accessor snapshot can leave holes. Initialize only
+        // those stack buffers, never reading a skipped source element.
+        if constexpr (Partial) buffer.fill(T{});
         run(buffer.data());
     } else {
         const auto size = extents_size(exts);

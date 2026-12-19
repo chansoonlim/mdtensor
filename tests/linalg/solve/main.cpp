@@ -286,6 +286,51 @@ TEST(Solve, IsolatedEquationSurvivesPivoting) {
     }
 }
 
+TEST(Solve, IsolatedPivotAfterEliminatingLargerCoefficients) {
+    using M = Fixed<double, 3, 3>;
+    using V = Fixed<double, 3>;
+    // The exact x[1] is 1/2. Rounding x[2] to 2^78 leaves a larger
+    // absolute residual than dropping x[1] from the solution altogether.
+    constexpr M a{{4, 0, 0, 5, 2, 0, 4, 3, 4}};
+    constexpr V b{{0, 1, 0x1p80}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) == 0 && x.first(1) == .5 &&
+                  x.first(2) == 0x1p78);
+
+    md_test::for_cases(0x613au, 96, [](auto &rng) {
+        const double d = rng.integer(1, 4);
+        M m{{double(rng.integer(1, 5)), 0, 0, double(rng.integer(1, 5)), d, 0,
+             double(rng.integer(0, 5)), double(rng.integer(1, 5)),
+             double(rng.integer(1, 4))}};
+        V rhs{{0, 1, std::ldexp(1., rng.integer(54, 100))}};
+        const int j = rng.integer(0, 2);
+        for (int k = 0; k < 3; ++k) std::swap(m(0, k), m(j, k));
+        std::swap(rhs(0), rhs(j));
+        const auto [y, valid] = md::linalg::solve(m, rhs, rhs);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(y(0), 0);
+        EXPECT_DOUBLE_EQ(y(1), 1. / d);
+    });
+}
+
+TEST(Solve, UpperTriangularCancellationBeyondRoundoffBound) {
+    // The product (1 + e) * m * (1 - e) is m - 1 before rounding.
+    // The correction is needed even when the remaining tail exceeds 24.
+    constexpr double m = 0x1p54, e = 0x1p-27;
+    constexpr Fixed<double, 3, 3> a{{1, -(1 + e), -1, 0, 1, 0, 0, 0, 1}};
+    constexpr Fixed<double, 3> b{{-m, m * (1 - e), 25}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) == 24);
+    // A large final term can also hide an earlier cancellation completely.
+    for (double tail : {24., 25., 32., 512., 0x1p20, 0x1p28 + 1, 0x1p40, 0x1p53}) {
+        auto rhs = b;
+        rhs(2) = tail;
+        const auto [y, valid] = md::linalg::solve(a, rhs);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(y(0), tail - 1);
+    }
+}
+
 TEST(Solve, PreserveCancellationAndTinyProductsInSubstitution) {
     using M = Fixed<double, 3, 3>;
     using V = Fixed<double, 3>;

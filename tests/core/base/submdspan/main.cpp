@@ -9,6 +9,8 @@
 
 #include <gtest/gtest.h>
 
+#include <span>
+#include <type_traits>
 #include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -18,6 +20,8 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/copy.hpp"
 #include "mdtensor/manipulation/broadcast_to.hpp"
+#include "mdtensor/manipulation/expand_dims.hpp"
+#include "mdtensor/manipulation/reshape.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -55,7 +59,36 @@ TEST(submdspan, static_range_and_strided_extent) {
 }
 
 namespace {
+// Define these probes before importing public names so only ADL can succeed.
+template <typename T>
+concept bare_view = requires(T &&a) { to_mdspan(std::forward<T>(a)); };
+template <typename T>
+concept bare_read = requires(T &&a) { to_const_mdspan(std::forward<T>(a)); };
+template <typename T>
+concept bare_write = requires(T &&a) { to_output_mdspan(std::forward<T>(a)); };
+
+TEST(submdspan, UnqualifiedArrayConversions) {
+    using A = md::tensor<int, md::dims<2>>;
+    static_assert(bare_view<A &> && bare_read<A &> && bare_write<A &>);
+    static_assert(bare_view<const A &> && bare_read<const A &> &&
+                  !bare_write<const A &>);
+    static_assert(!bare_view<A> && !bare_read<A> && !bare_write<A>);
+    static_assert(!bare_view<const A> && !bare_read<const A> &&
+                  !bare_write<const A>);
+    using Tag = decltype(md::noalias(std::declval<A &>()));
+    static_assert(bare_view<Tag> && bare_read<Tag> && bare_write<Tag>);
+    static_assert(!md::core::writable_output_c<Tag>);
+    A a(2, 2);
+    const auto read = to_const_mdspan(a);
+    static_assert(std::is_const_v<typename decltype(read)::element_type>);
+    to_output_mdspan(a)(1, 1) = 42;
+    EXPECT_EQ(read(1, 1), 42);
+    EXPECT_EQ(to_mdspan(std::as_const(a))(1, 1), 42);
+}
+
 using md::broadcast_to;
+using md::expand_dims;
+using md::reshape;
 using md::submdspan;
 using md::submdspan_from_left;
 using md::submdspan_from_right;
@@ -73,6 +106,9 @@ concept can_escape =
     requires { to_mdspan(std::declval<T>()); } ||
     requires { to_const_mdspan(std::declval<T>()); } ||
     requires { to_output_mdspan(std::declval<T>()); } ||
+    requires { expand_dims<0>(std::declval<T>()); } ||
+    requires { expand_dims(std::declval<T>(), md::axes<0>{}); } ||
+    requires { reshape<md::core::CopyMode::FALSE>(std::declval<T>(), Shape{}); } ||
     requires { submdspan(std::declval<T>(), 0, md::full_extent); } ||
     requires { submdspan_from_left(std::declval<T>(), 0); } ||
     requires { submdspan_from_right(std::declval<T>(), 0); } ||
@@ -99,5 +135,49 @@ TEST(submdspan, AdlRespectsOwnerLifetime) {
     // Eager operations still read temporaries within a single expression.
     const auto copied = md::copy(Owner{{1, 2, 3, 4}});
     EXPECT_EQ(copied(1, 1), 4);
+}
+
+TEST(submdspan, TemporaryBorrowedStorageAndAliasTags) {
+    using Borrow = md::core::mdarray<int, Shape, md::core::stdex::layout_right,
+                                     std::span<int>>;
+    static_assert(bare_view<Borrow> && bare_read<Borrow> && bare_write<Borrow>);
+    static_assert(bare_view<const Borrow> && bare_read<const Borrow> &&
+                  !bare_write<const Borrow>);
+    static_assert([] {
+        int data[] = {1, 2, 3, 4};
+        auto borrow = [&] { return Borrow(Shape{}, std::span<int>{data}); };
+        const auto row = submdspan(borrow(), 0, md::full_extent);
+        const auto b = broadcast_to(borrow(), Shape{});
+        const auto flat = reshape(borrow(), md::dims<1>{4});
+        static_assert(md::mdspan_c<decltype(flat)>);
+        to_output_mdspan(borrow())(0, 1) = 5;
+        if (data[1] != 5 || row(1) != 5 || b(0, 1) != 5 || flat(1) != 5) {
+            return false;
+        }
+        Owner a{{1, 2, 3, 4}};
+        const auto v = to_mdspan(md::noalias(a));
+        const auto r = to_const_mdspan(md::always_copy(a));
+        md::to_output_mdspan(md::noalias(a))(0, 0) = 6;
+        return v(0, 0) == 6 && r(0, 0) == 6 && a(0, 0) == 6;
+    }());
+}
+
+TEST(submdspan, UnqualifiedReshapeAndExpandDims) {
+    static_assert([] {
+        using enum md::core::CopyMode;
+        Owner a{{1, 2, 3, 4}};
+        const auto shape = md::dims<1>{4};
+        auto flat = reshape(a, shape);
+        const auto view = reshape<FALSE>(a, shape);
+        const auto copy = reshape<TRUE>(a, shape);
+        const auto owned = reshape(Owner{{1, 2, 3, 4}}, shape);
+        static_assert(md::mdspan_c<decltype(flat)> &&
+                      md::mdarray_c<decltype(owned)>);
+        const auto left = expand_dims<0>(a);
+        const auto right = expand_dims(a, md::axes<2>{});
+        flat(1) = 7;
+        return view(1) == 7 && left(0, 0, 1) == 7 && right(0, 1, 0) == 7 &&
+               copy(1) == 2 && owned(1) == 2;
+    }());
 }
 } // namespace

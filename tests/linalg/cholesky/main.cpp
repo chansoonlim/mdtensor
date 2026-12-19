@@ -852,3 +852,57 @@ TEST(Cholesky, HarmlessSmallFactorKeepsOnePass) {
         }
     }
 }
+
+TEST(Cholesky, RecomputeCancellationFromOriginalColumn) {
+    // (A21 - A20*A10/A00) / sqrt(A11 - A10*A10/A00) = sqrt(2/3).
+    // Rounding sqrt(3 * s) first reverses the sign. The fourth column
+    // must have no influence on this entry of the leading block.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    constexpr auto make = [](double t) {
+        constexpr double s = 0x1p108, u = 0x1.5555555555556p-2 * s;
+        return Matrix{{3 * s, s, s, t, s, s, u, 0, s, u, s, 0, t, 0, 0, s}};
+    };
+    constexpr auto ref = md::linalg::cholesky(make(0x1p-512));
+    static_assert(ref.second && ref.first(2, 1) > 0.81649 &&
+                  ref.first(2, 1) < 0.81650);
+    for (bool upper : {false, true}) {
+        for (double t : {0., 0x1p-512}) {
+            auto a = make(t);
+            const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(ok);
+            EXPECT_DOUBLE_EQ(upper ? f(1, 2) : f(2, 1), std::sqrt(2. / 3.));
+        }
+        // 5*1/5 is exactly one, despite the irrational first pivot root.
+        const md::tensor<double, md::extents<std::size_t, 3, 3>> a{{
+            5, 1, 5, 1, 5, 1, 5, 1, 10}};
+        const auto [f, ok] = md::linalg::cholesky(a, upper);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(upper ? f(1, 2) : f(2, 1), 0.);
+    }
+}
+
+TEST(Cholesky, IndependentDiagonalLeavesDenseBlockUnchanged) {
+    // A large, disconnected diagonal used to shift the whole dense
+    // block into compensated products, changing its rounding and cost.
+    constexpr int n = 32;
+    md::tensor<double, md::dims<2>> a(n, n);
+    for (int i = 1; i < n; ++i) {
+        for (int j = 1; j < n; ++j) {
+            a(i, j) = i == j ? 1. : 1. / (64 * (1 + std::abs(i - j)));
+        }
+    }
+    for (bool upper : {false, true}) {
+        a(0, 0) = 1.;
+        const auto [unit, ok] = md::linalg::cholesky(a, upper);
+        ASSERT_TRUE(ok);
+        a(0, 0) = 0x1p40;
+        const auto [large, valid] = md::linalg::cholesky(a, upper);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(large(0, 0), 0x1p20);
+        for (int i = 1; i < n; ++i) {
+            for (int j = 1; j < n; ++j) {
+                EXPECT_EQ(large(i, j), unit(i, j));
+            }
+        }
+    }
+}

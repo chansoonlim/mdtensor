@@ -394,7 +394,11 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             using value_t = typename in_t::value_type;
             using exts_t = typename in_t::extents_type;
 
-            with_snapshot_storage<value_t>(in.extents(), [&](value_t *data) {
+            constexpr auto last = std::tuple_size_v<Views> - 1;
+            using mask_t = std::tuple_element_t<last, Views>;
+            constexpr bool partial = Masked && i != last && !Elementwise &&
+                                     !direct_view<in_t> && arithmetic_md_c<mask_t>;
+            with_snapshot_storage<value_t, partial>(in.extents(), [&](auto *data) {
                 using layout_t =
                     std::conditional_t<std::same_as<typename in_t::layout_type,
                                                     stdex::layout_left>,
@@ -402,7 +406,6 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
 
                 const mdspan<value_t, exts_t, layout_t> tmp(data, in.extents());
 
-                constexpr auto last = std::tuple_size_v<Views> - 1;
                 snapshot_input<Masked && i != last, Elementwise>(
                     in, tmp, std::get<last>(views));
 
