@@ -12,6 +12,42 @@
 #include "detail/contract.hpp"
 
 namespace mdtensor::linalg {
+namespace detail {
+
+// Interleave independent rows, using the same block length and rounding
+// bound as contract<float>. Keep the four partial sums in fixed storage.
+template <int Rows, class Index>
+constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
+                                 Index i) {
+    using acc_t = product_accumulator<float>;
+    const auto n = a.extent(1);
+    using col_t = typename std::remove_cvref_t<decltype(a)>::index_type;
+    const auto accumulate = [&](auto &sums, col_t first, col_t last) {
+        for (col_t j = first; j < last; ++j) {
+            const auto y = b(j);
+            for (int r = 0; r < Rows; ++r) sums[r].add(a(i + r, j), y);
+        }
+    };
+    acc_t sums[Rows]{};
+    const auto len = std::size_t(n);
+    col_t first = static_cast<col_t>(std::min(acc_t::block_size, len));
+    accumulate(sums, 0, first);
+    while (first < n) {
+        acc_t part[Rows]{};
+        const auto count = std::min(acc_t::block_size, len - std::size_t(first));
+        const auto last = static_cast<col_t>(first + count);
+        accumulate(part, first, last);
+        for (int r = 0; r < Rows; ++r) sums[r].merge(part[r]);
+        first = last;
+    }
+    for (int r = 0; r < Rows; ++r) {
+        out(i + r) = sums[r].value(n, [&](auto j) { return a(i + r, j); },
+                                   b, acc_t::blocked_depth(len));
+    }
+}
+
+} // namespace detail
+
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
@@ -24,29 +60,15 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
     using out_index_t = typename decltype(out_mds)::index_type;
-    using in1_index_t = typename decltype(in1_mds)::index_type;
 
     out_index_t i = 0;
     if constexpr (std::is_same_v<calc_t, float> &&
                   core::detail::direct_view<decltype(in1_mds)> &&
                   core::detail::direct_view<decltype(in2_mds)> &&
                   core::detail::direct_view<decltype(out_mds)>) {
-        // Interleave independent rows to hide double accumulation latency.
-        // Each row still visits its products in increasing column order.
         constexpr int rows = 4;
         for (; out_mds.extent(0) - i >= rows; i += rows) {
-            detail::product_accumulator<calc_t> acc[rows]{};
-            for (in1_index_t j = 0; j < in1_mds.extent(1); j++) {
-                const auto y = in2_mds(j);
-                for (int r = 0; r < rows; r++) {
-                    acc[r].add(in1_mds(i + r, j), y);
-                }
-            }
-            for (int r = 0; r < rows; r++) {
-                out_mds(i + r) = acc[r].value(
-                    in1_mds.extent(1),
-                    [&](auto j) { return in1_mds(i + r, j); }, in2_mds);
-            }
+            detail::matvec_float_rows<rows>(in1_mds, in2_mds, out_mds, i);
         }
     }
 

@@ -229,7 +229,7 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
         return a;
 #endif
     };
-    double sum{}, lost{};
+    double sum{}, lost{}, correction{};
     for (Index i = 0; i < n; ++i) {
         const double a = static_cast<float>(x(i));
         const double b = static_cast<float>(y(i));
@@ -239,6 +239,7 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
         const double tail = rounded(rounded(sum - rounded(next - delta)) +
                                     rounded(term - delta));
         lost += tail < 0 ? -tail : tail;
+        correction += tail;
         sum = next;
     }
     // Even the smallest nonzero residual is a multiple of 2^-298.
@@ -246,6 +247,15 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
     if (lost == 0 || (n * std::numeric_limits<double>::epsilon() < 0.25 &&
                       same_float_rounding(sum, 2 * lost))) {
         return static_cast<float>(sum);
+    }
+    // If the leading sum cancels, the signed tails may already give
+    // the result. Bound their accumulation before the integer retry.
+    if (sum == 0 && correction != 0) {
+        const double scale = std::numeric_limits<double>::epsilon() *
+                             std::bit_floor(std::size_t(n));
+        if (scale < 0.125 && same_float_rounding(correction, 4 * scale * lost)) {
+            return static_cast<float>(correction);
+        }
     }
     return retry_product<float>(n, x, y, 0.f);
 }
@@ -280,6 +290,12 @@ template <core::arithmetic_c T> class product_accumulator {
                 absolute_sum_ += term < 0 ? -term : term;
             }
         }
+    }
+
+    // Scalar and interleaved float kernels must use the same reduction tree.
+    static constexpr std::size_t block_size = 256;
+    static constexpr std::size_t blocked_depth(std::size_t n) {
+        return n <= block_size ? n : block_size + 1 + (n - 1) / block_size;
     }
 
     constexpr void merge(const product_accumulator &block)
@@ -381,24 +397,35 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             }
         }
 
-        // Retry after losing half the significand to cancellation. The
-        // unsigned interval also excludes zero, subnormals, infinity and NaN.
+        // For a peak partial sum B, the largest rounded product is at
+        // most (2 + eps)*B. The total rounding error is bounded by
+        // 2*eps*n*B. Reserve 20 reliable bits by requiring the result
+        // to exceed n*2^-31*B. Also retry after losing 26 bits.
+        // For n <= 8 even eight products and 1+...+8 terms in the
+        // partial sums cost less than 32*eps times the largest product.
         constexpr word normal = word{1} << 53;
         constexpr word infinity = 2047 * normal;
-        // A rounded product can be twice as large as the largest
-        // partial sum when a step changes sign.
-        const word gap = (n <= 8 ? 26 : 25) * normal;
+        // Even a small relative error can change normal to subnormal
+        // or finite to infinite. Exclude a 2^-20 relative margin at
+        // both ends, using the larger key distance at the upper end.
+        constexpr word margin = normal >> 19;
         const word mag = key(sum);
-        if (mag - normal < infinity - normal && (peak < gap || mag > peak - gap)) {
-            // If B bounds every rounded partial sum, the addition error
-            // is at most eps*B/2 and each rounded product has magnitude
-            // at most (2 + eps)*B. Thus 2*eps*n*B covers both roundings.
-            // Reserve 20 reliable bits without assuming quadratic growth.
-            if (n <= 8) return sum;
-            const T len = static_cast<T>(n);
-            const T scale = (0x1p21 * std::numeric_limits<T>::epsilon()) * len;
-            if (scale < 1 && std::bit_cast<T>(mag >> 1) >
-                                 scale * std::bit_cast<T>(peak >> 1)) {
+        constexpr word gap = 26 * normal;
+        if (mag - (normal + margin) < infinity - normal - 2 * margin &&
+            (peak < gap || mag > peak - gap)) {
+            if (n <= 32) return sum;
+            // Compare significands in integers to avoid spurious FP
+            // exceptions. For n > 32, peak includes the final sum, so
+            // the exponent difference is in [0,26]. Round peak up
+            // and the result down to 33 bits to fit the products.
+            constexpr word unit = word{1} << 32;
+            const auto mantissa = [](word k) {
+                return unit | ((k >> 21) & (unit - 1));
+            };
+            const auto drop = (peak >> 53) - (mag >> 53);
+            const auto length = static_cast<word>(n);
+            if (length < (word{1} << 31) &&
+                (mantissa(mag) << (31 - drop)) > length * (mantissa(peak) + 1)) {
                 return sum;
             }
         }
@@ -418,7 +445,7 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
                       std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
             // A two-level reduction bounds the error by the block length
             // plus the number of blocks, even for million-element inputs.
-            constexpr std::size_t block = 256;
+            constexpr auto block = product_accumulator<T>::block_size;
             const auto len = std::size_t(n);
             if (len > block) {
                 Index i = 0;
@@ -430,7 +457,7 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
                     }
                     acc.merge(part);
                 }
-                return acc.value(n, x, y, block + 1 + len / block);
+                return acc.value(n, x, y, acc.blocked_depth(len));
             }
         }
         for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));

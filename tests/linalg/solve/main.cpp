@@ -387,6 +387,114 @@ TEST(Solve, PreserveIndependentBlocksThroughRefinement) {
     }
 }
 
+TEST(Solve, FloatPreservesIndependentEquationsAfterRounding) {
+    // The leading 2x2 block fixes both components at 1 regardless of
+    // the last equation. NumPy 2.3.5 with local LAPACK loses this
+    // independence to rounding. Test the defining equations directly.
+    constexpr Fixed<float, 4, 4> a{{5, -1, 0, 0, -2, 5, 0, 0,
+                                    -6, -2, 3, 5, -6, 6, 5, -1}};
+    constexpr Fixed<float, 4> b{{4, 3, 0, 0x1p60f}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) > .99999f && x.first(0) < 1.00001f &&
+                  x.first(1) > .99999f && x.first(1) < 1.00001f);
+    for (int col : {0, 1, 2, 3}) {
+        auto m = a;
+        for (int i = 0; i < 4; ++i) std::swap(m(i, col), m(i, 3));
+        Fixed<float, 4, 2> rhs{{4, -4, 3, -3, 0, 0, 0x1p60f, 0x1p120f}};
+        const auto [y, ok] = md::linalg::solve(m, rhs, rhs);
+        ASSERT_TRUE(ok);
+        for (int i : {0, 1}) {
+            EXPECT_NEAR(y(i == col ? 3 : i, 0), 1.f, 1.e-5f);
+            EXPECT_NEAR(y(i == col ? 3 : i, 1), -1.f, 1.e-5f);
+        }
+    }
+}
+
+TEST(Solve, IndependentBlocksAcrossTheExponentRange) {
+    const Fixed<double, 4, 4> a{{5, -1, 0, 0, -2, 5, 0, 0,
+                                  -6, -2, 3, 5, -6, 6, 5, -1}};
+    for (int p : {600, 700, 900, 1020}) {
+        const double t = std::ldexp(1., -p), h = std::ldexp(1., p);
+        const Fixed<double, 4> b{{4 * t, 3 * t, 0, h}};
+        const auto [x, valid] = md::linalg::solve(a, b);
+        ASSERT_TRUE(valid);
+        EXPECT_NEAR(x(0) / t, 1., 1.e-13);
+        EXPECT_NEAR(x(1) / t, 1., 1.e-13);
+        EXPECT_NEAR(x(2) / h, 5. / 28, 1.e-13);
+        EXPECT_NEAR(x(3) / h, -3. / 28, 1.e-13);
+    }
+}
+
+TEST(Solve, SelectSmallComponentDespiteLargeRoundingFloor) {
+    // The mathematical first component is h - 12, which rounds to h.
+    // Making the middle equation exact with that rounded h gives +12
+    // instead of the actual last component -3. Assert the mathematical
+    // component, independent of the rounding of NumPy's LAPACK backend.
+    const auto check = []<class T>(T h, T tol) {
+        Fixed<T, 3, 3> a{{-4, -3, 0, -5, -3, 4, 0, 4, 0}};
+        const Fixed<T, 3> b{{-4 * h, -5 * h, 64}};
+        for (int col : {0, 1}) {
+            for (int i = 0; i < 3; ++i) std::swap(a(i, 0), a(i, col));
+            const auto [x, valid] = md::linalg::solve(a, b);
+            ASSERT_TRUE(valid);
+            EXPECT_EQ(x(col), h);
+            EXPECT_EQ(x(1 - col), 16);
+            EXPECT_NEAR(x(2), -3., tol);
+        }
+        // Here the correction can oscillate by a few ulps instead of
+        // converging to an exactly representable component.
+        const Fixed<T, 3, 3> m{{5, -1, 4, -6, 0, -5, 0, 0, -6}};
+        const Fixed<T, 3> rhs{{5 * h, -6 * h, -96}};
+        const auto [v, ok] = md::linalg::solve(m, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_NEAR(v(1), -8. / 3, tol);
+    };
+    check(0x1p60f, 1.e-5f);
+    check(0x1p60, 1.e-13);
+    check(0x1p200, 1.e-13);
+}
+
+TEST(Solve, SmallComponentWithZeroOrIndependentCompanion) {
+    // The fourth equation is a linear combination of rows 0 and 1
+    // plus 3*x3. Its exact zero must not dominate the correction metric.
+    constexpr double h = 0x1p110;
+    Fixed<double, 4, 4> a{{6, -6, 0, 0, 2, 6, -6, 0,
+                           0, 1, 0, 0, -24, 0, 18, 3}};
+    Fixed<double, 4> b{{6 * h, 2 * h, 2, -24 * h}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_NEAR(x(2), 8. / 3, 1.e-13);
+    EXPECT_NEAR(x(3), 0., 1.e-13);
+
+    // A much larger independent residual must not influence x2 either.
+    a(3, 0) = a(3, 2) = 0;
+    b(3) = 0x1p900;
+    const auto [y, valid] = md::linalg::solve(a, b);
+    ASSERT_TRUE(valid);
+    EXPECT_NEAR(y(2), 8. / 3, 1.e-13);
+}
+
+TEST(Solve, EqualFloatRhsDoesNotHideSmallCoefficient) {
+    // The two large terms cancel, leaving exactly 1.
+    const Fixed<float, 3, 3> a{{1, -0x1p-60f, 1, 0, 1, 0, 0, 0, 1}};
+    const Fixed<float, 3> b{{0x1p60f, 0x1p60f, 0x1p60f}};
+    const auto [x, valid] = md::linalg::solve(a, b);
+    ASSERT_TRUE(valid);
+    EXPECT_EQ(x(0), 1.f);
+}
+
+TEST(Solve, DependentHomogeneousEquationsConvergeTogether) {
+    // Rows 1, 3 and 4 force x0 = x1 = x3 = 0. Clearing just one
+    // equation can invalidate another, especially with flush-to-zero.
+    const Fixed<double, 5, 5> a{{0, 4, 3, 2, 4, -4, 4, 0, -7, 0,
+                                  3, 7, 3, -4, 2, -5, 5, 0, 0, 0,
+                                  2, 0, 0, -2, 0}};
+    const Fixed<double, 5> b{{1, 0, 0, 0, 0}};
+    const auto [x, valid] = md::linalg::solve(a, b);
+    ASSERT_TRUE(valid);
+    EXPECT_MD_NEAR(x, (Fixed<double, 5>{{0, 0, -1. / 3, 0, .5}}), 1.e-14);
+}
+
 TEST(Solve, UpperTriangularCancellationBeyondRoundoffBound) {
     // The product (1 + e) * m * (1 - e) is m - 1 before rounding.
     // The correction is needed even when the remaining tail exceeds 24.

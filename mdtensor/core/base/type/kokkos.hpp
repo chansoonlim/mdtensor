@@ -341,6 +341,44 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
+    // A deleted forwarding overload cannot deduce a braced source. Check
+    // the source inside the braces, before implicit conversion to a span
+    // erases the difference between a live array and an owning temporary.
+    struct borrowed_values {
+        container_type storage;
+
+        constexpr borrowed_values() = default;
+
+        template <typename Source>
+            requires(safe_storage<Source> &&
+                     std::is_convertible_v<Source &&, container_type>)
+        constexpr borrowed_values(Source &&src)
+            : storage(storage_arg(std::forward<Source>(src))) {}
+
+        // Retain implicit {first, count} and {first, last} construction.
+        static void accept(container_type);
+
+        template <typename It, typename End>
+            requires requires(It first, End last) { accept({first, last}); }
+        constexpr borrowed_values(It first, End last) : storage(first, last) {}
+
+        // Keep list narrowing checks at the call site for literal counts.
+        template <typename It>
+            requires requires(It first, std::size_t n) { accept({first, n}); }
+        constexpr borrowed_values(It first, std::size_t n) : storage(first, n) {}
+    };
+
+    using values_arg = std::conditional_t<borrowed_storage, borrowed_values,
+                                          container_type>;
+
+    static constexpr decltype(auto) unwrap_values(auto &&arg) {
+        if constexpr (borrowed_storage) {
+            return (std::forward<decltype(arg)>(arg).storage);
+        } else {
+            return std::forward<decltype(arg)>(arg);
+        }
+    }
+
     template <typename A>
     static constexpr bool can_transfer_storage =
         std::is_rvalue_reference_v<A &&> && requires(A &src) {
@@ -685,32 +723,24 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     constexpr explicit mdarray(Sizes... sizes)
         : mdarray(dimensions(sizes...)) {}
 
-    // Intercept implicit span construction before an owning temporary
-    // can bind to one of the values-first overloads.
-    template <typename Values, typename... Args>
-        requires(!safe_storage<Values> &&
-                 std::is_convertible_v<Values &&, container_type> &&
-                 std::is_constructible_v<mdarray, container_type, Args &&...>)
-    mdarray(Values &&, Args &&...) = delete;
-
     // Keep mdtensor's values-first syntax. mdspan 5.3 takes the shape
     // before the container and no longer accepts trailing dimensions.
     template <typename Shape, typename... Alloc>
         requires((allocator_arg<Alloc> && ...) &&
                  std::is_constructible_v<base_type, Shape &&,
                                          const container_type &, Alloc &&...>)
-    constexpr explicit mdarray(const container_type &values, Shape &&shape,
+    constexpr explicit mdarray(const values_arg &values, Shape &&shape,
                                Alloc &&...alloc)
-        : mdarray(std::forward<Shape>(shape), values,
+        : mdarray(std::forward<Shape>(shape), unwrap_values(values),
                   std::forward<Alloc>(alloc)...) {}
 
     template <typename Shape, typename... Alloc>
         requires((allocator_arg<Alloc> && ...) &&
                  std::is_constructible_v<base_type, Shape &&, container_type &&,
                                          Alloc &&...>)
-    constexpr explicit mdarray(container_type &&values, Shape &&shape,
+    constexpr explicit mdarray(values_arg &&values, Shape &&shape,
                                Alloc &&...alloc)
-        : mdarray(std::forward<Shape>(shape), std::move(values),
+        : mdarray(std::forward<Shape>(shape), unwrap_values(std::move(values)),
                   std::forward<Alloc>(alloc)...) {}
 
     template <typename... Sizes>
@@ -720,8 +750,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             std::is_constructible_v<extents_type, Sizes...> &&
             std::is_constructible_v<base_type, extents_type,
                                     const container_type &>)
-    constexpr explicit mdarray(const container_type &values, Sizes... sizes)
-        : mdarray(dimensions(sizes...), values) {}
+    constexpr explicit mdarray(const values_arg &values, Sizes... sizes)
+        : mdarray(dimensions(sizes...), unwrap_values(values)) {}
 
     template <typename... Sizes>
         requires(
@@ -729,8 +759,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
              ...) &&
             std::is_constructible_v<extents_type, Sizes...> &&
             std::is_constructible_v<base_type, extents_type, container_type &&>)
-    constexpr explicit mdarray(container_type &&values, Sizes... sizes)
-        : mdarray(dimensions(sizes...), std::move(values)) {}
+    constexpr explicit mdarray(values_arg &&values, Sizes... sizes)
+        : mdarray(dimensions(sizes...), unwrap_values(std::move(values))) {}
 };
 
 } // namespace core

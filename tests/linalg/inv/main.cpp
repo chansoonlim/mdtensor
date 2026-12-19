@@ -130,6 +130,23 @@ TEST(Inverse, SingletonColumnRecoversTheOriginalRowOrder) {
     }
 }
 
+TEST(Inverse, PreserveSmallEquilibratedResiduals) {
+    // A block lower triangular inverse also has a zero upper right block.
+    // On binary64-only platforms its unscaled residual can underflow.
+    using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    M a{{5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) a(i, j) *= i < 2 ? 0x1p-400 : 0x1p930;
+    }
+    const auto [x, valid] = md::linalg::inv(a);
+    ASSERT_TRUE(valid);
+    for (int i : {0, 1}) {
+        for (int j : {2, 3}) {
+            EXPECT_LE(std::abs(x(i, j)), std::numeric_limits<double>::denorm_min());
+        }
+    }
+}
+
 TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     // NumPy 2.3.5. Both matrices have condition number one. Subnormals
     // require gradual underflow, which some fast-math environments disable.

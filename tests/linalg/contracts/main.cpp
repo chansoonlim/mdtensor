@@ -423,6 +423,28 @@ TEST(Contraction, FloatRoundingChecksDoNotRaiseExceptions) {
 #endif
 }
 
+TEST(Contraction, DoubleRoundingChecksDoNotRaiseExceptions) {
+#if defined(FE_UNDERFLOW) && defined(FE_INEXACT)
+    // Every product and sum is exact, including in the normal binades
+    // where multiplying by a relative error bound can underflow.
+    const volatile double one = 1.;
+    const Fixed<double, 9> y{{one, one, one, one, one, one, one, one, one}};
+    for (double v : {0x1.0000000000001p-1022, 0x1.0000000000001p-1010,
+                     0x1.0000000000001p0}) {
+        const Fixed<double, 9> x{{v}};
+        std::fenv_t saved;
+        if (std::feholdexcept(&saved) != 0) GTEST_SKIP();
+        const volatile double result = md::dot(x, y);
+        const auto raised = std::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
+        ASSERT_EQ(std::fesetenv(&saved), 0);
+        EXPECT_EQ(raised, 0);
+        EXPECT_EQ(result, v);
+    }
+#else
+    GTEST_SKIP();
+#endif
+}
+
 template <class T> struct CountingReader {
     using offset_policy = CountingReader;
     using element_type = const T;
@@ -435,6 +457,45 @@ template <class T> struct CountingReader {
     }
     const T *offset(const T *p, std::size_t i) const { return p + i; }
 };
+
+TEST(Contraction, PaddingDotKeepsOnePass) {
+    using Shape = md::dims<1>;
+    using View = md::mdspan<const double, Shape, md::core::stdex::layout_right,
+                            CountingReader<double>>;
+    // Padding must not change the cancellation threshold at 8 or
+    // effectively double the length in the error bound at powers of two.
+    for (std::size_t n : {8, 9, 64, 65, 65536, 65537}) {
+        const double tail = n <= 9 ? 0x1p-25
+                                   : n <= 65 ? 0x1.8p-25 : 0x1.8p-15;
+        auto x = md::full(Shape{n}, 0.);
+        for (int i = 0; i < 8; ++i) x(i) = i % 2 ? -1. : 1.;
+        x(7) += tail;
+        const auto y = md::full(Shape{n}, 1.);
+        std::size_t reads = 0;
+        const View a(x.data(), typename View::mapping_type{Shape{n}},
+                     CountingReader<double>{&reads});
+        EXPECT_EQ(md::dot(a, y), tail);
+        EXPECT_EQ(reads, n);
+    }
+}
+
+TEST(Contraction, ACancelledLeadingSumCanUseTheSignedRemainder) {
+    using Shape = md::dims<1>;
+    using View = md::mdspan<const float, Shape, md::core::stdex::layout_right,
+                            CountingReader<float>>;
+    constexpr std::size_t n = 8191;
+    auto x = md::full(Shape{n}, 1.f);
+    const auto y = md::full(Shape{n}, 1.f);
+    for (std::size_t i = 2; i < n; i += 2) x(i) = -1;
+    for (const float tail : {0x1p-55f, -0x1p-55f}) {
+        x(1) = tail;
+        std::size_t reads = 0;
+        const View a(x.data(), View::mapping_type{Shape{n}},
+                     CountingReader<float>{&reads});
+        EXPECT_EQ(md::dot(a, y), tail);
+        EXPECT_LE(reads, 2 * n);
+    }
+}
 
 TEST(Contraction, LongAlternatingDotKeepsOnePass) {
     // Count source reads instead of imposing a timing threshold.
@@ -535,6 +596,37 @@ TEST(Contraction, RoundAcrossSeparatedExponentRanges) {
         const Fixed<double, 5> x{{peak, -peak, 1., 0x1p-53, tail}};
         check_products(x, weights, above ? 0x1.0000000000001p0 : 1.);
     });
+}
+
+TEST(Contraction, ResolveDoubleRangeBoundariesBeforeReturning) {
+    constexpr double m = std::numeric_limits<double>::max();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    // DBL_MAX + 2^970 is the overflow midpoint. Sequential additions
+    // can individually round away both halves. Preserve a finite
+    // result immediately below the midpoint as well.
+    constexpr Fixed<double, 3> x{{m, 0x1p969, 0x1p969}}, y{{1, 1, 1}};
+    constexpr Fixed<double, 3> finite{{m, 0x1p969, 0x1.fffffffffffffp968}};
+    static_assert(md::dot(x, y) == inf);
+    static_assert(md::dot(finite, y) == m);
+    check_products(x, y, inf);
+    check_products(finite, y, m);
+    // Two products that round to zero can move a normal result into
+    // the subnormal range.
+    constexpr Fixed<double, 3> a{{0x1p-1022, -0x1p-537, -0x1p-537}};
+    constexpr Fixed<double, 3> b{{1, 0x1p-538, 0x1p-538}};
+    static_assert(md::dot(a, b) == 0x0.fffffffffffffp-1022);
+    check_products(a, b, 0x0.fffffffffffffp-1022);
+
+    for (std::size_t n : {8, 9, 65535, 65536}) {
+        const auto ones = md::full(md::dims<1>{n}, 1.);
+        for (double sign : {-1., 1.}) {
+            auto v = md::full(md::dims<1>{n}, sign * 0x1p969);
+            v(0) = sign * m;
+            EXPECT_EQ(md::dot(v, ones), sign * inf);
+            std::swap(v(0), v(n - 1));
+            EXPECT_EQ(md::dot(v, ones), sign * inf);
+        }
+    }
 }
 
 TEST(Contraction, FusedUpdatesCannotHideProductOverflow) {

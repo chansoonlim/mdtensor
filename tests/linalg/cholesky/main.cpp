@@ -973,3 +973,138 @@ TEST(Cholesky, IndependentPivotKeepsOnePassAtEitherOffset) {
     constexpr auto f = md::linalg::cholesky(coupled, true);
     static_assert(f.second && f.first(2, 3) == 0);
 }
+
+TEST(Cholesky, OpposingRationalUpdatesKeepSmallComponent) {
+    // Use the exact Schur complement as the reference for NumPy's
+    // factorization. LAPACK rounding of these nearly cancelling terms
+    // depends on the implementation and can even reverse the sign.
+    // b^2/(3s) + b^2/(1.5s) - b^2/s vanishes before subtracting
+    // b*c/s. Its sign is lost if the three quotients round separately.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 6, 6>>;
+    const auto make = [](double s, double c) {
+        const double b = s / 8;
+        return Matrix{{3*s,     0, 0, 0, b,  b,
+                         0, 1.5*s, 0, 0, b,  b,
+                         0,     0, s, 0, b, -b,
+                         0,     0, 0, s, b,  c,
+                         b,     b, b, b, s,  0,
+                         b,     b,-b, c, 0,  s}};
+    };
+    constexpr auto lower = md::linalg::cholesky(make(0x1p256, 0x1p128));
+    static_assert(lower.second && lower.first(5, 4) < -.12803 &&
+                  lower.first(5, 4) > -.12804);
+    for (bool upper : {false, true}) {
+        for (double c : {-0x1p256, 0., 0x1p256}) {
+            auto a = make(0x1p512, c);
+            // Put the small update first.
+            for (int k = 0; k < 6; ++k) std::swap(a(k, 0), a(k, 3));
+            for (int k = 0; k < 6; ++k) std::swap(a(0, k), a(3, k));
+            const auto [f, valid] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(valid);
+            EXPECT_DOUBLE_EQ(upper ? f(4, 5) : f(5, 4),
+                             -c / std::sqrt(61 * 0x1p512));
+        }
+    }
+}
+
+TEST(Cholesky, FloatOpposingUpdatesKeepOriginalEntry) {
+    constexpr float s = 0x1p120f, b = s / 4, t = 0x1p60f;
+    constexpr md::tensor<float, md::extents<std::size_t, 4, 4>> a{{
+        s, 0, b, b, 0, s, b, -b, b, b, s, t, b, -b, t, s}};
+    constexpr auto upper = md::linalg::cholesky(a, true);
+    static_assert(upper.second && upper.first(2, 3) > 1.06904f &&
+                  upper.first(2, 3) < 1.06905f);
+    for (bool use_upper : {false, true}) {
+        auto m = a;
+        m(3, 2) = m(2, 3) = -t;
+        const auto [f, ok] = md::linalg::cholesky(m, use_upper, m);
+        ASSERT_TRUE(ok);
+        EXPECT_FLOAT_EQ(use_upper ? f(2, 3) : f(3, 2), -1 / std::sqrt(.875f));
+    }
+}
+
+TEST(Cholesky, IndependentCancellationSkipsFullRetry) {
+    // A single cancelled entry should not cause the unrelated trailing
+    // block to be factored twice. Count accesses instead of wall time.
+    using E = md::extents<std::size_t, 8, 8>;
+    using L = md::core::stdex::layout_right;
+    md::tensor<double, E> a{};
+    for (int i = 0; i < 8; ++i) a(i, i) = 1;
+    for (int i : {2, 3}) {
+        for (int j : {0, 1}) a(i, j) = a(j, i) = .25;
+    }
+    a(3, 2) = a(2, 3) = .125;
+    for (int i = 4; i < 8; ++i) {
+        for (int j = 4; j < i; ++j) a(i, j) = a(j, i) = .01;
+    }
+    for (bool upper : {false, true}) {
+        int reads = 0;
+        const md::mdspan<const double, E, L, CountingReader> input(
+            a.data(), L::mapping<E>{}, CountingReader{&reads});
+        const auto [f, ok] = md::linalg::cholesky<
+            void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
+            input, upper);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(upper ? f(2, 3) : f(3, 2), 0.);
+        EXPECT_EQ(reads, 36);
+    }
+}
+
+TEST(Cholesky, CoupledLeadingColumnsPreserveSmallSchurEntry) {
+    // Apply row_0 += row_1 and its matching column operation to a
+    // diagonal leading block (3s, 6s, 2s). The Schur complement is
+    // unchanged because 1/3 + 1/6 - 1/2 is zero.
+    constexpr double s = 0x1p256, b = s / 16, t = 0x1p128;
+    for (int offset : {0, 9}) {
+        const int n = offset + 5;
+        md::tensor<double, md::dims<2>> a(n, n);
+        for (int k = 0; k < n; ++k) a(k, k) = s;
+        a(offset, offset) = 9 * s;
+        a(offset, offset + 1) = a(offset + 1, offset) = 6 * s;
+        a(offset + 1, offset + 1) = 6 * s;
+        a(offset + 2, offset + 2) = 2 * s;
+        for (int k : {n - 2, n - 1}) {
+            a(k, offset) = a(offset, k) = 2 * b;
+            a(k, offset + 1) = a(offset + 1, k) = b;
+            a(k, offset + 2) = a(offset + 2, k) = k == n - 2 ? b : -b;
+        }
+        a(n - 1, n - 2) = a(n - 2, n - 1) = t;
+        for (bool upper : {false, true}) {
+            const auto [f, ok] = md::linalg::cholesky(a, upper);
+            ASSERT_TRUE(ok);
+            EXPECT_DOUBLE_EQ(upper ? f(n - 2, n - 1) : f(n - 1, n - 2),
+                             1 / std::sqrt(1 - 1. / 256));
+        }
+    }
+}
+
+TEST(Cholesky, DenseSchurComplementAtCompileTime) {
+    // For K = I + ones(k,k), K^-1 maps ones(k) to ones(k)/(k+1).
+    // The alternating row is orthogonal to that vector. The surviving
+    // numerator is sqrt(s), even when the preceding entries are huge.
+    constexpr auto make = []<int k>() {
+        constexpr double s = 0x1p256;
+        md::tensor<double, md::extents<std::size_t, k + 2, k + 2>> a{};
+        for (int i = 0; i < k; ++i) {
+            for (int j = 0; j < k; ++j) a(i, j) = i == j ? 2 * s : s;
+            a(i, k) = a(k, i) = s / 16;
+            a(i, k + 1) = a(k + 1, i) = i % 2 ? -s / 16 : s / 16;
+        }
+        a(k, k) = a(k + 1, k + 1) = s;
+        a(k + 1, k) = a(k, k + 1) = 0x1p128;
+        return a;
+    };
+    constexpr auto r = md::linalg::cholesky(make.template operator()<4>());
+    static_assert(r.second && r.first(5, 4) > 1.00156 && r.first(5, 4) < 1.00157);
+    const auto a = make.template operator()<14>();
+    const auto [f, ok] = md::linalg::cholesky(a, true);
+    ASSERT_TRUE(ok);
+    EXPECT_DOUBLE_EQ(f(14, 15), 1 / std::sqrt(1 - 14. / (256 * 15)));
+
+    // The order-17 correction preserves the last Schur entry even
+    // when all sixteen predecessors interact. Check it at runtime.
+    const auto extended = make.template operator()<16>();
+    const auto [lower, valid] = md::linalg::cholesky(extended);
+    ASSERT_TRUE(valid);
+    EXPECT_DOUBLE_EQ(lower(17, 16), 1 / std::sqrt(1 - 16. / (256 * 17)));
+}
