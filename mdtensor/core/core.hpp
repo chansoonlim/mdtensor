@@ -122,34 +122,9 @@ to_output_mdspan(core::writable_output_c auto &&out) {
     return core::to_output_mdspan(std::forward<decltype(out)>(out));
 }
 
-[[nodiscard]] constexpr auto
-submdspan(core::detail::borrowed_source auto &&io, auto &&...slices) {
-    return core::submdspan(std::forward<decltype(io)>(io),
-                           std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t lspace = 0, std::size_t rspace = 0>
-[[nodiscard]] constexpr auto
-submdspan_with_space(core::detail::borrowed_source auto &&io, auto &&...slices) {
-    return core::submdspan_with_space<lspace, rspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t lspace = 0>
-[[nodiscard]] constexpr auto
-submdspan_from_left(core::detail::borrowed_source auto &&io, auto &&...slices) {
-    return core::submdspan_from_left<lspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t rspace = 0>
-[[nodiscard]] constexpr auto
-submdspan_from_right(core::detail::borrowed_source auto &&io, auto &&...slices) {
-    return core::submdspan_from_right<rspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
+using core::submdspan;
+using core::submdspan_with_space;
+using core::submdspan_from_left;
+using core::submdspan_from_right;
 
 } // namespace mdtensor

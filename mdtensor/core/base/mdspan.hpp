@@ -13,7 +13,33 @@
 
 namespace mdtensor::core {
 
-[[nodiscard]] constexpr auto to_mdspan(auto &&io) {
+namespace detail {
+
+// Constrain escaping views only. Eager kernels may borrow a temporary
+// internally for the duration of the call.
+template <typename T>
+concept borrowed_source = std::is_lvalue_reference_v<T> || mdspan_c<T>;
+
+// Eager operations may use views of temporaries until the call returns.
+// Function objects keep these helpers out of argument-dependent lookup,
+// so unqualified calls cannot bypass the public lifetime constraints.
+struct to_mdspan_fn {
+    [[nodiscard]] constexpr auto operator()(auto &&io) const;
+};
+struct to_const_mdspan_fn {
+    [[nodiscard]] constexpr auto operator()(auto &&in) const;
+};
+struct to_output_mdspan_fn {
+    [[nodiscard]] constexpr auto operator()(auto &&out) const;
+};
+
+} // namespace detail
+
+inline constexpr detail::to_mdspan_fn to_mdspan{};
+inline constexpr detail::to_const_mdspan_fn to_const_mdspan{};
+inline constexpr detail::to_output_mdspan_fn to_output_mdspan{};
+
+constexpr auto detail::to_mdspan_fn::operator()(auto &&io) const {
     if constexpr (mdspan_c<decltype(io)>) {
         // If the input is already an mdspan, just return it as-is
         return std::forward<decltype(io)>(io);
@@ -66,7 +92,7 @@ template <typename Accessor> struct read_only_accessor {
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto to_const_mdspan(auto &&in) {
+constexpr auto detail::to_const_mdspan_fn::operator()(auto &&in) const {
     const auto view = to_mdspan(std::forward<decltype(in)>(in));
     using view_t = std::remove_cvref_t<decltype(view)>;
     using element_t = typename view_t::element_type;
@@ -94,7 +120,7 @@ concept writable_reference_c =
     std::same_as<typename std::remove_cvref_t<T>::reference,
                  typename std::remove_cvref_t<T>::value_type &>;
 
-[[nodiscard]] constexpr auto to_output_mdspan(auto &&out) {
+constexpr auto detail::to_output_mdspan_fn::operator()(auto &&out) const {
     using view_t = decltype(to_mdspan(out));
     static_assert(writable_reference_c<view_t>,
                   "Output requires a mutable element reference.");

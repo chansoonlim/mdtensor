@@ -43,7 +43,9 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
                 }
             }
             for (int r = 0; r < rows; r++) {
-                out_mds(i + r) = acc[r].value();
+                out_mds(i + r) = acc[r].value(
+                    in1_mds.extent(1),
+                    [&](auto j) { return in1_mds(i + r, j); }, in2_mds);
             }
         }
     }

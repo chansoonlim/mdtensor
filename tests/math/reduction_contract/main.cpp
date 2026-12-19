@@ -795,6 +795,34 @@ TEST(ReductionContract, SumReadsNoncopyableProxyValues) {
     EXPECT_EQ(md::sum<int>(input), 10);
 }
 
+TEST(ReductionContract, LogicalReductionsReadNoncopyableProxyValues) {
+    using View = md::mdspan<const double, md::extents<std::size_t, 3, 2>,
+                             md::core::stdex::layout_right, SumProxy>;
+    const SumEntry values[]{SumEntry(.5), SumEntry(0.), SumEntry(0.),
+                            SumEntry(0.), SumEntry(2.), SumEntry(-3.)};
+    const View input(values);
+    EXPECT_FALSE(md::all(input));
+    EXPECT_TRUE(md::any(input));
+    EXPECT_MD_EQ(md::all(input, last), (Fixed<bool, 3>{{false, false, true}}));
+    EXPECT_MD_EQ(md::any(input, last), (Fixed<bool, 3>{{true, false, true}}));
+
+    // The first row excludes a zero. The last row keeps each identity.
+    const Fixed<bool, 3, 2> mask{{true, false, true, true, false, false}};
+    const auto check = [&]<md::core::AliasMode mode>() {
+        Fixed<bool, 3> out{};
+        static_cast<void>(md::all<false, md::Backend::NATIVE, mode>(
+            input, last, out, mask));
+        EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, true}}));
+        static_cast<void>(md::any<false, md::Backend::NATIVE, mode>(
+            input, last, out, mask));
+        EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, false}}));
+    };
+    using enum md::core::AliasMode;
+    check.template operator()<AUTO>();
+    check.template operator()<NO_ALIAS>();
+    check.template operator()<ALWAYS_COPY>();
+}
+
 TEST(ReductionContract, NanExtremaConvertProxyBeforeCheckingNan) {
     using View = md::mdspan<const double, md::extents<std::size_t, 2, 2>,
                              md::core::stdex::layout_right, SumProxy>;

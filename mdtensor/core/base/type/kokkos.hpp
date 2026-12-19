@@ -201,17 +201,14 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
-    // A span<int> can borrow a vector<int>& but not a const vector<int>&.
-    // Preserve the source's constness and include built-in arrays.
+    // Check the actual container. The source of a conversion can have a
+    // different length (e.g. a null-terminated array) or no size at all.
     template <typename T>
-    static constexpr bool too_small(T &arg, std::size_t required) {
-        if constexpr (std::same_as<std::remove_cv_t<T>, container_type>) {
+    static constexpr bool too_small(const T &arg, std::size_t required) {
+        if constexpr (std::same_as<T, container_type>) {
             return arg.size() < required;
-        } else if constexpr (std::is_constructible_v<container_type, T &> &&
-                             requires { std::ranges::size(arg); }) {
-            return std::ranges::size(arg) < required;
         }
-        return false; // Allocator argument.
+        return false;
     }
 
     using mapping_t = typename base_type::mapping_type;
@@ -319,11 +316,30 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename Source>
     static constexpr bool safe_storage =
         !borrowed_storage || std::is_lvalue_reference_v<Source> ||
+        std::is_reference_v<std::unwrap_ref_decay_t<Source>> ||
         std::ranges::enable_borrowed_range<std::remove_cvref_t<Source>>;
 
     template <typename Alloc>
     static constexpr bool allocator_arg =
         std::uses_allocator_v<container_type, const Alloc &>;
+
+    // Perform implicit storage conversions once, before checking the
+    // mapping. Keep the original value category for ordinary containers.
+    template <typename T>
+    static constexpr decltype(auto) storage_arg(T &&arg) {
+        using source_t = std::remove_cvref_t<T>;
+        using unwrapped_t = std::unwrap_reference_t<source_t>;
+        if constexpr (std::same_as<source_t, container_type> || allocator_arg<T> ||
+                      !std::is_convertible_v<T &&, container_type>) {
+            return std::forward<T>(arg);
+        } else if constexpr (std::same_as<std::remove_cvref_t<unwrapped_t>,
+                                          container_type>) {
+            return arg.get();
+        } else {
+            container_type storage = std::forward<T>(arg);
+            return storage;
+        }
+    }
 
     template <typename A>
     static constexpr bool can_transfer_storage =
@@ -441,6 +457,13 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
+    struct normalized_args {};
+
+    template <typename Shape, typename... Args>
+    constexpr mdarray(normalized_args, Shape &&shape, Args &&...args)
+        : base_type(checked(std::forward<Shape>(shape), args...),
+                    std::forward<Args>(args)...) {}
+
     // Validate the source before an explicit fixed-span conversion and
     // the result before passing it to Kokkos. Keep ordinary copies direct.
     template <typename Source, typename... Args>
@@ -488,6 +511,17 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return true;
     }();
 
+    template <class A, class Element, class Pointer>
+    static constexpr bool usable_accessor =
+        requires(const mapping_t &map, const A &a) {
+            requires std::same_as<typename A::element_type, Element>;
+            typename A::reference;
+            typename A::data_handle_type;
+            typename A::offset_policy;
+            mdspan<Element, Extents, LayoutPolicy, A>(
+                std::declval<Pointer>(), map, a);
+        };
+
   public:
     constexpr mdarray() requires(valid_default) = default;
     constexpr mdarray() requires(!valid_default) : mdarray(checked_default()) {}
@@ -527,14 +561,15 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     operator mdspan<T, E, L, A>() const && = delete;
 
     template <class A = stdex::default_accessor<ElementType>>
-        requires std::same_as<typename A::element_type, ElementType>
+        requires usable_accessor<A, ElementType, typename base_type::pointer>
     [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) & {
         return mdspan<ElementType, Extents, LayoutPolicy, A>(
             this->data(), this->mapping(), a);
     }
 
     template <class A = stdex::default_accessor<const ElementType>>
-        requires std::same_as<typename A::element_type, const ElementType>
+        requires usable_accessor<A, const ElementType,
+                                 typename base_type::const_pointer>
     [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) const & {
         return mdspan<const ElementType, Extents, LayoutPolicy, A>(
             this->data(), this->mapping(), a);
@@ -542,7 +577,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     template <class A = stdex::default_accessor<ElementType>>
         requires(borrowed_storage &&
-                 std::same_as<typename A::element_type, ElementType>)
+                 usable_accessor<A, ElementType, typename base_type::pointer>)
     [[nodiscard]] constexpr auto to_mdspan(const A &a = {}) && {
         return this->to_mdspan(a);
     }
@@ -606,8 +641,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                    (std::is_convertible_v<Args, index_t> && ...)) &&
                  std::is_constructible_v<base_type, Shape &&, Args &&...>)
     constexpr explicit mdarray(Shape &&shape, Args &&...args)
-        : base_type(checked(std::forward<Shape>(shape), args...),
-                    std::forward<Args>(args)...) {}
+        : mdarray(normalized_args{}, std::forward<Shape>(shape),
+                  storage_arg(std::forward<Args>(args))...) {}
 
     template <typename... Sizes>
         requires(sizeof...(Sizes) > 0 &&

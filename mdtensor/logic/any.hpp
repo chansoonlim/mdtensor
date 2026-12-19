@@ -27,6 +27,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
              core::ufunc_output_c<out_t, bool>)
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    using value_t = typename decltype(in_mds)::value_type;
     const auto where_mds =
         core::to_const_mdspan(std::forward<decltype(where)>(where));
 
@@ -43,7 +44,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
                     }
                 }
 
-                return !static_cast<bool>(in_u);
+                return !static_cast<bool>(static_cast<value_t>(in_u));
             },
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
     } else {
@@ -54,7 +55,8 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
         core::detail::reduce_masked<keepdims, backend, policy>(
             [&] { fill<backend>(out_md, false); },
             [](const auto &in_u, auto &out_u, const auto &where_u) {
-                ufunc::logical_or_ufunc(in_u, out_u, out_u, where_u);
+                const auto value = static_cast<value_t>(in_u);
+                ufunc::logical_or_ufunc(value, out_u, out_u, where_u);
             },
             dims,
             std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,

@@ -311,6 +311,56 @@ TEST(Contraction, FiniteRemainderCanHaveTheWrongSign) {
     });
 }
 
+TEST(Contraction, SmallFiniteResidualAcrossProductScales) {
+    // The two leading products add to -1 exactly. Both sides of the
+    // former 24-unit cutoff must preserve it for every contraction.
+    constexpr double e = 0x1p-27, m = 0x1p54;
+    constexpr Fixed<double, 3> x{{-m, m * (1 + e), 25}}, y{{1, 1 - e, 1}};
+    static_assert(md::dot(x, y) == 24.);
+    for (double t : {23., 24., 25., 32., 512., 0x1p20}) {
+        for (int exp : {-950, -42, 0, 51, 950}) {
+            const double s = std::ldexp(1., exp);
+            const Fixed<double, 3> a{{-m * s, m * (1 + e) * s, t * s}};
+            check_products(a, y, (t - 1) * s);
+        }
+    }
+
+    // A representable subnormal total can consist of rounded products.
+    constexpr Fixed<double, 3> a{{0x1p-1022, 0x1p-1022, 0x1p-1022}};
+    constexpr Fixed<double, 3> b{{0x1p-53, 0x1p-53, 0x1p-49}};
+    static_assert(md::dot(a, b) == 9 * std::numeric_limits<double>::denorm_min());
+}
+
+TEST(Contraction, FloatCancellationWithNonzeroTail) {
+    constexpr float m = 0x1p54f;
+    constexpr Fixed<float, 4> x{{m, 1, -m, -.5f}}, ones{{1, 1, 1, 1}};
+    static_assert(md::dot(x, ones) == .5f);
+    // Four interleaved rows plus a scalar remainder exercise both paths.
+    constexpr Fixed<float, 5, 4> rows{{m, 1, -m, -.5f, 0, 1, 2, 3,
+                                      -m, -1, m, .5f, 0, 0, 0, 0,
+                                      m, 1, -m, -.5f}};
+    constexpr Fixed<float, 5> expected{{.5f, 6, -.5f, 0, .5f}};
+    STATIC_ASSERT_MD_EQ(md::matvec(rows, ones), expected);
+    EXPECT_MD_EQ(md::matvec(rows, ones), expected);
+
+    md_test::for_cases(0xc01eu, 48, [&](auto &rng) {
+        const float s = std::ldexp(rng.integer(0, 1) ? 1.f : -1.f,
+                                   rng.integer(-100, 60));
+        const Fixed<float, 4> a{{m * s, s, -m * s, -.5f * s}};
+        const Fixed<float, 1, 4> row{{m * s, s, -m * s, -.5f * s}};
+        const Fixed<float, 4, 1> col{{1, 1, 1, 1}};
+        EXPECT_EQ(md::dot(a, ones), .5f * s);
+        EXPECT_EQ(md::matvec(row, ones)(0), .5f * s);
+        EXPECT_EQ(md::vecmat(a, col)(0), .5f * s);
+        EXPECT_EQ(md::matmul(row, col)(0, 0), .5f * s);
+    });
+
+    // The replay must respect the input conversion requested by dot<float>.
+    constexpr Fixed<double, 4> a{{m, 1. + 0x1p-25, -m, -1.}};
+    static_assert(md::dot<float>(a, ones) == 0.f);
+    EXPECT_EQ(md::dot<float>(a, ones), 0.f);
+}
+
 TEST(Contraction, ReassociationCannotHidePartialOverflow) {
     // NumPy 2.3.5 (local BLAS). The small term is nonzero even when
     // vector lanes cancel large terms before combining partial sums.

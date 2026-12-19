@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -297,6 +298,7 @@ template <bool upper, core::floating_c calc_t>
         // Keep reductions and divisions consistent for either triangle.
 #pragma float_control(precise, on)
 #endif
+        work_t largest_diagonal = 0;
         for (index_t i = 0; i < n; ++i) {
             const work_t aii = static_cast<calc_t>(entry(src, i, i));
             if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
@@ -334,13 +336,19 @@ template <bool upper, core::floating_c calc_t>
                 }
                 pivot = work(i, i);
             } else {
-                // Each off-diagonal factor participates in later products.
-                // Check it once, outside the inner loop. Keep squares normal
-                // and leave enough headroom to sum up to n products.
                 using limits = std::numeric_limits<work_t>;
                 constexpr work_t low = sqrt(limits::min());
                 constexpr work_t high = sqrt(limits::max());
                 const work_t bound = high / static_cast<work_t>(n);
+                // Below this scale a flushed product can cost more than
+                // one rounding unit in the update.
+                constexpr work_t floor = limits::min() / limits::epsilon();
+                const work_t tiny = floor * n;
+                // Cauchy-Schwarz bounds the sum of absolute products by
+                // the largest diagonal of a positive definite prefix. Only
+                // small updates need a tighter, entry-specific error check.
+                if (aii > largest_diagonal) largest_diagonal = aii;
+                const work_t check = 4 * limits::epsilon() * n * largest_diagonal;
                 for (index_t j = 0; j <= i; ++j) {
                     work_t sum = 0;
                     for (index_t k = 0; k < j; ++k) {
@@ -350,14 +358,58 @@ template <bool upper, core::floating_c calc_t>
                     if (i != j) {
                         const work_t aij = static_cast<calc_t>(entry(src, i, j));
                         const work_t root = work(j, j);
-                        // Guard both operations before constant evaluation.
-                        if (!(detail::magnitude(aij) <= limits::max() / 2) ||
-                            detail::magnitude(aij - sum) > bound * root) {
+                        // Keep the subtraction in range for constant evaluation.
+                        if (!(detail::magnitude(aij) <= limits::max() / 2)) {
                             return detail::cholesky_retry<calc_t, work_t>(
                                 src, dst, entry);
                         }
-                        const work_t x = (aij - sum) / root;
-                        if (aij != sum && detail::magnitude(x) < low) {
+                        work_t delta = aij - sum;
+                        const work_t size = detail::magnitude(delta);
+                        if (j && (size <= check || size <= tiny)) {
+                            // Recover product and sum roundoff locally.
+                            // Exact cancellations are common in sparse factors.
+                            using pair = detail::cholesky_pair<work_t>;
+                            pair residual{aij};
+                            for (index_t k = 0; k < j; ++k) {
+                                const work_t u = work(i, k), v = work(j, k);
+                                if (u == 0 || v == 0) continue;
+                                // Even a product rounded to zero can matter
+                                // after division by a small diagonal.
+                                if (size <= tiny &&
+                                    detail::magnitude(u * v) < floor) {
+                                    return detail::cholesky_retry<calc_t, work_t>(
+                                        src, dst, entry);
+                                }
+#if defined(FP_FAST_FMA) || defined(__FP_FAST_FMA)
+                                // A single exact product often cancels the
+                                // source entry. Keep even its lowest possible
+                                // residual bit above the subnormal range.
+                                if constexpr (std::same_as<work_t, double>) {
+                                    if (!std::is_constant_evaluated() &&
+                                        residual.lo == 0 &&
+                                        detail::magnitude(residual.hi) >
+                                            8 * floor / limits::epsilon() &&
+                                        std::fma(u, v, -residual.hi) == 0) {
+                                        residual = {};
+                                        continue;
+                                    }
+                                }
+#endif
+                                residual = pair::difference(
+                                    residual, pair::product(pair{u}, pair{v}));
+                            }
+                            delta = residual.hi;
+                        }
+                        // Keep squares and sums of up to n products in range.
+                        if (detail::magnitude(delta) > bound * root) {
+                            return detail::cholesky_retry<calc_t, work_t>(
+                                src, dst, entry);
+                        }
+                        const work_t x = delta / root;
+                        // A small, normal factor is harmless if its square
+                        // is negligible relative to this diagonal.
+                        if (delta != 0 && detail::magnitude(x) < low &&
+                            (aii <= tiny || detail::magnitude(x) < limits::min())) {
                             return detail::cholesky_retry<calc_t, work_t>(
                                 src, dst, entry);
                         }

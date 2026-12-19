@@ -372,6 +372,86 @@ TEST(ShapeRange, SpanChecksRequiredStorageInBothArgumentOrders) {
     EXPECT_EQ(Read(shape, std::as_const(data)).data(), data.data());
 }
 
+TEST(ShapeRange, ImplicitStorageUsesConvertedLengthInBothOrders) {
+    using E = md::dims<2>;
+    using Owner = md::tensor<int, E>;
+    using Borrow = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    using Text = md::core::mdarray<char, E, ex::layout_right, std::string>;
+    constexpr E shape{2, 2};
+    std::vector<int> data{1, 2, 3};
+    std::span<int> span(data);
+    EXPECT_THROW(static_cast<void>(Owner(shape, std::ref(data))),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(Owner(std::cref(data), shape)),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(Borrow(shape, std::ref(span))),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(Borrow(std::ref(span), shape)),
+                 std::length_error);
+
+    // The source array includes a terminator. Its string has only three bytes.
+    EXPECT_THROW(static_cast<void>(Text(shape, "abc")), std::length_error);
+    EXPECT_THROW(static_cast<void>(Text("abc", shape)), std::length_error);
+    const char *short_text = "abc";
+    EXPECT_THROW(
+        static_cast<void>(Text(shape, short_text, std::allocator<char>{})),
+        std::length_error);
+    EXPECT_EQ(Text(shape, "abcd").container(), "abcd");
+
+    data.push_back(4);
+    span = data;
+    EXPECT_EQ(Borrow(shape, std::cref(span)).data(), data.data());
+    EXPECT_EQ(Owner(shape, std::ref(data)).container(), data);
+    struct Converted {
+        int &count;
+        operator std::vector<int>() const {
+            ++count;
+            return {1, 2, 3, 4};
+        }
+    };
+    int count = 0;
+    EXPECT_EQ(Owner(shape, Converted{count}).container(), data);
+    EXPECT_EQ(count, 1);
+}
+
+struct Entry { int value; };
+
+template <class T> struct EntryAccessor {
+    using element_type = T;
+    using reference = T &;
+    using data_handle_type =
+        std::conditional_t<std::is_const_v<T>, const Entry *, Entry *>;
+    using offset_policy = EntryAccessor;
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return p[i].value;
+    }
+    constexpr auto offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+template <typename T, typename A>
+concept accepts_accessor = requires(T &&x, const A &a) {
+    std::forward<T>(x).to_mdspan(a);
+};
+
+TEST(ShapeRange, IncompatibleMemberHandlesFailSubstitution) {
+    using E = md::dims<2>;
+    using Owner = md::tensor<int, E>;
+    using Borrow = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    using Read = EntryAccessor<const int>;
+    using View = md::mdspan<const int, E, ex::layout_right, Read>;
+    static_assert(std::is_constructible_v<View, const Entry *,
+                                          View::mapping_type, Read>);
+    static_assert(!accepts_accessor<Owner &, EntryAccessor<int>>);
+    static_assert(!accepts_accessor<const Owner &, Read>);
+    static_assert(!accepts_accessor<Borrow, EntryAccessor<int>>);
+    static_assert(accepts_accessor<Owner &, ex::default_accessor<int>>);
+    static_assert(accepts_accessor<const Owner &,
+                                   ex::default_accessor<const int>>);
+    static_assert(accepts_accessor<Borrow, ex::default_accessor<int>>);
+}
+
 template <typename T>
 concept has_member_view = requires(T &&x) { std::forward<T>(x).to_mdspan(); };
 

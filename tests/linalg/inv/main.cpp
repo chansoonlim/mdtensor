@@ -222,6 +222,23 @@ TEST(Inverse, TinyLuUpdateContributesToNormalEntries) {
     });
 }
 
+TEST(Inverse, PreserveSignOfSmallOffDiagonal) {
+    // Solving for column 1 yields -1 + (1+e)*(1-e) + 2^-55.
+    using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    constexpr double e = 0x1p-27;
+    constexpr M a{{1, 1, -(1 + e), -1, 0, 1, 0, 0,
+                   0, -(1 - e), 1, 0, 0, -0x1p-55, 0, 1}};
+    constexpr auto x = md::linalg::inv(a);
+    static_assert(x.second && x.first(0, 1) == -0x1p-55);
+    for (double s : {1., -1., 0x1p128}) {
+        auto matrix = a;
+        for (int j = 0; j < 4; ++j) matrix(1, j) *= s;
+        const auto [v, ok] = md::linalg::inv(matrix, matrix);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(v(0, 1), -0x1p-55 / s);
+    }
+}
+
 TEST(Inverse, ExactDependenceIsIndependentOfPermutationScaleAndRhs) {
     md_test::for_cases(0x4a11u, 96, [](auto &rng) {
         using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;

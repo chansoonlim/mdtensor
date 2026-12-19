@@ -13,10 +13,6 @@
 
 namespace mdtensor {
 
-[[nodiscard]] constexpr auto
-broadcast_to(core::detail::borrowed_source auto &&in, auto &&shape) {
-    return core::broadcast_to(std::forward<decltype(in)>(in),
-                              std::forward<decltype(shape)>(shape));
-}
+using core::broadcast_to;
 
 } // namespace mdtensor

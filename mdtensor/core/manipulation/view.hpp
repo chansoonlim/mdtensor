@@ -13,11 +13,6 @@
 
 namespace mdtensor::core::detail {
 
-// Constrain escaping views only. Eager kernels may borrow a temporary
-// internally for the duration of the call.
-template <typename T>
-concept borrowed_source = std::is_lvalue_reference_v<T> || mdspan_c<T>;
-
 template <mdspan_c View, extents_c Shape>
 [[nodiscard]] constexpr auto remap_strides(
     const View &view, const Shape &shape,

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -228,6 +229,98 @@ TEST(Solve, IndependentRowsAllowSubnormalRounding) {
         EXPECT_EQ(y(0), first / .75);
         EXPECT_EQ(y(1), -.5 * y(0));
         EXPECT_EQ(y(2), -small);
+    }
+}
+
+TEST(Solve, PreserveFiniteBoundaryAcrossIndependentBlocks) {
+    // The second block requires a wider LU update. The first block
+    // still has an exact solution at the binary64 boundary.
+    using M = Fixed<double, 4, 4>;
+    using V = Fixed<double, 4>;
+    constexpr auto top = std::numeric_limits<double>::max();
+    constexpr M a{{-2, 3, 0, 0, -3, 2, 0, 0,
+                   0, 0, 1, 0x1p-500, 0, 0, 0x1p-600, 1}};
+    constexpr V b{{top, -top, 1, 1}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(result.second && result.first(0) == top &&
+                  result.first(1) == top);
+    for (double d : {0., 0x1p-600, -0x1p-700}) {
+        auto matrix = a;
+        matrix(3, 2) = d;
+        for (double v : {top, -top}) {
+            V rhs{{v, -v, 1, 1}};
+            const auto [x, ok] = md::linalg::solve(matrix, rhs, rhs);
+            ASSERT_TRUE(ok);
+            EXPECT_MD_EQ(x, (V{{v, v, 1, 1}}));
+        }
+        // Halving the leading block would require twice the maximum.
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) matrix(i, j) *= .5;
+        EXPECT_FALSE(md::linalg::solve(matrix, b).second);
+    }
+}
+
+TEST(Solve, IsolatedEquationSurvivesPivoting) {
+    using M = Fixed<double, 2, 2>;
+    constexpr M a{{4, 0, 3, 3}}, b{{1, 0x1p-1022, 0x1p128, 1}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(result.second && result.first(0, 0) == .25 &&
+                  result.first(0, 1) == 0x1p-1024);
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    for (bool swap : {false, true}) {
+        auto matrix = a, rhs = b;
+        if (swap) {
+            for (int j = 0; j < 2; ++j) {
+                std::swap(matrix(0, j), matrix(1, j));
+                std::swap(rhs(0, j), rhs(1, j));
+            }
+        }
+        const auto [x, ok] = md::linalg::solve(matrix, rhs, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0, 0), .25);
+        EXPECT_DOUBLE_EQ(x(1, 0), 0x1p128 / 3);
+        if (tiny != 0.) {
+            EXPECT_EQ(x(0, 1), 0x1p-1024);
+        }
+        EXPECT_DOUBLE_EQ(x(1, 1), 1. / 3);
+    }
+}
+
+TEST(Solve, PreserveCancellationAndTinyProductsInSubstitution) {
+    using M = Fixed<double, 3, 3>;
+    using V = Fixed<double, 3>;
+    constexpr double e = 0x1p-27, m = 0x1p54;
+    constexpr M a{{1, -(1 + e), -1, 0, 1, 0, 0, 0, 1}};
+    // The product m*(1+e)*(1-e) is m-1 before rounding.
+    constexpr V b{{-m, m * (1 - e), .5}};
+    constexpr auto x = md::linalg::solve(a, b);
+    static_assert(x.second && x.first(0) == -.5);
+    md_test::for_cases(0x9136u, 24, [&](auto &rng) {
+        const auto s = std::ldexp(1., rng.integer(-900, 900));
+        const V rhs{{s * b(0), s * b(1), s * b(2)}};
+        const auto [y, ok] = md::linalg::solve(a, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(y(0), -.5 * s);
+    });
+
+    // Rounding 2^100 / 3 in an independent block must not mask the fix.
+    constexpr Fixed<double, 4, 4> block{{1, -(1 + e), -1, 0, 0, 1, 0, 0,
+                                         0, 0, 1, 0, 0, 0, 0, 3}};
+    const Fixed<double, 4> rhs{{-m, m * (1 - e), .5, 0x1p100}};
+    const auto [w, valid] = md::linalg::solve(block, rhs);
+    ASSERT_TRUE(valid);
+    EXPECT_EQ(w(0), -.5);
+
+    // Two products of half a subnormal unit each add to one full unit.
+    constexpr M u{{1, -0x1p-500, -0x1p-500, 0, 1, 0, 0, 0, 1}};
+    constexpr V v{{0, 0x1p-575, 0x1p-575}};
+    constexpr auto y = md::linalg::solve(u, v);
+    static_assert(y.second && y.first(0) == 0x1p-1074);
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    if (tiny != 0.) {
+        const auto [z, ok] = md::linalg::solve(u, v);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(z(0), tiny);
     }
 }
 

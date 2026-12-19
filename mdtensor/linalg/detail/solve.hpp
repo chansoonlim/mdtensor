@@ -59,33 +59,52 @@ template <typename T>
 // The column starts in pivot order. All intermediate values stay in work
 // precision until the complete column has passed the range checks.
 // Keep triangular updates in the same rounding order as constant evaluation.
-template <bool WideRhs = false>
+template <bool WideRhs = false, bool Check = false>
 #if defined(REAL_GCC)
 __attribute__((optimize("fp-contract=off")))
 #endif
-constexpr void substitute(const auto &lu, auto &rows) {
+constexpr bool substitute(const auto &lu, auto &rows) {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t n = lu.extent(0);
-    const auto update = [&](index_t i, index_t j) {
-        const auto product = substitution_product(lu(i, j) * rows(j).value);
-        const auto term = rhs_precision<WideRhs>(product);
-        rows(i).value = rhs_precision<WideRhs>(rows(i).value - term);
+    // Only actual RHS solves request a cancellation check. Rank probes
+    // and subsequent corrections do not recursively request refinement.
+    bool lost = false;
+    const auto update = [&](index_t i, index_t first, index_t last) {
+        auto value = rows(i).value;
+        auto peak = magnitude(value);
+        for (index_t j = first; j < last; ++j) {
+            const auto product = substitution_product(lu(i, j) * rows(j).value);
+            const auto term = rhs_precision<WideRhs>(product);
+            value = rhs_precision<WideRhs>(value - term);
+            if constexpr (Check) peak = std::max(peak, magnitude(value));
+        }
+        if constexpr (Check) {
+            using limits = std::numeric_limits<double>;
+            if (peak == 0) {
+                // A structural zero needs no refinement. Nonzero factors
+                // whose products all vanished may still add to a subnormal.
+                for (index_t j = first; j < last && !lost; ++j) {
+                    lost = lu(i, j) != 0 && rows(j).value != 0;
+                }
+            } else {
+                lost |= magnitude(value) <= (2 * limits::epsilon() * n) * peak ||
+                        magnitude(value) < limits::min();
+            }
+        }
+        rows(i).value = value;
     };
     for (index_t i = 0; i < n; ++i) {
-        for (index_t j = 0; j < i; ++j) {
-            update(i, j);
-        }
+        update(i, 0, i);
     }
     for (index_t k = n; k > 0; --k) {
         const index_t i = k - 1;
-        for (index_t j = k; j < n; ++j) {
-            update(i, j);
-        }
+        update(i, k, n);
         rows(i).value = rhs_precision<WideRhs>(rows(i).value / lu(i, i));
     }
+    return lost;
 }
 
 // A binary row scale does not introduce a separate rounding error in
@@ -242,7 +261,6 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // independent equations the same weight as rows with large coefficients.
     using limits = std::numeric_limits<work_t>;
     work_t norm{}, max_entry{};
-    bool weighted = false;
     bool diagonal = true;
     for (index_t i = 0; i < n; ++i) {
         work_t peak{}, smallest = limits::max();
@@ -284,7 +302,6 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
         }
         max_entry = std::max(max_entry, peak / scale);
-        weighted |= divisor != scale;
         const auto weight = divisor == scale ? work_t{1} : scale / divisor;
         rows(i) = {i, divisor, weight, 0};
         work_t sum{};
@@ -325,14 +342,27 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // Compare candidates in equilibrated units even when one row
     // needs a smaller divisor.
     const auto score = [&](index_t i, index_t j) {
-        return magnitude(lu(i, j)) / rows(i).weight;
+        const auto v = magnitude(lu(i, j));
+        return rows(i).weight == 1 ? v : v / rows(i).weight;
+    };
+    // Prefer an already isolated equation with a full-size pivot.
+    // It introduces no fill and preserves its RHS when another row has
+    // a much larger RHS. Check the active row to handle permutations.
+    const auto partial_score = [&](index_t i, index_t j) {
+        const auto s = score(i, j);
+        if (s >= 1) {
+            for (index_t k = j + 1; k < n; ++k) {
+                if (lu(i, k) != 0) return s;
+            }
+            return limits::max();
+        }
+        return s;
     };
     // A tiny LU update can reappear as a normal solution component
     // after substitution. Recompute before any column has been written.
     constexpr bool check_range = std::same_as<work_t, double> &&
                                  std::same_as<Calc, double>;
-    bool tiny = weighted ? factor_lu<check_range>(lu, rows, score)
-                         : factor_lu<check_range>(lu, rows);
+    bool tiny = factor_lu<check_range>(lu, rows, partial_score);
     if constexpr (can_widen) {
         if (tiny) return std::nullopt;
     }
@@ -407,6 +437,18 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         return *scratch;
     };
+    const auto exact_residual = [&](index_t i, col_t col, const auto &value) {
+        const auto src = rows(i).source;
+        const auto length = static_cast<std::size_t>(n);
+        return retry_product<double>(
+            length + 1,
+            [&](auto j) {
+                return j == length ? static_cast<double>(rhs(src, col))
+                                   : -static_cast<double>(a(src, variable(j)));
+            },
+            [&](auto j) { return j == length ? 1. : static_cast<double>(value(j)); },
+            std::numeric_limits<double>::quiet_NaN());
+    };
     // A rank certificate alone does not select the most accurate solution.
     // On sensitive systems form b - A*x with one final rounding, including
     // the RHS in the same exact dot product. Keep the best iterate even
@@ -414,39 +456,34 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // buffer for the trial solution and its update, one column at a time.
     const auto refine_sensitive = [&](col_t col) {
         constexpr int max_corrections = 16;
-        const auto length = static_cast<std::size_t>(n);
         auto &trial = workspace();
         // The bound field holds the candidate until verify() needs it.
         for (index_t j = 0; j < n; ++j) {
             trial(j).bound = rows(j).value;
         }
         long double best = std::numeric_limits<long double>::infinity();
+        index_t best_nonzero = n;
         for (int step = 0; step <= max_corrections; ++step) {
             long double error{};
+            index_t nonzero{};
             for (index_t i = 0; i < n; ++i) {
-                const auto src = rows(i).source;
-                const auto r = retry_product<double>(
-                    length + 1,
-                    [&](auto j) {
-                        return j == length
-                                   ? static_cast<double>(rhs(src, col))
-                                   : -static_cast<double>(a(src, variable(j)));
-                    },
-                    [&](auto j) {
-                        return j == length ? 1. : static_cast<double>(trial(j).bound);
-                    },
-                    std::numeric_limits<double>::quiet_NaN());
+                const auto r = exact_residual(
+                    i, col, [&](index_t j) { return trial(j).bound; });
                 if (!core::is_finite_value(r)) return;
+                nonzero += r != 0;
                 trial(i).value = static_cast<long double>(r) / rows(i).scale;
                 error = std::max(error, magnitude(trial(i).value) / rows(i).weight);
             }
-            if (error < best) {
+            // A much larger, independent equation can set an irreducible
+            // error floor. On a tie keep the more exact equations.
+            if (error < best || (error == best && nonzero < best_nonzero)) {
                 if (step != 0) {
                     for (index_t j = 0; j < n; ++j) {
                         rows(j).value = trial(j).bound;
                     }
                 }
                 best = error;
+                best_nonzero = nonzero;
             }
             if (best == 0 || step == max_corrections) return;
             substitute(lu, trial);
@@ -643,22 +680,59 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 }
                 values(i).value = rhs_precision<wide_rhs>(scaled_rhs(b, scale, shrink));
             }
-            substitute<wide_rhs>(lu, values);
+            constexpr bool check =
+                std::same_as<Calc, double> && binary64_product<Calc>;
+            const bool lost = substitute<wide_rhs, check>(lu, values);
+            bool boundary = false;
             for (index_t i = 0; i < n; ++i) {
                 const auto v = values(i).value * restore;
                 const T shrink = factor_for(i);
-                if (!core::is_finite_value(v) ||
-                    magnitude(v) > std::numeric_limits<Calc>::max() * shrink) {
-                    return false;
+                if (!core::is_finite_value(v)) return false;
+                constexpr auto top = std::numeric_limits<Calc>::max();
+                const T limit = top * shrink;
+                if (magnitude(v) > limit) {
+                    // A wide LU retry can exceed the exact boundary by
+                    // a few work units. Only consider the finite endpoint
+                    // within half a result ulp, then certify it below.
+                    if constexpr (check && wider_solve_v<Calc> &&
+                                  std::same_as<T, long double>) {
+                        if (magnitude(v) - limit >
+                            limit * (std::numeric_limits<Calc>::epsilon() / 4)) {
+                            return false;
+                        }
+                        rows(i).value = v < 0 ? -top : top;
+                        boundary = true;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    rows(i).value = static_cast<Calc>(v / shrink);
                 }
-                rows(i).value = static_cast<Calc>(v / shrink);
             }
-            if constexpr (std::same_as<Calc, double> && binary64_product<Calc>) {
-                // Without wider exponents, a residual from the original
-                // inputs can recover components lost during elimination.
-                if (sensitive || tiny) refine_sensitive(col);
+            if constexpr (check) {
+                if (boundary) {
+                    // Every equation involving a boundary candidate must
+                    // hold exactly, even when individual products overflow.
+                    for (index_t i = 0; i < n; ++i) {
+                        for (index_t j = 0; j < n; ++j) {
+                            if (magnitude(rows(j).value) ==
+                                    std::numeric_limits<Calc>::max() &&
+                                coefficient(i, j) != 0) {
+                                if (exact_residual(i, col, [&](index_t k) {
+                                        return rows(k).value;
+                                    }) != 0) return false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // Refine from A and b. Recombining rounded LU entries can
+                // turn an exact cancellation into a spurious residual.
+                // After growth, verify() already performs row-wise refinement.
+                if (sensitive || tiny || (lost && !growth)) refine_sensitive(col);
             }
-            return !(growth || sensitive || wide_rhs || tiny) || verify(col, factor);
+            return !(growth || sensitive || wide_rhs || tiny || boundary) ||
+                   verify(col, factor);
         };
         // The inputs alone cannot predict underflow of a product in
         // substitution. Keep the LU precision but extend the exponent

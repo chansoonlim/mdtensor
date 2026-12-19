@@ -195,6 +195,7 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
 template <core::arithmetic_c T> class product_accumulator {
     using wide_t = std::conditional_t<std::is_same_v<T, float>, double, T>;
     wide_t sum_{};
+    double absolute_sum_{};
 
   public:
     constexpr void add(const auto &x, const auto &y) {
@@ -210,11 +211,31 @@ template <core::arithmetic_c T> class product_accumulator {
         } else {
             const wide_t a = static_cast<T>(x);
             const wide_t b = static_cast<T>(y);
-            sum_ += a * b;
+            const wide_t term = a * b;
+            sum_ += term;
+            if constexpr (std::same_as<T, float>) {
+                // A binary32 product is exact in binary64. Even the sum
+                // of the magnitudes fits for any addressable input.
+                absolute_sum_ += term < 0 ? -term : term;
+            }
         }
     }
 
-    [[nodiscard]] constexpr T value() const { return static_cast<T>(sum_); }
+    template <class Index>
+    [[nodiscard]] constexpr T value(Index n, const auto &x, const auto &y) const {
+        if constexpr (std::same_as<T, float> && binary64_product<double>) {
+            const auto mag = sum_ < 0 ? -sum_ : sum_;
+            if (absolute_sum_ != 0 && mag <= 0x1p-26 * absolute_sum_ &&
+                core::is_finite_value(sum_)) [[unlikely]] {
+                // Replay with the same operand conversions, including
+                // explicit dot<float> on higher-precision inputs.
+                return static_cast<T>(retry_product<double>(
+                    n, [&](Index i) { return static_cast<T>(x(i)); },
+                    [&](Index i) { return static_cast<T>(y(i)); }, sum_));
+            }
+        }
+        return static_cast<T>(sum_);
+    }
 };
 
 // C++20 constant expressions must detect overflow before the operation.
@@ -239,61 +260,85 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
      defined(__FAST_MATH__))
 #pragma clang fp exceptions(strict)
 #endif
-        const auto abs_value = [](T v) {
-            if (std::is_constant_evaluated()) return v < 0 ? -v : v;
-            return std::abs(v);
-        };
-        T sum{}, peak{};
-        for (Index i = 0; i < n; ++i) {
+        T sum{};
+        const auto add = [&](Index i) -> T {
             const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
             // Below these bounds |a*b| and |sum| are each below 2^1022.
             if (std::is_constant_evaluated() &&
                 (a >= 0x1p511 || a <= -0x1p511 || b >= 0x1p511 ||
                  b <= -0x1p511 || sum >= 0x1p1022 || sum <= -0x1p1022) &&
                 core::is_finite_value(a) && core::is_finite_value(b)) {
-                if (!core::is_finite_value(sum)) continue;
+                if (!core::is_finite_value(sum)) return sum;
                 if (product_overflow(a, b, sum)) {
                     constexpr T inf = std::numeric_limits<T>::infinity();
                     sum = (a < 0) != (b < 0) ? -inf : inf;
-                    continue;
+                    return sum;
                 }
             }
 #if defined(REAL_GCC) && REAL_GCC >= 12
-#if defined(__ASSOCIATIVE_MATH__)
-            // Protect the running sum too. Reassociation can cancel a
-            // pair of overflowing partial sums before the retry check.
-            sum = __builtin_assoc_barrier(sum + __builtin_assoc_barrier(a * b));
+            const T term = __builtin_assoc_barrier(a * b);
 #else
-            sum += __builtin_assoc_barrier(a * b);
+            const T term = a * b;
 #endif
+#if defined(REAL_GCC) && REAL_GCC >= 12 && defined(__ASSOCIATIVE_MATH__)
+            sum = __builtin_assoc_barrier(sum + term);
 #else
-            sum += a * b;
+            sum += term;
 #endif
-            peak = std::max(peak, abs_value(sum));
-        }
-        if (core::is_finite_value(sum)) {
-            if (n < 2) return sum;
-            // Two consecutive partial sums differ by at most 2*peak.
-            // Allow for rounding both that product and the addition.
-            // Tracking the peak avoids overflowing a sum of magnitudes.
-            constexpr T eps = std::numeric_limits<T>::epsilon();
-            const T scale = std::max(peak, std::numeric_limits<T>::min());
-            const T relative = (2 * eps) * static_cast<T>(n);
-            if (relative < 1 && abs_value(sum) > relative * scale) return sum;
-            // A zero peak may indicate either structural zeros or a
-            // sequence of products that individually underflowed.
-            if (peak == 0) {
-                Index i = 0;
-                while (i < n && (static_cast<T>(x(i)) == 0 ||
-                                 static_cast<T>(y(i)) == 0)) ++i;
-                if (i == n) return sum;
+            return term;
+        };
+        // Dropping the sign bit gives an unsigned key ordered by magnitude.
+        // Tracking the largest product is independent of the ordered sum.
+        using word = std::uint64_t;
+        const auto key = [](T v) { return std::bit_cast<word>(v) << 1; };
+        word peak{};
+        if (n < 8) {
+            // Avoid a horizontal integer reduction for very short vectors.
+            T largest{};
+            for (Index i = 0; i < n; ++i) {
+                const T term = add(i);
+                const T size = std::is_constant_evaluated()
+                                   ? (term < 0 ? -term : term) : std::abs(term);
+                largest = std::max(largest, size);
             }
+            peak = key(largest);
+        } else {
+            for (Index i = 0; i < n; ++i) {
+                peak = std::max(peak, key(add(i)));
+            }
+        }
+
+        // Retry after losing half the significand to cancellation. The
+        // unsigned interval also excludes zero, subnormals, infinity and NaN.
+        constexpr word normal = word{1} << 53;
+        constexpr word infinity = 2047 * normal;
+        constexpr word gap = 26 * normal;
+        const word mag = key(sum);
+        if (mag - normal < infinity - normal && (peak < gap || mag > peak - gap)) {
+            // Up to 4096 terms, 2*eps*n^2 is below 2^-26. Beyond that,
+            // account for growth of the partial sums up to n*max|term|.
+            if (n <= 4096) return sum;
+            const T len = static_cast<T>(n);
+            const T scale = 2 * std::numeric_limits<T>::epsilon() * len;
+            if (scale < 1 && std::bit_cast<T>(mag >> 1) / len >
+                                 scale * std::bit_cast<T>(peak >> 1)) {
+                return sum;
+            }
+        }
+        if (n < 2 && mag < infinity) return sum;
+        if (peak == 0 && mag == 0) {
+            // All products rounded to zero. Only actual zero factors
+            // make an exact retry unnecessary.
+            Index i = 0;
+            while (i < n && (static_cast<T>(x(i)) == 0 ||
+                             static_cast<T>(y(i)) == 0)) ++i;
+            if (i == n) return sum;
         }
         return retry_product(n, x, y, sum);
     } else {
         product_accumulator<T> acc;
         for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
-        return acc.value();
+        return acc.value(n, x, y);
     }
 }
 

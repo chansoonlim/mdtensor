@@ -81,14 +81,16 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
     bool tiny = false;
     for (index_t i = 0; i < std::min(m, n); ++i) {
         index_t pivot = i;
+        auto best = score(i, i);
         for (index_t j = i + 1; j < m; ++j) {
-            if (score(j, i) > score(pivot, i)) {
+            const auto candidate = score(j, i);
+            if (candidate > best) {
+                best = candidate;
                 pivot = j;
             }
         }
         if constexpr (!std::is_same_v<Columns, std::nullptr_t>) {
             index_t col = i;
-            auto best = score(pivot, i);
             for (index_t j = i; j < m; ++j) {
                 for (index_t k = i + 1; k < n; ++k) {
                     const auto candidate = score(j, k);

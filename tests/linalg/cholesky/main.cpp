@@ -784,3 +784,71 @@ TEST(Cholesky, FinitePivotAfterOverflowingSquare) {
         EXPECT_FALSE(md::linalg::cholesky(negative, use_upper).second);
     }
 }
+
+TEST(Cholesky, CancellationInFiniteOffDiagonalUpdate) {
+    // Before scaling, the last two rows share products (1+e)(1-e)
+    // and -1. Their exact sum is -2^-54, which changes the sign of
+    // the update for A(3,2) = -2^-55.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    constexpr double e = 0x1p-27;
+    const auto make = [](double scale, double sign) {
+        const double t = -0x1p-55 * sign;
+        const double v = (1 - e) * sign;
+        Matrix a{{1, 0, 1 + e, v, 0, 1, 1, -sign,
+                  1 + e, 1, 3 + 2 * e, t, v, -sign, t, 3 - 2 * e}};
+        for (auto &x : a.container()) x *= scale;
+        return a;
+    };
+    constexpr auto lower = md::linalg::cholesky(make(0x1p110, 1.));
+    static_assert(lower.second && lower.first(3, 2) == 1.);
+    for (bool upper : {false, true}) {
+        for (double sign : {-1., 1.}) {
+            for (double s : {0x1p-400, 1., 0x1p55, 0x1p400}) {
+                auto a = make(s * s, sign);
+                const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+                ASSERT_TRUE(ok);
+                EXPECT_EQ(upper ? f(2, 3) : f(3, 2), sign * s * 0x1p-55);
+            }
+        }
+    }
+}
+
+namespace {
+struct CountingReader {
+    using offset_policy = CountingReader;
+    using element_type = const double;
+    using reference = double;
+    using data_handle_type = const double *;
+    int *reads;
+    double access(const double *p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    const double *offset(const double *p, std::size_t i) const {
+        return p + i;
+    }
+};
+} // namespace
+
+TEST(Cholesky, HarmlessSmallFactorKeepsOnePass) {
+    using E = md::extents<std::size_t, 4, 4>;
+    using L = md::core::stdex::layout_right;
+    // A(2,1) and A(3,1) cancel exactly in the first update. The
+    // selected triangle should be read once, including these zeros.
+    for (double x : {.125, 0x1p-511, 0x1p-512, 0x1p-600}) {
+        const double a[]{1, x, .125, .125, x, 1, x / 8, x / 8,
+                         .125, x / 8, 1, .125, .125, x / 8, .125, 1};
+        for (bool upper : {false, true}) {
+            int reads = 0;
+            const md::mdspan<const double, E, L, CountingReader> input(
+                a, L::mapping<E>{}, CountingReader{&reads});
+            const auto [f, ok] = md::linalg::cholesky<
+                void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
+                input, upper);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(upper ? f(0, 1) : f(1, 0), x);
+            EXPECT_EQ(upper ? f(1, 2) : f(2, 1), 0.);
+            EXPECT_EQ(reads, 10);
+        }
+    }
+}

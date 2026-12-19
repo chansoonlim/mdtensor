@@ -117,7 +117,8 @@ template <mdspan_c View, typename Mapping>
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto broadcast_to(auto &&in, auto &&shape) {
+[[nodiscard]] constexpr auto
+broadcast_to(detail::borrowed_source auto &&in, auto &&shape) {
     const auto in_mds = to_const_mdspan(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 

@@ -19,13 +19,15 @@ using slice =
                          std::integral_constant<std::size_t, end - start>,
                          std::integral_constant<std::size_t, 1>>;
 
-[[nodiscard]] constexpr auto submdspan(auto &&io, auto &&...slices) {
+[[nodiscard]] constexpr auto
+submdspan(detail::borrowed_source auto &&io, auto &&...slices) {
     return stdex::submdspan(to_mdspan(std::forward<decltype(io)>(io)),
                             std::forward<decltype(slices)>(slices)...);
 }
 
 template <std::size_t lspace = 0, std::size_t rspace = 0>
-[[nodiscard]] constexpr auto submdspan_with_space(auto &&io, auto &&...slices) {
+[[nodiscard]] constexpr auto
+submdspan_with_space(detail::borrowed_source auto &&io, auto &&...slices) {
     const auto io_mds = to_mdspan(std::forward<decltype(io)>(io));
 
     return [&]<std::size_t... Is, std::size_t... Js>(
@@ -37,7 +39,8 @@ template <std::size_t lspace = 0, std::size_t rspace = 0>
 }
 
 template <std::size_t lspace = 0>
-[[nodiscard]] constexpr auto submdspan_from_left(auto &&io, auto &&...slices) {
+[[nodiscard]] constexpr auto
+submdspan_from_left(detail::borrowed_source auto &&io, auto &&...slices) {
     const auto io_mds = to_mdspan(std::forward<decltype(io)>(io));
 
     constexpr std::size_t rspace =
@@ -49,7 +52,8 @@ template <std::size_t lspace = 0>
 }
 
 template <std::size_t rspace = 0>
-[[nodiscard]] constexpr auto submdspan_from_right(auto &&io, auto &&...slices) {
+[[nodiscard]] constexpr auto
+submdspan_from_right(detail::borrowed_source auto &&io, auto &&...slices) {
     const auto io_mds = to_mdspan(std::forward<decltype(io)>(io));
 
     constexpr std::size_t lspace =
