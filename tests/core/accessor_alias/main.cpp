@@ -74,7 +74,7 @@ TEST(AccessorAlias, ConstViewsAndSubviewsRetainState) {
 template <typename T> void check_reduction() {
     int data[] = {9, 1, 2, 3, 4};
     const auto in = shifted<T>(data, md::dims<2>{2, 2});
-    constexpr auto rows = std::index_sequence<0>{};
+    constexpr auto rows = md::axes<0>{};
     const auto sum = md::sum(in, rows);
     EXPECT_EQ(sum(0), 4);
     EXPECT_EQ(sum(1), 6);

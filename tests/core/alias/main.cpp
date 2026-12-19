@@ -91,7 +91,7 @@ TEST(CoreAlias, RejectPartialOutputCollisionBeforeKernel) {
                  std::invalid_argument);
     EXPECT_THROW(md::core::batch(kernel, flags, x, a, md::always_copy(b)),
                  std::invalid_argument);
-    EXPECT_THROW(md::core::reduce(kernel, std::index_sequence<0>{}, flags, x,
+    EXPECT_THROW(md::core::reduce(kernel, md::axes<0>{}, flags, x,
                                   dst[0], dst[0]),
                  std::invalid_argument);
     EXPECT_FALSE(called);
@@ -126,8 +126,7 @@ template <AliasMode mode> void check_policy() {
             first += value;
             second -= value;
         },
-        std::index_sequence<0>{}, std::index_sequence<0, 0, 0>{}, flags, x, sum,
-        neg);
+        md::axes<0>{}, std::index_sequence<0, 0, 0>{}, flags, x, sum, neg);
     EXPECT_EQ(i, 3u);
     EXPECT_EQ(sum, 6);
     EXPECT_EQ(neg, -6);
@@ -148,7 +147,7 @@ TEST(CoreAlias, ReduceSnapshotsBeforeEscape) {
             second = -value;
             return ++calls < 2;
         },
-        std::index_sequence<0>{}, flags, x, sum, x(1));
+        md::axes<0>{}, flags, x, sum, x(1));
     EXPECT_FALSE(completed);
     EXPECT_EQ(calls, 2);
     EXPECT_EQ(sum, 3);
@@ -166,7 +165,7 @@ TEST(CoreAlias, ReduceWithNonzeroKernelRank) {
                 b(i) += row(i);
             }
         },
-        std::index_sequence<0>{}, std::index_sequence<1, 1, 1>{}, flags, x, dst,
+        md::axes<0>{}, std::index_sequence<1, 1, 1>{}, flags, x, dst,
         md::always_copy(other));
     EXPECT_MD_EQ(dst, (Row{{4, 5, 6}}));
     EXPECT_MD_EQ(other, (Row{{5, 7, 9}}));

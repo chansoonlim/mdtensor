@@ -161,7 +161,8 @@ broadcast_only_input(std::index_sequence<uranks...>,
 template <bool keepdims, bool has_escape, std::integral axes_t, axes_t... axes,
           std::size_t... uranks, bool... is_input>
 [[nodiscard]] constexpr decltype(auto)
-reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
+reduce_impl(auto &&prepare, auto &&func,
+            std::integer_sequence<axes_t, axes...> dims,
             std::index_sequence<uranks...>,
             std::integer_sequence<bool, is_input...>, auto &&...ios) {
     static_assert(sizeof...(is_input) == sizeof...(ios));
@@ -186,8 +187,7 @@ reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
 
         } else {
             return get_sorted_axes<ins_bexts_t::rank()>(
-                std::integer_sequence<axes_t, axes...>{},
-                std::greater<std::size_t>{});
+                dims, std::greater<std::size_t>{});
         }
     }();
 

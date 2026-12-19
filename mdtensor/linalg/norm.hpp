@@ -54,7 +54,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     if constexpr (backend == core::Backend::SIMD) {
         static_cast<void>(sum<calc_t, false, backend, policy>(
             multiply<calc_t, backend, policy>(in_mds, in_mds),
-            std::integer_sequence<int, -1>{}, out_md));
+            axes<-1>{}, out_md));
         static_cast<void>(sqrt<calc_t, backend, policy>(out_md, out_md));
 
     } else {

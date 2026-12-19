@@ -51,7 +51,7 @@ TEST(run_time, 3) {
     using index_t = std::size_t;
 
     const auto a = md::ones(md::dims<3>{1, 2, 3});
-    const auto a_t = md::transpose<1, 0, 2>(a);
+    const auto a_t = md::transpose(a, md::axes<1, 0, 2>{});
 
     EXPECT_TRUE(
         md::is_same_extents(a_t.extents(), md::extents<index_t, 2, 1, 3>{}));
@@ -71,10 +71,21 @@ TEST(run_time, 5) {
     using index_t = std::size_t;
 
     const auto a = md::reshape(md::arange(3 * 4 * 5), md::dims<3>{3, 4, 5});
-    const auto a_t = md::transpose<-1, 0, -2>(a);
+    const auto a_t = md::transpose(a, md::axes<-1, 0, -2>{});
 
     EXPECT_TRUE(
         md::is_same_extents(a_t.extents(), md::extents<index_t, 5, 3, 4>{}));
+}
+
+TEST(TransposeAxes, PreservesOrderAndDefaultReversal) {
+    constexpr md::tensor<int, md::extents<std::size_t, 2, 1, 3>> x{
+        {1, 2, 3, 4, 5, 6}};
+    STATIC_ASSERT_MD_EQ(md::transpose(x, md::axes<-1, 0, -2>{}),
+                        (md::transpose<2, 0, 1>(x)));
+    STATIC_ASSERT_MD_EQ(md::transpose(x, md::axes<>{}), md::transpose(x));
+
+    const auto y = md::transpose(x, md::axes<-1, 0, -2>{});
+    EXPECT_EQ(&y(2, 1, 0), &x(1, 0, 2));
 }
 
 TEST(compile_time, 1) {

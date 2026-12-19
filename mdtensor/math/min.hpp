@@ -28,7 +28,7 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
@@ -42,8 +42,7 @@ template <typename dtype = void, bool keepdims = false,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        core::forward_output<out_t>(out),
-        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
+        core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         in_mds);
 
     auto init = full_like<bool, backend>(out_md, false);
@@ -66,7 +65,7 @@ template <typename dtype = void, bool keepdims = false,
                                              where_u);
             }
         },
-        std::integer_sequence<axes_t, axes...>{},
+        dims,
         std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
         core::detail::scratch_output{init}, mask);
 
@@ -88,7 +87,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
     return min<dtype, false, backend, mode>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+        in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

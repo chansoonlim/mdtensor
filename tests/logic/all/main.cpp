@@ -36,7 +36,7 @@ TEST(run_time, 2) {
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
         {true, false}};
-    EXPECT_MD_EQ(md::all(a, std::index_sequence<0>{}), expected);
+    EXPECT_MD_EQ(md::all(a, md::axes<0>{}), expected);
 }
 
 TEST(run_time, 3) {
@@ -75,7 +75,7 @@ TEST(compile_time, 2) {
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
         {true, false}};
-    STATIC_ASSERT_MD_EQ(md::all(a, std::index_sequence<0>{}), expected);
+    STATIC_ASSERT_MD_EQ(md::all(a, md::axes<0>{}), expected);
 }
 
 TEST(compile_time, 3) {

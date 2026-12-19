@@ -37,7 +37,7 @@ TEST(run_time, 2) {
 
     constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {true, false, true}};
-    EXPECT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected);
+    EXPECT_MD_EQ(md::any(a, md::axes<0>{}), expected);
 }
 
 TEST(run_time, 3) {
@@ -58,7 +58,7 @@ TEST(run_time, 4) {
 
     const md::tensor<bool, md::dims<2>> expected{
         {true, true}, md::dims<2>{2, 1}};
-    EXPECT_MD_EQ(md::any<true>(a, std::index_sequence<1>{}), expected);
+    EXPECT_MD_EQ(md::any<true>(a, md::axes<1>{}), expected);
 }
 
 TEST(run_time, 5) {
@@ -82,10 +82,10 @@ TEST(run_time, 6) {
 
     constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis0{
         {true, false, true}};
-    EXPECT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected_axis0);
+    EXPECT_MD_EQ(md::any(a, md::axes<0>{}), expected_axis0);
     constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis1{
         {true, true, false}};
-    EXPECT_MD_EQ(md::any(a, std::index_sequence<1>{}), expected_axis1);
+    EXPECT_MD_EQ(md::any(a, md::axes<1>{}), expected_axis1);
 }
 
 TEST(compile_time, 1) {
@@ -107,7 +107,7 @@ TEST(compile_time, 2) {
 
     constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {true, false, true}};
-    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected);
+    STATIC_ASSERT_MD_EQ(md::any(a, md::axes<0>{}), expected);
 }
 
 TEST(compile_time, 3) {
@@ -129,12 +129,12 @@ TEST(compile_time, 4) {
 
     std::cout << "a: " << md::to_string(a) << std::endl;
     std::cout << "any: "
-              << md::to_string(md::any<true>(a, std::index_sequence<0>{}))
+              << md::to_string(md::any<true>(a, md::axes<0>{}))
               << std::endl;
 
     constexpr md::tensor<bool, md::extents<index_t, 2, 1>> expected{
         {true, true}};
-    STATIC_ASSERT_MD_EQ(md::any<true>(a, std::index_sequence<1>{}), expected);
+    STATIC_ASSERT_MD_EQ(md::any<true>(a, md::axes<1>{}), expected);
 }
 
 TEST(compile_time, 5) {
@@ -159,8 +159,8 @@ TEST(compile_time, 6) {
 
     constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis0{
         {true, false, true}};
-    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<0>{}), expected_axis0);
+    STATIC_ASSERT_MD_EQ(md::any(a, md::axes<0>{}), expected_axis0);
     constexpr md::tensor<bool, md::extents<index_t, 3>> expected_axis1{
         {true, true, false}};
-    STATIC_ASSERT_MD_EQ(md::any(a, std::index_sequence<1>{}), expected_axis1);
+    STATIC_ASSERT_MD_EQ(md::any(a, md::axes<1>{}), expected_axis1);
 }

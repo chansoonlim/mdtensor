@@ -30,7 +30,7 @@ namespace {
 namespace md = mdtensor;
 using Row = md::extents<std::size_t, 2>;
 using Matrix = md::extents<std::size_t, 2, 2>;
-constexpr auto rows = std::index_sequence<0>{};
+constexpr auto rows = md::axes<0>{};
 constexpr md::tensor<int, Matrix> mask{{1, 0, 1, 1}};
 
 // Leave excluded elements indeterminate in constant evaluation so even a

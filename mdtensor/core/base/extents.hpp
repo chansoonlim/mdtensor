@@ -264,9 +264,9 @@ get_sorted_axes(std::integer_sequence<value_t, axes...>,
 template <extents_c in_t, std::integral value_t, value_t... axes>
 [[nodiscard]] constexpr auto
 expand_extents_dims(const in_t &in,
-                    std::integer_sequence<value_t, axes...>) noexcept {
+                    std::integer_sequence<value_t, axes...> dims) noexcept {
     constexpr auto sorted = get_sorted_axes<in_t::rank() + sizeof...(axes)>(
-        std::integer_sequence<value_t, axes...>{}, std::less<>{});
+        dims, std::less<>{});
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return detail::expand_extents_dims_impl(

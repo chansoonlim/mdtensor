@@ -16,9 +16,8 @@ namespace mdtensor {
 template <std::integral axes_t, axes_t... axes>
 [[nodiscard]] constexpr auto
 expand_dims(core::detail::expand_dims_source auto &&in,
-            std::integer_sequence<axes_t, axes...>) {
-    return core::expand_dims(std::forward<decltype(in)>(in),
-                             std::integer_sequence<axes_t, axes...>{});
+            std::integer_sequence<axes_t, axes...> positions) {
+    return core::expand_dims(std::forward<decltype(in)>(in), positions);
 }
 
 template <std::int64_t... axes>

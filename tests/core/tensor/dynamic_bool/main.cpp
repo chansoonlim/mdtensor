@@ -124,7 +124,7 @@ TEST(DynamicBool, ReductionMatchesStaticStorage) {
     EXPECT_EQ(md::sum<int>(m), 256);
 
     const Mixed rows{{true, true, true, false}, 2};
-    const auto valid = md::all(rows, std::index_sequence<1>{});
+    const auto valid = md::all(rows, md::axes<1>{});
     static_assert(std::is_same_v<typename decltype(valid)::value_type, bool>);
     EXPECT_MD_EQ(~valid, (Mask{{false, true}, Shape{2}}));
 }

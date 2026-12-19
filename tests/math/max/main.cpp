@@ -39,10 +39,10 @@ TEST(run_time, 2) {
 
     const auto a = md::reshape(md::arange(4), md::dims<2>{2, 2});
 
-    const auto a_max1 = md::max(a, std::index_sequence<0>{});
-    const auto a_max2 = md::max(a, std::index_sequence<1>{});
+    const auto a_max1 = md::max(a, md::axes<0>{});
+    const auto a_max2 = md::max(a, md::axes<1>{});
     const auto a_max3 =
-        md::max(a, std::index_sequence<0>{}, std::nullopt, -1,
+        md::max(a, md::axes<0>{}, std::nullopt, -1,
                 md::tensor<bool, md::dims<1>>{{false, true}, md::dims<1>{2}});
 
     std::cout << "a_max1: " << md::to_string(a_max1) << std::endl;
@@ -84,7 +84,7 @@ TEST(run_time, 4) {
         md::tensor<value_t, md::dims<2>>{{-50, 10}, md::dims<2>{2, 1}};
 
     const auto a_max =
-        md::max(a, std::integer_sequence<int, -1>{}, std::nullopt, 0);
+        md::max(a, md::axes<-1>{}, std::nullopt, 0);
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 
@@ -113,10 +113,10 @@ TEST(compile_time, 2) {
     constexpr auto a =
         md::reshape(md::arange<4>(), md::extents<index_t, 2, 2>{});
 
-    constexpr auto a_max1 = md::max(a, std::index_sequence<0>{});
-    constexpr auto a_max2 = md::max(a, std::index_sequence<1>{});
+    constexpr auto a_max1 = md::max(a, md::axes<0>{});
+    constexpr auto a_max2 = md::max(a, md::axes<1>{});
     constexpr auto a_max3 =
-        md::max(a, std::index_sequence<0>{}, std::nullopt, -1,
+        md::max(a, md::axes<0>{}, std::nullopt, -1,
                 md::tensor<bool, md::extents<index_t, 2>>{{false, true}});
 
     std::cout << "a_max1: " << md::to_string(a_max1) << std::endl;
@@ -161,7 +161,7 @@ TEST(compile_time, 4) {
         md::tensor<value_t, md::extents<index_t, 2, 1>>{{-50, 10}};
 
     constexpr auto a_max =
-        md::max(a, std::integer_sequence<int, -1>{}, std::nullopt, 0);
+        md::max(a, md::axes<-1>{}, std::nullopt, 0);
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 

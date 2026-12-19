@@ -23,7 +23,7 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            const auto out = md::expand_dims<-1>(in);
+            const auto out = md::expand_dims(in, md::axes<-1>{});
             benchmark::DoNotOptimize(&out);
             benchmark::ClobberMemory();
         }

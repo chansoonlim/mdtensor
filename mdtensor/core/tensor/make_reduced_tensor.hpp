@@ -31,7 +31,7 @@ template <typename value_t, std::size_t size>
 template <bool keepdims = false, std::integral axes_t, axes_t... axes,
           std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_extents(std::integer_sequence<axes_t, axes...>,
+make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
                      std::index_sequence<uranks...>, uout_exts_t &&uout_exts,
                      auto &&...ins) {
     static_assert(sizeof...(ins) > 0, "At least one input must be provided.");
@@ -57,8 +57,7 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...>,
 
         } else {
             return get_sorted_axes<ins_bexts_t::rank()>(
-                std::integer_sequence<axes_t, axes...>{},
-                std::greater<std::size_t>{});
+                dims, std::greater<std::size_t>{});
         }
     }();
 
@@ -108,14 +107,14 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     std::index_sequence<uranks...>, uout_exts_t &&uout_exts,
                     auto &&...ins) {
     using value_t = calc_type_t<dtype, decltype(ins)...>;
 
     const auto out_exts = make_reduced_extents<keepdims>(
-        std::integer_sequence<axes_t, axes...>{},
-        std::index_sequence<uranks...>{}, std::forward<uout_exts_t>(uout_exts),
+        dims, std::index_sequence<uranks...>{},
+        std::forward<uout_exts_t>(uout_exts),
         std::forward<decltype(ins)>(ins)...);
 
     return make_tensor<value_t>(out_exts);
@@ -124,12 +123,11 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     uout_exts_t &&uout_exts, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return make_reduced_tensor<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -138,7 +136,7 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks>
 [[nodiscard]] constexpr auto
-make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensors(std::integer_sequence<axes_t, axes...> dims,
                      std::index_sequence<uranks...>, auto &&uout_exts_tuple,
                      auto &&...ins) {
     static_assert(sizeof...(uranks) == sizeof...(ins),
@@ -160,8 +158,7 @@ make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
         return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             return std::tuple{
                 make_tensor<value_t>(make_reduced_extents<keepdims>(
-                    std::integer_sequence<axes_t, axes...>{},
-                    std::index_sequence<uranks...>{},
+                    dims, std::index_sequence<uranks...>{},
                     std::get<Is>(uout_exts_tuple),
                     std::forward<decltype(ins)>(ins)...))...};
         }(std::make_index_sequence<outs_num>{});
@@ -171,12 +168,11 @@ make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes>
 [[nodiscard]] constexpr auto
-make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensors(std::integer_sequence<axes_t, axes...> dims,
                      auto &&uout_exts_tuple, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return make_reduced_tensors<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<decltype(uout_exts_tuple)>(uout_exts_tuple),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});

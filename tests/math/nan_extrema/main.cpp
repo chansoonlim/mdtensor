@@ -34,7 +34,7 @@ namespace md = mdtensor;
 template <typename T, std::size_t... shape>
 using Tensor = md::tensor<T, md::extents<std::size_t, shape...>>;
 
-constexpr auto last = std::integer_sequence<int, -1>{};
+constexpr auto last = md::axes<-1>{};
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
 // Check the IEEE binary64 representation independently of the library, even
@@ -80,7 +80,7 @@ TEST(NanExtrema, ExtendedPrecisionAcceptsNumericValuesAfterNaN) {
 
 TEST(NanExtrema, MultipleAxesKeepInfinitiesAndSkipNaNs) {
     constexpr auto inf = std::numeric_limits<double>::infinity();
-    constexpr auto axes = std::integer_sequence<int, 0, -1>{};
+    constexpr auto axes = md::axes<0, -1>{};
     constexpr Tensor<double, 2, 2, 2> x{
         {missing, -inf, missing, missing, inf, 4., missing, missing}};
     constexpr auto hi = md::nanmax(x, axes);
@@ -126,7 +126,7 @@ TEST(NanExtrema, EmptyAxisAndNoOutputSlices) {
     EXPECT_TRUE(nan_bits(md::nanmax(x, missing)));
     EXPECT_TRUE(nan_bits(md::nanmin(x, missing)));
 
-    constexpr auto first = std::index_sequence<0>{};
+    constexpr auto first = md::axes<0>{};
     EXPECT_EQ(md::nanmax(x, first).extent(0), 0u);
     EXPECT_EQ(md::nanmin(x, first).extent(0), 0u);
 
@@ -192,7 +192,7 @@ TEST(NanExtrema, RejectsMaskThatWouldExpandInputBeforeWriting) {
 
 TEST(NanExtrema, BroadcastMaskSurvivesInitialWriteToSameBuffer) {
     const Tensor<double, 2, 2> x{{2., -5., 4., -8.}};
-    constexpr auto first = std::index_sequence<0>{};
+    constexpr auto first = md::axes<0>{};
     Tensor<double, 2> hi{{1., 0.}}, lo{{0., 1.}};
     static_cast<void>(md::nanmax(x, first, hi, 0., hi));
     static_cast<void>(md::nanmin(x, first, lo, 0., lo));

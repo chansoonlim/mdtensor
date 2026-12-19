@@ -126,7 +126,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
-    return sum<dtype, false, backend, mode>(in, std::index_sequence<>{},
+    return sum<dtype, false, backend, mode>(in, axes<>{},
                                             std::nullopt, initial, where);
 }
 

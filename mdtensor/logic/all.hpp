@@ -19,7 +19,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
           std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto all(auto &&in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  where_t &&where = where_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -44,8 +44,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
     } else {
         auto out_md = core::resolve_reduced_output<bool, keepdims>(
-            core::forward_output<out_t>(out),
-            std::integer_sequence<axes_t, axes...>{},
+            core::forward_output<out_t>(out), dims,
             core::extents<std::uint8_t>{}, in_mds);
 
         // Initialize only after reduce_masked has staged overlapping inputs
@@ -55,7 +54,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             [](const auto &in_u, auto &out_u, const auto &where_u) {
                 ufunc::logical_and_ufunc(in_u, out_u, out_u, where_u);
             },
-            std::integer_sequence<axes_t, axes...>{},
+            dims,
             std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
             where_mds);
 
@@ -70,7 +69,7 @@ template <core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr bool all(auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
     return all<false, backend, mode>(
-        std::forward<decltype(in)>(in), std::index_sequence<>{}, std::nullopt,
+        std::forward<decltype(in)>(in), axes<>{}, std::nullopt,
         std::forward<decltype(where)>(where));
 }
 

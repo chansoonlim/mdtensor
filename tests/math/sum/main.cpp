@@ -70,7 +70,7 @@ TEST(run_time, 4) {
 
     const auto a =
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
-    const auto b = md::sum(a, std::index_sequence<0>{});
+    const auto b = md::sum(a, md::axes<0>{});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type,
                                  default_int_sum_t>);
@@ -85,7 +85,7 @@ TEST(run_time, 5) {
 
     const auto a =
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
-    const auto b = md::sum(a, std::index_sequence<1>{});
+    const auto b = md::sum(a, md::axes<1>{});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type,
                                  default_int_sum_t>);
@@ -102,7 +102,7 @@ TEST(run_time, 6) {
         {0, 1, std::numeric_limits<value_t>::quiet_NaN(), 5},
         md::dims<2>{2, 2}};
     const auto b =
-        md::sum(a, std::index_sequence<1>{}, std::nullopt, 0,
+        md::sum(a, md::axes<1>{}, std::nullopt, 0,
                 md::tensor<bool, md::dims<1>>{{false, true}, md::dims<1>{2}});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
@@ -181,7 +181,7 @@ TEST(compile_time, 4) {
 
     constexpr auto a =
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
-    constexpr auto b = md::sum(a, std::index_sequence<0>{});
+    constexpr auto b = md::sum(a, md::axes<0>{});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type,
                                  default_int_sum_t>);
@@ -196,7 +196,7 @@ TEST(compile_time, 5) {
 
     constexpr auto a =
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
-    constexpr auto b = md::sum(a, std::index_sequence<1>{});
+    constexpr auto b = md::sum(a, md::axes<1>{});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type,
                                  default_int_sum_t>);
@@ -212,7 +212,7 @@ TEST(compile_time, 6) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 2, 2>>{
         {0, 1, std::numeric_limits<value_t>::quiet_NaN(), 5}};
     constexpr auto b =
-        md::sum(a, std::index_sequence<1>{}, std::nullopt, 0,
+        md::sum(a, md::axes<1>{}, std::nullopt, 0,
                 md::tensor<bool, md::extents<index_t, 2>>{{false, true}});
 
     static_assert(std::is_same_v<typename decltype(b)::value_type, value_t>);
@@ -252,12 +252,43 @@ namespace {
 template <typename T, std::size_t... shape>
 using Fixed = md::tensor<T, md::extents<std::size_t, shape...>>;
 
-constexpr auto last = std::integer_sequence<int, -1>{};
+constexpr auto last = md::axes<-1>{};
 
 template <typename Dtype, typename Input, typename Output>
 concept CanSumInto = requires(const Input &x, Output &&out) {
     md::sum<Dtype>(x, last, std::forward<Output>(out));
 };
+
+TEST(SumAxes, DistinguishesAxesFromInitial) {
+    static_assert(std::is_same_v<md::axes<>, std::integer_sequence<int>>);
+    static_assert(std::is_same_v<md::axes<0, -1>,
+                                 std::integer_sequence<int, 0, -1>>);
+
+    constexpr Fixed<std::int32_t, 2, 3> x{{1, 2, 3, 4, 5, 6}};
+    static_assert(md::sum(x, 1) == 22);
+    static_assert(md::sum(x, md::axes<>{}) == md::sum(x));
+    constexpr auto rows = md::sum(x, md::axes<1>{});
+    static_assert(rows(0) == 6 && rows(1) == 15);
+    STATIC_ASSERT_MD_EQ(rows, md::sum(x, md::axes<-1>{}));
+
+    // Preserve standard sequences with index types other than int.
+    STATIC_ASSERT_MD_EQ(rows, md::sum(x, std::index_sequence<1>{}));
+    STATIC_ASSERT_MD_EQ(rows, md::sum(x, std::integer_sequence<long, -1>{}));
+}
+
+TEST(SumAxes, MixedAxesKeepStaticShape) {
+    // NumPy 2.3.5, np.sum(x, axis=(0, -1), keepdims=True), x.dtype=int32.
+    constexpr Fixed<std::int32_t, 2, 2, 2> x{{1, 2, 3, 4, 5, 6, 7, 8}};
+    constexpr auto y = md::sum<void, true>(x, md::axes<0, -1>{});
+    static_assert(std::is_same_v<typename decltype(y)::extents_type,
+                                 md::extents<std::size_t, 1, 2, 1>>);
+    static_assert(y(0, 0, 0) == 14 && y(0, 1, 0) == 22);
+
+    const md::tensor<std::int32_t, md::dims<3>> dynamic{
+        {1, 2, 3, 4, 5, 6, 7, 8}, 2, 2, 2};
+    const auto result = md::sum<void, true>(dynamic, md::axes<-1, 0>{});
+    EXPECT_MD_EQ(result, y);
+}
 
 TEST(SumDtype, OutputMustAcceptTheAccumulator) {
     using Bytes = Fixed<std::int8_t, 3>;

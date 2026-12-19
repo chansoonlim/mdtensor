@@ -63,7 +63,7 @@ TEST(BooleanCreation, NormalizesFillValuesWithWiderOutput) {
 TEST(BooleanCreation, NormalizesInitialEvenOnFullyMaskedSlices) {
     const auto x = md::zeros<bool>(md::dims<2>{2, 2});
     const md::tensor<bool, md::dims<2>> mask{{false, false, true, false}, 2, 2};
-    const auto axis = std::index_sequence<1>{};
+    const auto axis = md::axes<1>{};
     Row out{};
     static_cast<void>(md::sum<bool>(x, axis, out, 2, mask));
     EXPECT_MD_EQ(out, (Row{{1, 1}}));

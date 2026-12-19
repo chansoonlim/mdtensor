@@ -29,8 +29,8 @@ namespace {
 namespace md = mdtensor;
 using Row = md::tensor<bool, md::extents<std::size_t, 2>>;
 using Matrix = md::tensor<bool, md::extents<std::size_t, 2, 2>>;
-constexpr auto along_rows = std::index_sequence<0>{};
-constexpr auto along_cols = std::index_sequence<1>{};
+constexpr auto along_rows = md::axes<0>{};
+constexpr auto along_cols = md::axes<1>{};
 
 TEST(BooleanReduction, EmptyInputsAndScalarMasks) {
     constexpr md::tensor<double, md::extents<std::size_t, 0>> empty{};

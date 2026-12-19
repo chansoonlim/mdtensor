@@ -28,7 +28,7 @@
 namespace {
 namespace md = mdtensor;
 using Count = std::intptr_t;
-constexpr auto axis = std::index_sequence<1>{};
+constexpr auto axis = md::axes<1>{};
 
 TEST(BoolCount, ScalarAndStaticDynamicParity) {
     static_assert(std::is_same_v<decltype(md::sum(true)), Count>);

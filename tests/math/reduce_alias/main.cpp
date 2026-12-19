@@ -35,7 +35,7 @@ namespace md = mdtensor;
 template <typename T, std::size_t... shape>
 using tensor = md::tensor<T, md::extents<std::size_t, shape...>>;
 
-constexpr auto rows = std::index_sequence<0>{};
+constexpr auto rows = md::axes<0>{};
 
 TEST(ReduceAlias, SumIntoUnreadRow) {
     tensor<int, 2, 2> a{{1, 2, 3, 4}};
@@ -70,22 +70,22 @@ TEST(ReduceAlias, StridedKeepdims) {
     auto out =
         md::submdspan(a, md::slice<1, 2>{}, md::full_extent, md::slice<1, 2>{});
 
-    static_cast<void>(md::sum<int, true>(a, std::index_sequence<0, 2>{}, out));
+    static_cast<void>(md::sum<int, true>(a, md::axes<0, 2>{}, out));
 
     EXPECT_MD_EQ(out, (tensor<int, 1, 2, 1>{{14, 22}}));
 }
 
 TEST(ReduceAlias, FullReductionIntoLastElement) {
     tensor<int, 3> a{{1, 2, 4}};
-    static_cast<void>(md::sum<int>(a, std::index_sequence<>{}, a(2)));
+    static_cast<void>(md::sum<int>(a, md::axes<>{}, a(2)));
     EXPECT_EQ(a(2), 7);
 
     tensor<bool, 2> b{{false, true}};
-    static_cast<void>(md::all(b, std::index_sequence<>{}, b(1)));
+    static_cast<void>(md::all(b, md::axes<>{}, b(1)));
     EXPECT_FALSE(b(1));
 
     tensor<bool, 2> c{{true, false}};
-    static_cast<void>(md::any(c, std::index_sequence<>{}, c(1)));
+    static_cast<void>(md::any(c, md::axes<>{}, c(1)));
     EXPECT_TRUE(c(1));
 }
 

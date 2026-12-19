@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "base/base.hpp"
 #include "broadcast/broadcast.hpp"
 #include "manipulation/manipulation.hpp"
@@ -78,6 +80,8 @@ using dextents = core::dextents<IndexType, Rank>;
 
 template <std::size_t Rank, class IndexType = std::size_t>
 using dims = core::dims<Rank, IndexType>;
+
+template <int... Is> using axes = std::integer_sequence<int, Is...>;
 
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = core::stdex::layout_right,

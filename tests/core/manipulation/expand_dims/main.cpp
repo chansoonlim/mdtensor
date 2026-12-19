@@ -30,7 +30,7 @@ TEST(run_time, 1) {
 
     const auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
-    const auto y = md::core::expand_dims<0>(x);
+    const auto y = md::core::expand_dims(x, md::axes<0>{});
 
     const md::core::tensor<value_t, md::core::extents<index_t, 1, 2>> expected{
         {1, 2}};
@@ -43,7 +43,7 @@ TEST(run_time, 2) {
 
     const auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
-    const auto y = md::core::expand_dims<1>(x);
+    const auto y = md::core::expand_dims(x, md::axes<1>{});
 
     const md::core::tensor<value_t, md::core::extents<index_t, 2, 1>> expected{
         {1, 2}};
@@ -56,7 +56,7 @@ TEST(run_time, 3) {
 
     const auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
-    const auto y = md::core::expand_dims<0, 1>(x);
+    const auto y = md::core::expand_dims(x, md::axes<0, 1>{});
 
     const auto expected =
         md::core::tensor<value_t, md::core::extents<index_t, 1, 1, 2>>{{1, 2}};
@@ -69,7 +69,7 @@ TEST(run_time, 4) {
 
     const auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
-    const auto y = md::core::expand_dims<2, 0>(x);
+    const auto y = md::core::expand_dims(x, md::axes<2, 0>{});
 
     const auto expected =
         md::core::tensor<value_t, md::core::extents<index_t, 1, 2, 1>>{{1, 2}};
@@ -191,7 +191,7 @@ concept CanExpand = requires(T &&x) {
 
 template <typename T>
 concept CanExpandSequence = requires(T &&x) {
-    md::expand_dims(std::forward<T>(x), std::index_sequence<0>{});
+    md::expand_dims(std::forward<T>(x), md::axes<0>{});
 };
 
 static_assert(CanExpand<Matrix &> && CanExpandSequence<const Matrix &>);
@@ -201,12 +201,20 @@ static_assert(!CanExpand<int> && !CanExpandSequence<int>);
 constexpr bool expand_transpose() {
     // NumPy 2.3.5: np.expand_dims(x.T, axis=(-1, 0)) for int32 x of shape (2,3).
     Matrix x{{1, 2, 3, 4, 5, 6}};
-    auto y = md::expand_dims<-1, 0>(md::transpose(x));
+    auto y = md::expand_dims(md::transpose(x), md::axes<-1, 0>{});
     using shape = md::extents<std::size_t, 1, 3, 2, 1>;
     static_assert(std::is_same_v<typename decltype(y)::extents_type, shape>);
     y(0, 2, 1, 0) = 42;
     return y.stride(1) == 1 && y.stride(2) == 3 && x(1, 2) == 42 &&
            &y(0, 0, 1, 0) == &x(1, 0);
+}
+
+TEST(ExpandDims, EmptyAxesPreserveView) {
+    Matrix x{{1, 2, 3, 4, 5, 6}};
+    const auto y = md::expand_dims(x, md::axes<>{});
+    static_assert(std::is_same_v<typename decltype(y)::extents_type,
+                                 typename Matrix::extents_type>);
+    EXPECT_EQ(&y(1, 2), &x(1, 2));
 }
 
 TEST(ExpandDims, TransposeSharesStorage) {
@@ -217,7 +225,7 @@ TEST(ExpandDims, TransposeSharesStorage) {
 TEST(ExpandDims, StridedColumnRetainsDynamicExtent) {
     md::tensor<int, md::dims<2>> x{{1, 2, 3, 4, 5, 6}, 2, 3};
     const auto col = md::submdspan(x, md::full_extent, 1);
-    auto y = md::expand_dims(col, std::integer_sequence<int, -1, 0>{});
+    auto y = md::expand_dims(col, md::axes<-1, 0>{});
     using shape = md::extents<std::size_t, 1, md::dyn, 1>;
     static_assert(std::is_same_v<typename decltype(y)::extents_type, shape>);
     EXPECT_EQ(y.extent(1), 2u);
