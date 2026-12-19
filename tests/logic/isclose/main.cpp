@@ -286,7 +286,7 @@ TEST(IsCloseInteger, MixedSignsAndExtremeValues) {
     constexpr auto hi = std::numeric_limits<std::uint64_t>::max();
     constexpr auto lo = std::numeric_limits<std::int64_t>::lowest();
     static_assert(!md::isclose(std::numeric_limits<unsigned>::max(), -1));
-    static_assert(!md::isclose(hi, hi - 1, 0., 0.));
+    static_assert(md::isclose(hi, hi - 1, 0., 0.));
     static_assert(md::isclose(hi, hi - 1, 0., 1.));
     static_assert(!md::isclose(lo, hi, 0u, hi));
     static_assert(md::isclose(lo, hi, 2u, 0u));
@@ -300,23 +300,28 @@ TEST(IsClose, MixedIntegerAndFloatingPoint) {
     static_assert(!md::isclose(x, 0x1p24f, 0., 0.));
     static_assert(!md::isclose(0x1p24f, x, 0., 0.5));
     static_assert(md::isclose(x, 0x1p24f, 0., 1.));
-    static_assert(!md::isclose(y, 0x1p53, 0., 0.));
-    static_assert(!md::isclose(0x1p53, y, 0., 0.5));
+    static_assert(md::isclose(y, 0x1p53, 0., 0.));
+    static_assert(md::isclose(0x1p53, y, 0., 0.5));
     static_assert(md::isclose(y, 0x1p53, 0., 1.));
 }
 
 TEST(IsCloseInteger, FloatingToleranceAtIntegerBoundary) {
     constexpr auto n = std::int64_t{1} << 53;
     constexpr auto hi = std::numeric_limits<std::uint64_t>::max();
-    static_assert(!md::isclose(n + 1, 0, 0, n));
-    static_assert(!md::isclose(n + 1, 0, 0., n));
-    static_assert(!md::isclose(n + 1, 0, 0., 0x1p53));
+    // NumPy converts the reference to float64 even at zero tolerance.
+    static_assert(!md::array_equal(n + 1, n));
+    static_assert(md::isclose(n + 1, n, 0, 0));
+    static_assert(!md::isclose(n + 2, n, 0, 0));
+    static_assert(md::isclose(n + 1, 0, 0, n));
+    static_assert(!md::isclose(n + 2, 0, 0, n));
+    static_assert(md::isclose(n + 1, 0, 0., n));
+    static_assert(md::isclose(n + 1, 0, 0., 0x1p53));
     static_assert(md::isclose(n, 0, 0., 0x1p53));
-    static_assert(!md::isclose(hi, -1, 0., hi));
+    static_assert(md::isclose(hi, -1, 0., hi));
     static_assert(md::isclose(hi - 1, -1, 0., hi));
-    static_assert(!md::isclose(hi, -2, 0., 0x1p64));
-    static_assert(!md::isclose(-1, 0x1p53, 0., n));
-    static_assert(!md::isclose(hi, 0x1p64, 0., 0.5));
+    static_assert(md::isclose(hi, -2, 0., 0x1p64));
+    static_assert(md::isclose(-1, 0x1p53, 0., n));
+    static_assert(md::isclose(hi, 0x1p64, 0., 0.5));
     static_assert(md::isclose(hi, 0x1p64, 0., 1.));
 }
 
@@ -324,17 +329,64 @@ TEST(IsCloseInteger, RelativeToleranceAtIntegerBoundary) {
     constexpr auto n = std::numeric_limits<std::int64_t>::max() - 2;
     constexpr auto x = static_cast<std::uint64_t>(n) * 2 + 1;
     // Distance exceeds 3*n by one, even though both round to the same value.
-    static_assert(!md::isclose(x, -n, 3, 0));
-    static_assert(!md::isclose(x, -n, 3., 0.));
+    static_assert(md::isclose(x, -n, 3, 0));
+    static_assert(md::isclose(x, -n, 3., 0.));
     static_assert(md::isclose(x, -n, 3., 1.));
-    static_assert(!md::isclose(-(n / 2) - 1, n, 1.5, 0.));
+    static_assert(md::isclose(-(n / 2) - 1, n, 1.5, 0.));
 
     // The stored double 0.3 is just below 3/10. Multiplication alone
     // rounds the threshold up to the observed integer distance.
     constexpr std::int64_t ref = 2950741774321840LL;
     constexpr std::int64_t val = 2065519242025288LL;
-    static_assert(!md::isclose(val, ref, 0.3, 0.));
-    EXPECT_FALSE(md::isclose(val, ref, 0.3, 0.));
+    static_assert(md::isclose(val, ref, 0.3, 0.));
+    EXPECT_TRUE(md::isclose(val, ref, 0.3, 0.));
+}
+
+TEST(IsClose, RoundedDistanceAndRelativeTolerance) {
+    static_assert(md::isclose(7, 10., 0.3, 0.));
+    static_assert(md::isclose(7., 10., 0.3, 0.));
+    static_assert(!md::isclose(10., 7, 0.3, 0.));
+    static_assert(md::isclose(std::int64_t{3000000000}, -1e-8, 0., 3e9));
+    static_assert(md::isclose(std::uint32_t{3000000000}, -1e-8, 0., 3e9));
+    // The float32 subtraction rounds before comparison with a double.
+    static_assert(md::isclose(-1.f, 0x1p24f, 0., 0x1p24));
+}
+
+TEST(IsClose, SeparateMultiplyAndAdd) {
+    // A fused multiply-add would round the threshold down to 0.6.
+    volatile double ref = 3.;
+    const double y = ref;
+    EXPECT_TRUE(md::isclose(2.4, y, 0.1, 0.3));
+    EXPECT_FALSE(md::isclose(2.4, y, 0., 0.6));
+}
+
+TEST(IsClose, InfiniteReference) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    static_assert(md::isclose(inf, inf));
+    static_assert(!md::isclose(-inf, inf));
+    static_assert(!md::isclose(1, inf));
+    static_assert(!md::isclose(inf, 1));
+}
+
+TEST(IsClose, Float32DefaultTolerances) {
+    // NumPy's default tolerances follow a float32 reference.
+    static_assert(md::isclose(25.176252f, 25.176f));
+    static_assert(!md::isclose(25.176252f, 25.176f, 1e-5, 1e-8));
+}
+
+TEST(IsClose, BroadcastToleranceDtypes) {
+    using column = md::extents<std::size_t, 2, 1>;
+    using row = md::extents<std::size_t, 2>;
+    using result = md::tensor<bool, md::extents<std::size_t, 2, 2>>;
+    // Multiplying 0.7f by 10.f rounds to 7 in float32, just below 7 in double.
+    const auto r = md::tensor<float, column>{{0.7f, 0.5f}};
+    const auto t = md::tensor<double, row>{{0., 2.}};
+    const auto r64 = md::tensor<double, column>{{0.7f, 0.5f}};
+    const auto t32 = md::tensor<float, row>{{0.f, 2.f}};
+    EXPECT_TRUE(md::array_equal(md::isclose(3.f, 10.f, r, t),
+                                result{{true, true, false, true}}));
+    EXPECT_TRUE(md::array_equal(md::isclose(3.f, 10.f, r64, t32),
+                                result{{false, true, false, true}}));
 }
 
 TEST(IsClose, BroadcastInputsToOutput) {

@@ -119,12 +119,17 @@ TEST(compile_time, mixed_integer_float) {
     constexpr auto umax = std::numeric_limits<std::uint64_t>::max();
     constexpr auto n = std::int64_t{1} << 53;
 
+    // NumPy compares integers exactly, even for int64 and uint64.
+    static_assert(both(n + 1, std::uint64_t{n}, order::greater));
+
+    // int32 + float32 and int64 + float64 both promote to float64.
     static_assert(both(std::int32_t{16777217}, 0x1p24f, order::greater));
-    static_assert(both(n + 1, 0x1p53, order::greater));
-    static_assert(both(-n - 1, -0x1p53, order::less));
+    static_assert(both(n + 1, 0x1p53, order::equivalent));
+    static_assert(both(-n - 1, -0x1p53, order::equivalent));
+    static_assert(both(n + 2, 0x1p53, order::greater));
     static_assert(both(lo, -0x1p63, order::equivalent));
-    static_assert(both(hi, 0x1p63, order::less));
-    static_assert(both(umax, 0x1p64, order::less));
+    static_assert(both(hi, 0x1p63, order::equivalent));
+    static_assert(both(umax, 0x1p64, order::equivalent));
     static_assert(both(0u, -0., order::equivalent));
     static_assert(both(0u, -0.5, order::greater));
     static_assert(both(-1, -1.5, order::greater));

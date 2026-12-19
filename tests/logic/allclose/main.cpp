@@ -151,10 +151,19 @@ TEST(AllClose, MixedIntegerAndFloatingPoint) {
     constexpr auto n = std::int64_t{1} << 53;
     const auto x = md::tensor<std::int64_t, md::dims<1>>{
         {n, n + 1}, md::dims<1>{2}};
-    EXPECT_FALSE(md::allclose(x, 0x1p53, 0., 0.));
-    EXPECT_FALSE(md::allclose(0x1p53, x, 0., 0.5));
+    EXPECT_TRUE(md::allclose(x, n, 0, 0));
+    EXPECT_FALSE(md::allclose(x, n + 2, 0, 0));
+    EXPECT_TRUE(md::allclose(x, 0x1p53, 0., 0.));
+    EXPECT_TRUE(md::allclose(0x1p53, x, 0., 0.5));
     EXPECT_TRUE(md::allclose(x, 0x1p53, 0., 1.));
-    EXPECT_FALSE(md::allclose(x, 0, 0, n));
-    EXPECT_FALSE(md::allclose(x, 0, 0., n));
-    EXPECT_FALSE(md::allclose(x, 0, 0., 0x1p53));
+    EXPECT_TRUE(md::allclose(x, 0, 0, n));
+    EXPECT_TRUE(md::allclose(x, 0, 0., n));
+    EXPECT_TRUE(md::allclose(x, 0, 0., 0x1p53));
+}
+
+TEST(AllClose, Float32DefaultTolerances) {
+    constexpr auto a = md::tensor<float, md::extents<std::size_t, 2>>{
+        {25.176f, 25.176252f}};
+    static_assert(md::allclose(a, 25.176f));
+    static_assert(!md::allclose(a, 25.176f, 1e-5, 1e-8));
 }

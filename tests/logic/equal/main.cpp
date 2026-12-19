@@ -87,3 +87,19 @@ TEST(run_time, mixed_tensor_comparisons) {
     EXPECT_TRUE(md::greater(a, b)(1));
     EXPECT_TRUE((a > b)(1));
 }
+
+TEST(run_time, numpy_float64_rounding) {
+    using namespace md::operators;
+    using shape = md::extents<std::size_t, 2>;
+    constexpr auto n = std::int64_t{1} << 53;
+    const md::tensor<std::int64_t, shape> a{{n, n + 1}};
+    const md::tensor<double, shape> b{{0x1p53, 0x1p53}};
+    const md::tensor<bool, shape> expected{{true, true}};
+
+    EXPECT_TRUE(md::array_equal(md::equal(a, b), expected));
+    EXPECT_TRUE(md::array_equal(b == a, expected));
+    EXPECT_TRUE(md::array_equal(a, b));
+    EXPECT_TRUE(md::array_equiv(0x1p53, a));
+    EXPECT_FALSE(md::greater(a, b)(1));
+    EXPECT_FALSE((a > 0x1p53)(1));
+}
