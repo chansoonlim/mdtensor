@@ -20,9 +20,15 @@ constexpr void eye_ufunc(auto &&out, const int &k) {
 
     using index_t = typename decltype(out_mds)::index_type;
 
+    // Compare nonnegative distances. Neither i + k nor -INT_MIN is safe.
+    const auto offset = k < 0 ? static_cast<unsigned>(-(k + 1)) + 1u
+                              : static_cast<unsigned>(k);
     for (index_t i = 0; i < out_mds.extent(0); i++) {
         for (index_t j = 0; j < out_mds.extent(1); j++) {
-            out_mds(i, j) = (i + k == j) ? 1 : 0;
+            const bool on_diagonal =
+                k < 0 ? i >= j && core::cmp_equal(i - j, offset)
+                      : j >= i && core::cmp_equal(j - i, offset);
+            out_mds(i, j) = on_diagonal ? 1 : 0;
         }
     }
 }
@@ -58,16 +64,10 @@ template <core::arithmetic value_t = std::int8_t,
         return out_md;
 
     } else {
-        if (shape < shape_t{0}) {
-            throw std::invalid_argument("exts must be non-negative");
-        }
-
-        using index_t = std::make_unsigned_t<shape_t>;
-
-        return eye<value_t, backend>(
-            core::dextents<index_t, 2>{static_cast<index_t>(shape),
-                                       static_cast<index_t>(shape)},
-            k, std::forward<out_t>(out));
+        // Only the inferred square may widen the caller's index type.
+        const auto side = core::to_extents(shape);
+        return eye<value_t, backend>(core::compose_extents(side, side), k,
+                                     std::forward<out_t>(out));
     }
 }
 

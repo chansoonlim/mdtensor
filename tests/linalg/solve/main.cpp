@@ -119,4 +119,39 @@ TEST(Solve, RejectsUnrepresentableSolutionsPerBatch) {
     }
 }
 
+TEST(Solve, RankIsIndependentOfTheRightHandSide) {
+    // NumPy 2.3.5 raises LinAlgError. Four times row 3 equals three times
+    // row 2, even though unscaled double LU left a nonzero final pivot.
+    constexpr Fixed<float, 3, 3> a{{5, 6, 6, 4, 4, 0, 3, 3, 0}};
+    constexpr Fixed<float, 3> inconsistent{{0, 1, 0}};
+    static_assert(!md::linalg::solve(a, inconsistent).second);
+    for (const auto &b : {inconsistent, Fixed<float, 3>{{5, 4, 3}},
+                          Fixed<float, 3>{{0, 0, 0}}}) {
+        EXPECT_FALSE(md::linalg::solve(a, b).second);
+        EXPECT_FALSE(md::linalg::solve<double>(a, b).second);
+    }
+}
+
+TEST(Solve, RowScalingPreservesIndependentEquationsPerBatch) {
+    // A single float epsilon times the matrix maximum rejects batch 0.
+    const Fixed<float, 3, 2, 2> a{{1, 0, 0, 1.e-8f,
+                                    1, 1, 2, 2,
+                                    0, 1, 1.e-8f, 0}};
+    Fixed<float, 2> b{{1, 1.e-8f}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok(0) && !ok(1) && ok(2));
+    for (auto i : {0, 2}) {
+        EXPECT_FLOAT_EQ(x(i, 0), 1.f);
+        EXPECT_FLOAT_EQ(x(i, 1), 1.f);
+    }
+
+    // Small but resolvable pivot after equilibration.
+    const Fixed<double, 2, 2> near{{1., 1., 1., 1. + 0x1p-36}};
+    const Fixed<double, 2> column{{1., 1. + 0x1p-36}};
+    const auto [y, valid] = md::linalg::solve(near, column);
+    ASSERT_TRUE(valid);
+    EXPECT_EQ(y(0), 0.);
+    EXPECT_EQ(y(1), 1.);
+}
+
 } // namespace

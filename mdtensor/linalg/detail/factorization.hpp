@@ -9,9 +9,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
-#include <limits>
 #include <type_traits>
+#include <utility>
 
 #include "../../core/core.hpp"
 
@@ -54,32 +55,42 @@ using factorization_type_t =
     std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
                        double, core::calc_type_t<dtype, Ts...>>;
 
-// Scale each matrix separately. Use the largest entry rather than a row
-// sum so scaling a well-conditioned matrix cannot overflow the norm.
 template <core::floating_c T>
-[[nodiscard]] constexpr T pivot_tolerance(const auto &a) {
-    using limits = std::numeric_limits<T>;
-    using index_t = typename std::remove_cvref_t<decltype(a)>::index_type;
-    T scale{};
-    for (index_t i = 0; i < a.extent(0); i++) {
-        for (index_t j = 0; j < a.extent(1); j++) {
-            const T x = static_cast<T>(a(i, j));
-            const T mag = x < 0 ? -x : x;
-            if (!(mag <= limits::max())) {
-                return limits::max();
+[[nodiscard]] constexpr T magnitude(T value) {
+    return value < 0 ? -value : value;
+}
+
+// Partial pivoting with L below the diagonal and U on and above it.
+// Public LU uses unscaled rows. Solvers equilibrate their private copy
+// first and move the row scales with the permutation.
+constexpr void factor_lu(auto &lu, auto &rows) {
+    using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
+    const index_t m = lu.extent(0), n = lu.extent(1);
+    for (index_t i = 0; i < std::min(m, n); ++i) {
+        index_t pivot = i;
+        for (index_t j = i + 1; j < m; ++j) {
+            if (magnitude(lu(j, i)) > magnitude(lu(pivot, i))) {
+                pivot = j;
             }
-            if (mag > scale) {
-                scale = mag;
+        }
+        if (pivot != i) {
+            for (index_t j = 0; j < n; ++j) {
+                std::swap(lu(i, j), lu(pivot, j));
+            }
+            std::swap(rows(i), rows(pivot));
+        }
+        if (lu(i, i) == 0) {
+            continue;
+        }
+
+        for (index_t j = i + 1; j < m; ++j) {
+            lu(j, i) /= lu(i, i);
+            const auto multiplier = lu(j, i);
+            for (index_t k = i + 1; k < n; ++k) {
+                lu(j, k) -= multiplier * lu(i, k);
             }
         }
     }
-    return (static_cast<T>(a.extent(0)) * limits::epsilon()) * scale;
-}
-
-template <core::floating_c T>
-[[nodiscard]] constexpr bool usable_pivot(T x, T tolerance) {
-    const T mag = x < 0 ? -x : x;
-    return mag > tolerance && mag <= std::numeric_limits<T>::max();
 }
 
 } // namespace mdtensor::linalg::detail

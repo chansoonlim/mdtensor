@@ -11,13 +11,7 @@
 
 #include <utility>
 
-#include "../creation/copy.hpp"
-#include "../creation/empty_like.hpp"
-#include "../creation/eye.hpp"
-#include "../manipulation/copyto.hpp"
-#include "../math/absolute.hpp"
-
-#include "detail/factorization.hpp"
+#include "detail/solve.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
@@ -28,75 +22,9 @@ template <core::floating_c calc_t>
     const auto out_mds =
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
-    if constexpr (!std::same_as<calc_t,
-                                typename decltype(out_mds)::value_type>) {
-        auto tmp = empty_like<calc_t>(out_mds);
-        if (!inv_ufunc_native<calc_t>(in_mds, tmp)) {
-            return false;
-        }
-
-        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(out_mds,
-                                                                       tmp);
-
-        return true;
-    }
-
-    using index_t = typename decltype(in_mds)::index_type;
-
-    auto in_copy = copy<calc_t>(in_mds);
-    const auto tolerance = detail::pivot_tolerance<calc_t>(in_copy);
-    static_cast<void>(eye<calc_t>(out_mds.extents(), 0, out_mds));
-
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        index_t pivot_row = i;
-        auto max_abs = absolute(in_copy(i, i));
-
-        for (index_t row = i + 1; row < in_mds.extent(0); row++) {
-            const auto candidate = absolute(in_copy(row, i));
-
-            if (candidate > max_abs) {
-                max_abs = candidate;
-                pivot_row = row;
-            }
-        }
-
-        if (!detail::usable_pivot(max_abs, tolerance)) {
-            return false;
-        }
-
-        if (pivot_row != i) {
-            for (index_t j = 0; j < in_mds.extent(0); j++) {
-                std::swap(in_copy(i, j), in_copy(pivot_row, j));
-                std::swap(out_mds(i, j), out_mds(pivot_row, j));
-            }
-        }
-
-        const auto pivot = in_copy(i, i);
-
-        for (index_t j = 0; j < in_mds.extent(0); j++) {
-            in_copy(i, j) /= pivot;
-            out_mds(i, j) /= pivot;
-        }
-
-        for (index_t j = 0; j < in_mds.extent(0); j++) {
-            if (i == j) {
-                continue;
-            }
-
-            const auto factor = in_copy(j, i);
-
-            if (factor == 0) {
-                continue;
-            }
-
-            for (index_t k = 0; k < in_mds.extent(0); k++) {
-                in_copy(j, k) -= factor * in_copy(i, k);
-                out_mds(j, k) -= factor * out_mds(i, k);
-            }
-        }
-    }
-
-    return true;
+    // Generate each column of the identity on demand.
+    return detail::solve_columns<calc_t>(
+        in_mds, out_mds, [](std::size_t i, std::size_t col) { return i == col; });
 }
 
 } // namespace ufunc

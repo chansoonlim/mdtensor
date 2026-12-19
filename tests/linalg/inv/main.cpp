@@ -9,6 +9,9 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cmath>
+#include <limits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -16,6 +19,7 @@
 #include "mdtensor/creation/eye.hpp"
 #include "mdtensor/linalg/inv.hpp"
 #include "mdtensor/linalg/matmul.hpp"
+#include "mdtensor/linalg/solve.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -99,4 +103,55 @@ TEST(compile_time, 3) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 3, 3>>{
         {2, 4, 6, 2, 0, 2, 6, 8, 14}};
     static_assert(!md::linalg::inv(a).second);
+}
+
+TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
+    // NumPy 2.3.5. Both matrices have condition number one. Subnormals
+    // require gradual underflow, which some fast-math environments disable.
+    using M = md::tensor<float, md::extents<std::size_t, 2, 2>>;
+    constexpr auto check = [](float s) {
+        const auto [v, ok] = md::linalg::inv(M{{s, s, -s, s}});
+        const auto ref = static_cast<float>(0.5 / static_cast<double>(s));
+        return ok && v(0, 0) == ref && v(0, 1) == -ref &&
+               v(1, 0) == ref && v(1, 1) == ref;
+    };
+    static_assert(check(2.e-39f) && check(2.e38f));
+
+    const M id{{1.f, 0.f, 0.f, 1.f}};
+    const volatile float tiny = 2.e-39f;
+    const bool flush = static_cast<double>(tiny) == 0.;
+    for (const float scale : {2.e-39f, 2.e38f, 2.e-37f, 2.e37f}) {
+        if (flush && (scale < std::numeric_limits<float>::min() ||
+                      scale > 1.e38f)) {
+            continue;
+        }
+        M a{{scale, scale, -scale, scale}};
+        const auto [solution, solved] = md::linalg::solve(a, id);
+        const auto [inv, valid] = md::linalg::inv(a, a);
+        ASSERT_TRUE(valid && solved);
+        EXPECT_MD_EQ(inv, solution);
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                const double ref = (i == 0 && j == 1 ? -0.5 : 0.5) / scale;
+                EXPECT_TRUE(std::isfinite(inv(i, j)));
+                EXPECT_NEAR(inv(i, j) / ref, 1., 1.e-5);
+            }
+        }
+    }
+}
+
+TEST(Inverse, RejectsSingularNonfiniteAndUnrepresentableResults) {
+    using M = md::tensor<float, md::extents<std::size_t, 3, 3>>;
+    constexpr M singular{{5, 6, 6, 4, 4, 0, 3, 3, 0}};
+    static_assert(!md::linalg::inv(singular).second);
+
+    using limits = std::numeric_limits<float>;
+    const md::tensor<float, md::dims<3>> a(
+        {limits::denorm_min(), limits::quiet_NaN(), limits::infinity(), 2.f},
+        4, 1, 1);
+    auto out = md::empty<double>(a.extents());
+    const auto [inv, valid] = md::linalg::inv(a, out);
+    EXPECT_FALSE(valid(0) || valid(1) || valid(2));
+    ASSERT_TRUE(valid(3));
+    EXPECT_EQ(inv(3, 0, 0), 0.5);
 }

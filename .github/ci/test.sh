@@ -11,8 +11,6 @@ if ! grep -Fxq "Build label: $(<.bazelversion)" <<< "$bazel_info"; then
 fi
 
 args=(
-    test //tests/...
-    -c "$CI_MODE"
     --repository_cache=/ci/downloads/repository
     --repo_contents_cache=/ci/repos
     --disk_cache=/ci/build
@@ -33,4 +31,14 @@ if [[ $CI_HEADERS == single ]]; then
     args+=(--config=single-header)
 fi
 
-bazelisk --output_user_root=/ci/bazel-root "${args[@]}"
+bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
+
+# Run a second, focused pass without replacing the normal IEEE checks.
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
+        --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
+        --test_env=OMP_NUM_THREADS=4 \
+        //tests/creation/{arange,linspace}:main \
+        //tests/linalg/{cholesky,inv,solve}:main \
+        //tests/math/reduction_contract:main
+fi

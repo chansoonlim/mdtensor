@@ -139,7 +139,7 @@ TEST(Cholesky, FloatPivotsNearZeroUseOriginalTriangle) {
     }
 }
 
-TEST(Cholesky, FloatRetryPreservesBatchValidityAndStoragePrecision) {
+TEST(Cholesky, FloatPreservesBatchValidityAndStoragePrecision) {
     using Batch = md::tensor<float, md::dims<3>>;
     const Batch a{{5.f, 3.f, 3.f, 1.8f, 2.f, 3.f, 3.f, 4.5f + 0x1p-21f,
                    2.f, 3.f, 3.f, 4.5f}, 3, 2, 2};
@@ -151,4 +151,37 @@ TEST(Cholesky, FloatRetryPreservesBatchValidityAndStoragePrecision) {
     EXPECT_FALSE(valid(2));
     EXPECT_MD_EQ(valid, ok);
     EXPECT_EQ(view(1, 1, 1), static_cast<double>(ref(1, 1, 1)));
+}
+
+TEST(Cholesky, FloatLeadingFactorsControlTheLastPivot) {
+    // NumPy 2.3.5 float32. Both leading 2x2 determinants are exactly one.
+    // Moving the last diagonal by one float ulp sets det(A) to +/-2^-21.
+    using Matrix = md::tensor<float, md::extents<std::size_t, 3, 3>>;
+    constexpr Matrix neg{{5, 3, 0, 3, 2, 1, 0, 1, 5.f - 0x1p-21f}};
+    constexpr Matrix pos{{2, 3, 1, 3, 5, 0, 1, 0, 5.f + 0x1p-21f}};
+    static_assert(!md::linalg::cholesky(neg).second);
+    constexpr auto ref = md::linalg::cholesky(pos);
+    static_assert(ref.second && ref.first(2, 2) > 0.f);
+    static_assert(std::is_same_v<typename decltype(ref.first)::value_type,
+                                 float>);
+
+    for (bool upper : {false, true}) {
+        Matrix a = pos;
+        a(upper ? 2 : 0, upper ? 0 : 2) = -7; // Unselected triangle.
+        const auto [view, valid] = md::linalg::cholesky(a, upper, a);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(view.data_handle(), a.data());
+        EXPECT_FLOAT_EQ(view(2, 2), 0.00069053395f);
+        EXPECT_EQ(view(upper ? 2 : 0, upper ? 0 : 2), 0.f);
+
+        const md::tensor<float, md::dims<3>> batch{
+            {5, 3, 0, 3, 2, 1, 0, 1, 5.f - 0x1p-21f,
+             2, 3, 1, 3, 5, 0, 1, 0, 5.f + 0x1p-21f,
+             2, 3, 1, 3, 5, 0, 1, 0, 5.f}, 3, 3, 3};
+        const auto [f, ok] = md::linalg::cholesky(batch, upper);
+        EXPECT_FALSE(ok(0));
+        ASSERT_TRUE(ok(1));
+        EXPECT_FALSE(ok(2));
+        EXPECT_FLOAT_EQ(f(1, 2, 2), 0.00069053395f);
+    }
 }

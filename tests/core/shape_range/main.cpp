@@ -109,4 +109,57 @@ TEST(ShapeRange, ValidatesFixedAxesAndSuppliedCapacityBeforeMove) {
                  std::length_error);
     EXPECT_EQ(Strided(map, std::vector<int>(5)).container().size(), 5u);
 }
+
+TEST(ShapeRange, ChecksHeterogeneousAssignmentBeforeMutation) {
+    using Narrow = md::tensor<int, Small>;
+    using Wide = md::tensor<int, md::dims<2>>;
+    Narrow dst{{7}, 1, 1};
+    const Wide too_wide(1, 300);
+    EXPECT_THROW(dst = too_wide, std::length_error);
+    Wide too_large(20, 20);
+    const auto *source = too_large.data();
+    EXPECT_THROW(dst = std::move(too_large), std::length_error);
+    EXPECT_EQ(too_large.data(), source);
+    EXPECT_EQ(too_large.container().size(), 400u);
+    ASSERT_EQ(dst.extent(0), 1);
+    ASSERT_EQ(dst.extent(1), 1);
+    ASSERT_EQ(dst.container().size(), 1u);
+    EXPECT_EQ(dst(0, 0), 7);
+
+    using FixedRows = md::tensor<int, md::extents<std::size_t, 2, md::dyn>>;
+    FixedRows rows(3);
+    EXPECT_THROW(rows = Wide(3, 2), std::invalid_argument);
+    EXPECT_EQ(rows.extent(1), 3u);
+
+    Wide src{{1, 2, 3, 4}, 2, 2};
+    dst = src;
+    EXPECT_EQ(dst(1, 0), 3);
+    EXPECT_NE(dst.data(), src.data());
+    const auto *data = src.data();
+    dst = std::move(src);
+    EXPECT_EQ(dst.data(), data);
+    EXPECT_EQ(dst(1, 1), 4);
+
+    dst = Small{2, 3};
+    EXPECT_EQ(dst.size(), 6);
+    EXPECT_THROW(dst = (Small{20, 20}), std::length_error);
+    EXPECT_EQ(dst.size(), 6);
+}
+
+TEST(ShapeRange, LogicalSizeExcludesPaddingAndSpareStorage) {
+    const md::tensor<int, Small> a(std::vector<int>(256), 2, 2);
+    EXPECT_EQ(a.size(), 4);
+    EXPECT_EQ(a.size(), a.to_mdspan().size());
+    EXPECT_EQ(a.container().size(), 256u);
+    const md::tensor<int, Small> empty(std::vector<int>(8), 2, 0);
+    EXPECT_EQ(empty.size(), 0);
+
+    using E = md::dims<2>;
+    using Strided = md::core::mdarray<int, E, md::core::stdex::layout_stride>;
+    const Strided::mapping_type map{E{2, 2}, std::array<std::size_t, 2>{3, 1}};
+    const Strided padded(map, std::vector<int>(8));
+    EXPECT_EQ(padded.size(), 4u);
+    EXPECT_EQ(padded.mapping().required_span_size(), 5u);
+    EXPECT_EQ(padded.container().size(), 8u);
+}
 } // namespace

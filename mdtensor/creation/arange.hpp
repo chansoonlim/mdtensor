@@ -124,7 +124,9 @@ template <typename A, typename B, typename S>
         return arange_integer_length(qx + qy + carry, rem, d, negative);
 
     } else {
-        using T = core::promote_type_t<A, B, S>;
+        // Subtraction and division are two separate promotions. For
+        // example, uint16 - int16 yields int32 before a float32 step.
+        using T = core::promote_type_t<core::promote_type_t<A, B>, S>;
         using index_limits = std::numeric_limits<std::ptrdiff_t>;
         constexpr auto lower = static_cast<T>(index_limits::min());
         constexpr auto upper = static_cast<T>(index_limits::max());

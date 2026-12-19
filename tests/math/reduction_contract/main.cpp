@@ -22,6 +22,7 @@
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/logic/all.hpp"
 #include "mdtensor/logic/any.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
 #include "mdtensor/math/nanmax.hpp"
@@ -208,5 +209,50 @@ TEST(ReductionContract, EquivalentContiguousSumsUseTheSameBlocks) {
 
     const md::tensor<double, md::dims<2>> empty(md::dims<2>{3, 0});
     EXPECT_MD_EQ(md::sum(empty, last), (Fixed<double, 3>{{0., 0., 0.}}));
+}
+
+TEST(ReductionContract, MaskedSumsUseContiguousSelectedRuns) {
+    // NumPy 2.3.5, float64. Serial accumulation overflows after item three.
+    constexpr Fixed<double, 1, 8> x{{1e308, 0., 1e308, -1e308,
+                                     -1e308, 0., 0., 0.}};
+    constexpr Fixed<bool, 8> all{{1, 1, 1, 1, 1, 1, 1, 1}};
+    constexpr Fixed<bool, 1> repeated{{true}};
+    static_assert(md::sum(x, last, std::nullopt, 0., all)(0) == 0.);
+    EXPECT_EQ(md::sum(x, last, std::nullopt, 0., repeated)(0), 0.);
+
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    const Fixed<double, 10> mixed{{1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.,
+                                   nan, 4.}};
+    const Fixed<bool, 10> use{{1, 1, 1, 1, 1, 1, 1, 1, 0, 1}};
+    EXPECT_EQ(md::sum(mixed, 2., use), 6.);
+
+    // The mask aliases the output across rows. Row zero must not change
+    // the selection of row one.
+    const Fixed<double, 2, 2> values{{0., 4., 3., 2.}};
+    Fixed<double, 2> selected{{1., 0.}};
+    static_cast<void>(md::sum(values, last, selected, 0., selected));
+    EXPECT_MD_EQ(selected, (Fixed<double, 2>{{0., 3.}}));
+}
+
+TEST(ReductionContract, SumsUsePhysicalUnitStride) {
+    // NumPy 2.3.5. A singleton axis does not break a contiguous slice.
+    const Fixed<double, 8, 1> col{{1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.}};
+    const Fixed<double, 2, 1, 4> both{{1e308, 0., 1e308, -1e308,
+                                        -1e308, 0., 0., 0.}};
+    EXPECT_EQ(md::sum(col, md::axes<0>{})(0), 0.);
+    EXPECT_EQ(md::sum(md::transpose(col), last)(0), 0.);
+    EXPECT_EQ((md::sum<void, true>(both, md::axes<0, 2>{})(0, 0, 0)), 0.);
+}
+
+TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
+    // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
+    // the runtime optimizer is allowed to ignore the sign of zero.
+    constexpr auto signs = [](int n) {
+        const auto x = md::full<double>(n, -0.);
+        return std::bit_cast<std::uint64_t>(md::sum(x, -0.)) ==
+                   std::bit_cast<std::uint64_t>(-0.) &&
+               std::bit_cast<std::uint64_t>(md::sum(x)) == 0;
+    };
+    static_assert(signs(0) && signs(1) && signs(8) && signs(129));
 }
 } // namespace

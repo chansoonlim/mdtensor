@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <limits>
 #include <type_traits>
 
 #include "../core/base/checked_cast.hpp"
@@ -45,7 +46,7 @@ template <typename Result, std::floating_point F>
 
 template <typename Result, std::floating_point F, typename Index>
 [[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
-                                               bool endpoint) {
+                                               bool endpoint, bool scale_index) {
     const Index intervals = endpoint ? num - 1 : num;
     const F delta = num == 1 ? F{0} : last - first;
     const F divisor = num == 1 ? F{1} : static_cast<F>(intervals);
@@ -59,10 +60,22 @@ template <typename Result, std::floating_point F, typename Index>
             return linspace_cast<Result>(last);
         }
 
-        // Scale the index before multiplying if the step underflows.
         const F index = static_cast<F>(i);
-        const F offset =
-            step == 0 ? (index / divisor) * delta : index * step;
+        const F offset = [&] {
+            if (!scale_index && step != 0) {
+                return index * step;
+            }
+            // On the zero-step path, replacing division with a rounded
+            // reciprocal can change an integer sample by one.
+            if constexpr (core::integral_c<Result>) {
+                if (!std::is_constant_evaluated()) {
+                    const volatile F denom = divisor;
+                    const volatile F ratio = index / denom;
+                    return ratio * delta;
+                }
+            }
+            return (index / divisor) * delta;
+        }();
 
         // A fused multiply-add can turn an exact sample of zero into a
         // tiny negative number that floors to -1. Round the offset first.
@@ -106,7 +119,8 @@ template <std::int64_t axis = 0, typename dtype = void,
         static_cast<std::size_t>(core::bounding_index(axis, rank));
 
     // Infer interpolation precision from the endpoints. Integer pairs
-    // use double. An explicit dtype controls only the final conversion.
+    // use double. A wider floating dtype can also recover a finite
+    // interval whose length would overflow the endpoint type.
     using calc_t = core::divide_calc_type_t<void, decltype(start_mds),
                                             decltype(stop_mds)>;
     using result_t = core::calc_type_t<dtype, calc_t>;
@@ -133,15 +147,49 @@ template <std::int64_t axis = 0, typename dtype = void,
     }(std::make_index_sequence<rank>{});
 
     const auto num = exts.extent(0);
-    const auto samples = [num, endpoint](const auto &a, const auto &b) {
-        return detail::linspace_samples<result_t>(
-            static_cast<calc_t>(a), static_cast<calc_t>(b), num, endpoint);
+    // Keep ordinary interpolation in the endpoint type, even for wider
+    // results. Check the difference before evaluating it in a narrow type
+    // so that overflowing finite intervals also work in constant evaluation.
+    const auto with_precision = [](calc_t a, calc_t b, auto run) {
+        if constexpr (std::numeric_limits<result_t>::max_exponent >
+                      std::numeric_limits<calc_t>::max_exponent) {
+            if (core::is_finite_value(a) && core::is_finite_value(b)) {
+                const result_t delta = static_cast<result_t>(b) - a;
+                constexpr auto limit = std::numeric_limits<calc_t>::max();
+                if (delta > limit || delta < -limit) {
+                    return run(static_cast<result_t>(a), static_cast<result_t>(b));
+                }
+            }
+        }
+        return run(a, b);
+    };
+
+    // NumPy scales the index first for the entire broadcast if *any*
+    // step is zero. This changes rounding in other columns too. Inspect
+    // the endpoint pairs without materializing a difference or step array.
+    bool scale_index = false;
+    if constexpr (rank > 0) {
+        const auto intervals = endpoint ? num - 1 : num;
+        if (intervals > 1) {
+            scale_index = !core::batch_while(
+                [=](calc_t a, calc_t b) {
+                    return with_precision(a, b, [=](auto lo, auto hi) {
+                        return (hi - lo) / static_cast<decltype(lo)>(intervals) != 0;
+                    });
+                },
+                start_mds, stop_mds);
+        }
+    }
+
+    const auto samples = [=](auto a, auto b) {
+        return detail::linspace_samples<result_t>(a, b, num, endpoint,
+                                                   scale_index);
     };
     if constexpr (core::integral_c<result_t>) {
         // The interpolated sequence is monotone. Check its extremes and any
         // explicit endpoint before the first write or parallel dispatch.
         core::batch(
-            [&](const auto &a, const auto &b) {
+            [&](calc_t a, calc_t b) {
                 const auto sample = samples(a, b);
                 static_cast<void>(sample(0));
                 static_cast<void>(sample(num - 1));
@@ -154,13 +202,15 @@ template <std::int64_t axis = 0, typename dtype = void,
 
     constexpr auto policy = core::alias_mode_v<out_t>;
     core::batch<backend, policy>(
-        [samples](const auto &a, const auto &b, const auto &line) {
-            const auto sample = samples(a, b);
-            using line_t = std::remove_cvref_t<decltype(line)>;
-            using index_t = typename line_t::index_type;
-            for (index_t i = 0; i < line.extent(0); ++i) {
-                line(i) = sample(i);
-            }
+        [=](calc_t a, calc_t b, const auto &line) {
+            with_precision(a, b, [&](auto lo, auto hi) {
+                const auto sample = samples(lo, hi);
+                using line_t = std::remove_cvref_t<decltype(line)>;
+                using index_t = typename line_t::index_type;
+                for (index_t i = 0; i < line.extent(0); ++i) {
+                    line(i) = sample(i);
+                }
+            });
         },
         std::index_sequence<0, 0, 1>{},
         std::integer_sequence<bool, true, true, false>{}, start_mds, stop_mds,

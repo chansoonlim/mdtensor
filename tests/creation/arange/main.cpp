@@ -357,3 +357,17 @@ TEST(ArangeLength, SubtractsEndpointsBeforePromotingForDivision) {
     ASSERT_EQ(reverse.size(), 4u);
     EXPECT_EQ(reverse(3), static_cast<double>(1.1f) - .75);
 }
+
+TEST(ArangeLength, MixedSignEndpointsPromoteBeforeDivision) {
+    // NumPy 2.3.5, int16 and uint16 endpoints, float32 step.
+    constexpr std::int16_t lo = 0;
+    constexpr std::uint16_t hi = 7;
+    static_assert(md::arange<float>(lo, hi, .7f).size() == 11);
+    static_assert(md::arange<float>(hi, lo, -.7f).size() == 11);
+    const auto forward = md::arange<float>(lo, hi, .7f);
+    const auto reverse = md::arange<float>(hi, lo, -.7f);
+    ASSERT_EQ(forward.size(), 11u);
+    ASSERT_EQ(reverse.size(), 11u);
+    EXPECT_FLOAT_EQ(forward(10), 7.f);
+    EXPECT_EQ(md::arange<float>(lo, std::int16_t{7}, .7f).size(), 10u);
+}

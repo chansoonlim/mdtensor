@@ -15,7 +15,6 @@
 #include "../creation/arange.hpp"
 #include "../creation/copy.hpp"
 #include "../creation/empty.hpp"
-#include "../math/absolute.hpp"
 
 #include "detail/factorization.hpp"
 
@@ -55,43 +54,7 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
         row_order(i) = i;
     }
 
-    // Compute LU decomposition with partial pivoting
-    for (index_t i = 0; i < k; i++) {
-        // find maximum element in the current column
-        index_t pivot_row = i;
-        auto max_abs = absolute(in_copy(i, i));
-
-        for (index_t j = i + 1; j < m; j++) {
-            const auto candidate = absolute(in_copy(j, i));
-            if (candidate > max_abs) {
-                max_abs = candidate;
-                pivot_row = j;
-            }
-        }
-
-        // swap row if necessary
-        if (pivot_row != i) {
-            for (index_t j = 0; j < n; j++) {
-                std::swap(in_copy(i, j), in_copy(pivot_row, j));
-            }
-            std::swap(row_order(i), row_order(pivot_row));
-        }
-
-        if (max_abs == 0) {
-            continue;
-        }
-
-        // compute the multipliers and update the U matrix
-        for (index_t j = i + 1; j < m; j++) {
-            in_copy(j, i) /= in_copy(i, i);
-
-            const auto factor = in_copy(j, i);
-
-            for (index_t k = i + 1; k < n; k++) {
-                in_copy(j, k) -= factor * in_copy(i, k);
-            }
-        }
-    }
+    detail::factor_lu(in_copy, row_order);
 
     // Generate P
     for (index_t i = 0; i < m; i++) {

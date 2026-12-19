@@ -9,6 +9,10 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -70,5 +74,31 @@ TEST(Eye, RejectUnsupportedShapeBeforeOverloadSelection) {
     static_assert(eye_shape<unsigned> && eye_shape<md::dims<2>>);
     static_assert(!eye_shape<double> && !eye_shape<bool>);
     static_assert(!eye_shape<md::dims<1>>);
+}
+
+TEST(Eye, OffsetRangeOnSignedAndUnsignedShapes) {
+    // NumPy 2.3.5, np.eye(2, 3, k=k, dtype=np.int8).
+    using E = md::extents<int, 2, 3>;
+    constexpr auto lo = md::eye(E{}, std::numeric_limits<int>::min());
+    constexpr auto hi = md::eye(E{}, std::numeric_limits<int>::max());
+    constexpr md::tensor<std::int8_t, E> zero{{0, 0, 0, 0, 0, 0}};
+    STATIC_ASSERT_MD_EQ(lo, zero);
+    STATIC_ASSERT_MD_EQ(hi, zero);
+    constexpr md::tensor<std::int8_t, E> lower{{0, 0, 0, 1, 0, 0}};
+    constexpr md::tensor<std::int8_t, E> upper{{0, 0, 1, 0, 0, 0}};
+    EXPECT_MD_EQ(md::eye(md::dims<2, int>{2, 3}, -1), lower);
+    EXPECT_MD_EQ(md::eye(md::dims<2>{2, 3}, 2), upper);
+    EXPECT_MD_EQ(md::eye(md::dims<2>{2, 3}, -2), zero);
+    EXPECT_MD_EQ(md::eye(md::dims<2, int>{2, 3}, 3), zero);
+}
+
+TEST(Eye, OnlyInferredSquareWidensIndex) {
+    const auto out = md::eye(std::uint8_t{20}, -1);
+    EXPECT_EQ(out.size(), 400u);
+    EXPECT_EQ(out(19, 18), 1);
+    EXPECT_EQ(out(19, 19), 0);
+    EXPECT_THROW(static_cast<void>(md::eye(md::dims<2, std::uint8_t>{20, 20})),
+                 std::length_error);
+    EXPECT_THROW(static_cast<void>(md::eye(-1)), std::invalid_argument);
 }
 } // namespace

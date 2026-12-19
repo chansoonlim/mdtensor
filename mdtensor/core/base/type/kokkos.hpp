@@ -106,8 +106,6 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     using container_type = typename base_type::container_type;
     using extents_type = typename base_type::extents_type;
 
-    using base_type::operator=;
-
   private:
     using index_t = typename extents_type::index_type;
     static_assert(extents_type::rank_dynamic() != 0 ||
@@ -228,7 +226,37 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     constexpr mdarray &operator=(const mdarray &) = default;
     constexpr mdarray &operator=(mdarray &&) = default;
 
-  public:
+    // An inherited base assignment can implicitly convert the source mapping
+    // before validation. Check the original axes and span before any move.
+    template <typename Other>
+        requires(!std::same_as<std::remove_cvref_t<Other>, mdarray> &&
+                 std::is_assignable_v<base_type &, Other &&>)
+    constexpr mdarray &operator=(Other &&src) {
+        if constexpr (std::is_rvalue_reference_v<Other &&> && requires {
+                          src.mapping();
+                          { src.container() } -> std::same_as<container_type &>;
+                      }) {
+            // Kokkos's converting constructor takes const&, even for rvalues.
+            checked(src.mapping(), src.container());
+            const typename base_type::mapping_type map(src.mapping());
+            base_type::operator=(base_type(map, std::move(src.container())));
+        } else {
+            // Includes assignment from an extents or mapping object.
+            base_type::operator=(checked(std::forward<Other>(src)));
+        }
+        return *this;
+    }
+
+    // Storage may include padding or a caller-supplied spare tail. Its length
+    // need not even fit index_t, whereas the logical size was checked above.
+    [[nodiscard]] constexpr index_t size() const noexcept {
+        std::size_t count = 1;
+        for (std::size_t i = 0; i < extents_type::rank(); ++i) {
+            count *= static_cast<std::size_t>(this->extent(i));
+        }
+        return static_cast<index_t>(count);
+    }
+
     template <typename Shape, typename... Args>
         requires(!(sizeof...(Args) == 0 &&
                    std::same_as<std::remove_cvref_t<Shape>, mdarray>) &&

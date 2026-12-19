@@ -44,7 +44,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto matvec(auto &&in1, auto &&in2,
                                     out_t &&out = out_t{std::nullopt})
-    requires detail::matrix_inputs_c<dtype, decltype(in1), decltype(in2)>
+    requires detail::product_inputs_c<detail::product_kind::matvec, dtype,
+                                      decltype(in1), decltype(in2), out_t>
 {
     const auto in1_mds =
         core::to_const_mdspan(std::forward<decltype(in1)>(in1));

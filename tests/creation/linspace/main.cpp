@@ -257,3 +257,34 @@ TEST(Linspace, InterpolationPrecisionComesFromEndpoints) {
     constexpr auto wide = md::linspace<4, 0, double>(0.f, 1.f);
     static_assert(wide(1) == static_cast<double>(1.f / 3.f));
 }
+
+TEST(Linspace, ZeroStepAffectsAllBroadcastColumns) {
+    // NumPy 2.3.5, int32 endpoints and output. A zero step in one
+    // column makes the other evaluate (11 / 22) * 30, not 11 * (30 / 22).
+    using Pair = md::tensor<int, md::extents<std::size_t, 2>>;
+    constexpr Pair start{{0, 0}}, stop{{0, 30}};
+    constexpr auto closed = md::linspace<23, 0, int>(start, stop);
+    static_assert(closed(11, 0) == 0 && closed(11, 1) == 15);
+    const auto open = md::linspace<-1, int>(22, 0, Pair{{30, 0}}, false);
+    EXPECT_EQ(open(0, 11), 15);
+    EXPECT_EQ(open(1, 11), 0);
+    EXPECT_MD_EQ((md::linspace<0, int>(23, start, stop)), closed);
+
+    // A reciprocal approximation of 1/34 shifts the middle sample.
+    const volatile int count = 34;
+    const auto scaled = md::linspace<0, int>(
+        int(count), Pair{{0, -5}}, Pair{{0, 1}}, false);
+    EXPECT_EQ(scaled(17, 1), -2);
+}
+
+TEST(Linspace, ExplicitWiderDtypeRecoversFiniteInterval) {
+    // C++ extension for constexpr evaluation when the float32 difference
+    // overflows. Ordinary columns still round their samples in float32.
+    constexpr auto fixed = md::linspace<3, 0, double>(-2.e38f, 2.e38f);
+    static_assert(fixed(1) == 0.);
+    using Pair = md::tensor<float, md::extents<std::size_t, 2>>;
+    const auto x = md::linspace<0, double>(
+        4, Pair{{2.e38f, 0.f}}, Pair{{-2.e38f, 1.f}});
+    EXPECT_NEAR(x(1, 0), static_cast<double>(2.e38f) / 3., 1.e23);
+    EXPECT_EQ(x(1, 1), static_cast<double>(1.f / 3.f));
+}

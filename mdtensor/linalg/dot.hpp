@@ -88,7 +88,10 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto dot(auto &&in1, auto &&in2,
-                                 out_t &&out = out_t{std::nullopt}) {
+                                 out_t &&out = out_t{std::nullopt})
+    requires detail::product_inputs_c<detail::product_kind::dot, dtype,
+                                      decltype(in1), decltype(in2), out_t>
+{
     const auto a = core::to_const_mdspan(std::forward<decltype(in1)>(in1));
     const auto b = core::to_const_mdspan(std::forward<decltype(in2)>(in2));
 

@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -105,6 +107,59 @@ template <typename D, typename A, typename B>
 concept can_vecmat = requires(const A &a, const B &b) {
     md::vecmat<D>(a, b);
 };
+
+template <typename A, typename B, typename Out = std::nullopt_t>
+concept has_dot = requires(const A &a, const B &b, Out &&out) {
+    md::dot(a, b, std::forward<Out>(out));
+};
+
+template <typename A, typename B, typename Out>
+concept has_matmul_out = requires(const A &a, const B &b, Out &&out) {
+    md::matmul(a, b, std::forward<Out>(out));
+};
+
+template <typename T> struct Wrapper {
+    T values;
+    auto to_mdspan() { return values.to_mdspan(); }
+    auto to_mdspan() const { return values.to_mdspan(); }
+};
+
+TEST(Contraction, RejectImpossibleStaticShapesInConstraints) {
+    using M = Fixed<float, 2, 3>;
+    using V = Fixed<float, 3>;
+    using W = Fixed<float, 2>;
+    using A = Fixed<float, 4, 2, 3>;
+    using B = Fixed<float, 5, 3, 2>;
+    static_assert(!can_matmul<void, M, W> && !can_matmul<void, V, M>);
+    static_assert(!can_matvec<void, V, V> && !can_vecmat<void, V, V>);
+    static_assert(!can_matvec<void, M, W> && !can_vecmat<void, V, M>);
+    static_assert(!can_matmul<void, A, B> && !has_dot<M, W>);
+    static_assert(!can_matmul<void, M, float> && has_dot<M, float>);
+    static_assert(can_matvec<void, M, Fixed<float, 5, 3>>);
+    static_assert(can_vecmat<void, Fixed<float, 5, 2>, M>);
+    static_assert(has_dot<A, B, Fixed<float, 4, 2, 5, 2> &>);
+    static_assert(!has_dot<A, B, Fixed<float, 4, 5, 2, 2> &>);
+    static_assert(!has_matmul_out<M, V, V &> && !has_dot<float, M, V &>);
+    static_assert(has_matmul_out<M, V, W &> && has_dot<V, V, float &>);
+}
+
+TEST(Contraction, RequireExplicitViewsAndWritableOutputs) {
+    using M = Fixed<float, 2, 2>;
+    using V = Fixed<float, 2>;
+    using I = Fixed<int, 2>;
+    static_assert(!has_dot<Wrapper<M>, V> && !has_dot<M, Wrapper<V>>);
+    static_assert(!has_dot<M, V, Wrapper<V> &>);
+    static_assert(!has_matmul_out<M, V, Wrapper<V> &>);
+    static_assert(!has_matmul_out<M, V, I &> && !has_dot<M, V, I &>);
+    static_assert(!has_matmul_out<M, V, V> && !has_dot<M, V, const V &>);
+    const Wrapper<M> a{M{{1, 2, 3, 4}}};
+    const V b{{0, 1}}, expected{{2, 4}};
+    Wrapper<V> out{};
+    EXPECT_MD_EQ(md::dot(a.to_mdspan(), b, md::noalias(out.to_mdspan())),
+                 expected);
+    EXPECT_MD_EQ(md::matmul(a.to_mdspan(), b, md::always_copy(out.to_mdspan())),
+                 expected);
+}
 
 TEST(Contraction, CheckEachOperandBeforeDispatch) {
     // NumPy 2.3.5 uses same_kind for explicit matrix product dtypes.
