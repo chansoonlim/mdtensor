@@ -670,6 +670,97 @@ TEST(ReductionContract, AccumulatorConversionBuffersEvenDenseInput) {
     });
 }
 
+template <typename T> struct SumReader {
+    using offset_policy = SumReader;
+    using element_type = const T;
+    using reference = T;
+    using data_handle_type = const T *;
+    int *reads = nullptr;
+    constexpr T access(const T *p, std::size_t i) const {
+        if (reads) ++*reads;
+        return p[i];
+    }
+    constexpr const T *offset(const T *p, std::size_t i) const { return p + i; }
+};
+
+TEST(ReductionContract, SumKeepsRowOrderForTensorSeedsAndAccessors) {
+    // NumPy 2.3.5 with a scalar zero initial. A per-row initial is a C++
+    // extension and must only change the starting value of each row.
+    using E = md::extents<std::size_t, 2, 8>;
+    using L = md::core::stdex::layout_right;
+    using Input = md::mdspan<const double, E, L, SumReader<double>>;
+    using Mask = md::mdspan<const bool, E, L, SumReader<bool>>;
+    constexpr Fixed<double, 2, 8> a{{1e308, 0, 1e308, -1e308, -1e308, 0, 0, 0,
+                                    1e16, 0, 1, 1, -1e16, 0, 0, 0}};
+    constexpr auto sums = md::sum(a, last, std::nullopt, Fixed<double, 2>{});
+    static_assert(sums(0) == 0. && sums(1) == 2.);
+    const auto mask = md::full<bool>(E{}, true);
+    const Mask use(mask.data());
+    EXPECT_MD_EQ(md::sum(Input(a.data()), last), sums);
+    EXPECT_MD_EQ(md::sum(a, last, std::nullopt, 0., use), sums);
+    md_test::for_cases(0x91d3u, 32, [&](auto &rng) {
+        const double x = rng.integer(-12, 12), y = rng.integer(-12, 12);
+        const Fixed<double, 2, 1> seed{{x, y}};
+        const auto kept = md::sum<void, true>(Input(a.data()), last,
+                                               std::nullopt, seed, use);
+        EXPECT_EQ(kept(0, 0), x);
+        EXPECT_EQ(kept(1, 0), y + 2);
+
+        // The first write would destroy the second seed.
+        double buffer[]{x, y, 0};
+        using Row = md::mdspan<double, md::extents<std::size_t, 2>>;
+        Row out(buffer + 1);
+        static_cast<void>(md::sum(a, last, out, Row(buffer)));
+        EXPECT_EQ(out(0), x);
+        EXPECT_EQ(out(1), y + 2);
+    });
+
+    // Staging for overlap must not evaluate a masked-out input accessor.
+    auto data = a;
+    auto selected = mask;
+    selected(0, 0) = false;
+    int reads = 0;
+    const Input in(data.data(), L::mapping<E>{}, SumReader<double>{&reads});
+    md::mdspan<double, md::extents<std::size_t, 2>> out(data.data() + 8);
+    static_cast<void>(md::sum(in, last, out, 0., selected));
+    EXPECT_EQ(reads, 15);
+    EXPECT_EQ(out(0), -1e308);
+    EXPECT_EQ(out(1), 2.);
+    reads = 0;
+    static_cast<void>(md::sum(in, last, md::always_copy(out), 0., false));
+    EXPECT_EQ(reads, 0);
+    EXPECT_EQ(out(0), 0.);
+}
+
+struct SumEntry {
+    double value;
+    constexpr explicit SumEntry(double v) : value(v) {}
+    SumEntry(const SumEntry &) = delete;
+    constexpr operator const double &() const { return value; }
+};
+
+struct SumProxy {
+    using offset_policy = SumProxy;
+    using element_type = const double;
+    using reference = const SumEntry &;
+    using data_handle_type = const SumEntry *;
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return p[i];
+    }
+    constexpr data_handle_type offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+TEST(ReductionContract, SumReadsNoncopyableProxyValues) {
+    using View = md::mdspan<const double, md::extents<std::size_t, 2, 2>,
+                             md::core::stdex::layout_right, SumProxy>;
+    const SumEntry values[]{SumEntry(1.5), SumEntry(2.), SumEntry(3.), SumEntry(4.)};
+    const View input(values);
+    EXPECT_EQ(md::sum(input), 10.5);
+    EXPECT_EQ(md::sum<int>(input), 10);
+}
+
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
     // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
     // the runtime optimizer is allowed to ignore the sign of zero.

@@ -244,6 +244,37 @@ TEST(TensorAssertions, SubnormalTolerancesAndMixedPromotion) {
     });
 }
 
+TEST(TensorAssertions, TinyReferenceWithLargeRelativeTolerance) {
+    using namespace md_test;
+    constexpr double t = std::numeric_limits<double>::denorm_min();
+    constexpr double max = std::numeric_limits<double>::max();
+    STATIC_ASSERT_MD_ALLCLOSE(0x1p-800, t, 0x1p275, 0.);
+    static_assert(!compare<op::close>(0x1p-798, t, {0x1p275, 0.}).passed());
+    static_assert(!compare<op::close>(max, t, {max, 0.}).passed());
+    STATIC_ASSERT_MD_ALLCLOSE(0x1p894, t, max, max);
+
+    const volatile double tiny = t;
+    EXPECT_MD_ALLCLOSE(0x1p-800, tiny, 0x1p275, 0.);
+    // |reference| = 2^(bit-1074). Its product with 2^shift is normal.
+    // Construct the expected bound independently, without arithmetic
+    // on a subnormal input that fast-math could treat as zero.
+    for_cases(0xBA09u, 96, [](auto &rng) {
+        const int bit = rng.integer(0, 51);
+        const int shift = rng.integer(128, 1023);
+        const auto sign = std::uint64_t(rng.integer(0, 1)) << 63;
+        const auto ref = std::bit_cast<double>(sign | (std::uint64_t{1} << bit));
+        const auto pow2 = [](int e) {
+            return std::bit_cast<double>(std::uint64_t(e + 1023) << 52);
+        };
+        const double bound = pow2(bit - 1074 + shift);
+        const tolerance tol{pow2(shift), 0.};
+        EXPECT_TRUE(compare<op::close>(bound, ref, tol).passed());
+        EXPECT_TRUE(compare<op::close>(-bound, ref, tol).passed());
+        EXPECT_FALSE(compare<op::close>(2 * bound, ref, tol).passed());
+        EXPECT_FALSE(compare<op::close>(-2 * bound, ref, tol).passed());
+    });
+}
+
 TEST(TensorAssertions, ScaledBoundsAvoidOverflowInConstantEvaluation) {
     using namespace md_test;
     constexpr auto hi = std::numeric_limits<long double>::max();

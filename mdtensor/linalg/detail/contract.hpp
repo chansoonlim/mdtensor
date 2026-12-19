@@ -96,8 +96,8 @@ concept product_inputs_c =
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
     product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
 
-// Revisit only nonfinite binary64 contractions. A single rescaling can
-// discard small terms between cancelling products as large as DBL_MAX^2.
+// Revisit nonfinite binary64 sums and cancellation to zero. Rescaling
+// can discard small terms between products as large as DBL_MAX^2.
 // Sum integer significands in units of 2^-2148, even if long double has
 // the same exponent range. Only this exceptional path needs the scratch.
 template <class T>
@@ -114,6 +114,9 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     constexpr int count =
         (2 * 2098 + std::numeric_limits<std::size_t>::digits + 15) / 16;
     std::array<std::int64_t, count> digits{};
+    // Restrict normalization to touched words. In particular, a tiny
+    // residual of normal operands rarely spans the whole exponent range.
+    int bottom = count, top = -1;
     for (Index i = 0; i < n; ++i) {
         const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
         if (!core::is_finite_value(a) || !core::is_finite_value(b)) {
@@ -127,6 +130,7 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
         const int offset = (ea ? ea - 1 : 0) + (eb ? eb - 1 : 0);
         const auto scale = ((u ^ v) >> 63 ? -1LL : 1LL) * (1 << (offset % 16));
         const int start = offset / 16;
+        if (start < bottom) bottom = start;
         // Four 16-bit chunks suffice for each 53-bit significand. Carry
         // after each product so even long contractions fit signed 64 bits.
         for (int j = 0; j < 4; ++j) {
@@ -140,18 +144,21 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
             const auto carry = digits[j] / base;
             digits[j] %= base;
             digits[j + 1] += carry;
-            if (j >= start + 6 && !carry) break;
+            if (j >= start + 6 && !carry) {
+                if (j > top) top = j;
+                break;
+            }
+            if (j == count - 2) top = count - 1;
         }
     }
 
     // The most significant nonzero digit fixes the sign. Borrow once
     // across the signed digits to recover the unsigned magnitude.
-    int top = count - 1;
-    while (top && !digits[top]) --top;
-    if (!digits[top]) return T{0};
+    while (top >= bottom && !digits[top]) --top;
+    if (top < bottom) return T{0};
     const bool negative = digits[top] < 0;
     std::int64_t borrow = 0;
-    for (int j = 0; j <= top; ++j) {
+    for (int j = bottom; j <= top; ++j) {
         const auto d = (negative ? -digits[j] : digits[j]) + borrow;
         digits[j] = d & (base - 1);
         borrow = d >> 16;
@@ -167,10 +174,13 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     // implicit leading bit supplies one unit of the biased exponent.
     const auto bit = [&](int i) { return (digits[i / 16] >> (i % 16)) & 1; };
     word bits = 0;
-    for (int i = high; i >= low; --i) bits = 2 * bits + bit(i);
+    for (int j = top; j >= low / 16; --j) {
+        const int skip = j == low / 16 ? low % 16 : 0;
+        bits = (bits << (16 - skip)) | (digits[j] >> skip);
+    }
     if (bit(low - 1)) {
         bool up = bits & 1;
-        for (int i = low - 2; i >= 0 && !up; --i) up = bit(i);
+        for (int i = low - 2; i >= bottom * 16 && !up; --i) up = bit(i);
         bits += up;
     }
     bits += word(low - 1074) << 52;
@@ -189,7 +199,11 @@ template <core::arithmetic_c T> class product_accumulator {
         if constexpr (core::integral_c<T>) {
             // Preserve modular arithmetic and Boolean AND/OR.
             T term{};
-            mdtensor::ufunc::multiply_ufunc<T>(x, y, term, std::nullopt);
+            // Convert noncopyable accessor references before the scalar
+            // kernel. Integer dot has already checked floating operands.
+            mdtensor::ufunc::multiply_ufunc<T>(static_cast<T>(x),
+                                               static_cast<T>(y), term,
+                                               std::nullopt);
             mdtensor::ufunc::add_ufunc<T>(sum_, term, sum_, std::nullopt);
         } else {
             const wide_t a = static_cast<T>(x);
@@ -219,7 +233,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         // product first so the final finite check catches cancellation.
         // Clang -ffp-contract=fast overrides a lexical contract(off).
 #if defined(__clang__) && __clang_major__ >= 12 && \
-    (defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(__FP_FAST_FMA))
+    (defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(__FP_FAST_FMA) || \
+     defined(__FAST_MATH__))
 #pragma clang fp exceptions(strict)
 #endif
         T sum{};
@@ -238,12 +253,33 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
                 }
             }
 #if defined(REAL_GCC) && REAL_GCC >= 12
+#if defined(__ASSOCIATIVE_MATH__)
+            // Protect the running sum too. Reassociation can cancel a
+            // pair of overflowing partial sums before the retry check.
+            sum = __builtin_assoc_barrier(sum + __builtin_assoc_barrier(a * b));
+#else
             sum += __builtin_assoc_barrier(a * b);
+#endif
 #else
             sum += a * b;
 #endif
         }
-        if (!core::is_finite_value(sum)) [[unlikely]] {
+        // One unsigned range check catches zeros (via wraparound),
+        // infinities and NaNs, without treating subnormal sums as zero.
+        constexpr auto inf = std::uint64_t{0x7ff0000000000000};
+        const auto mag = std::bit_cast<std::uint64_t>(sum) & 0x7fffffffffffffffULL;
+        if (mag - 1 >= inf - 1) [[unlikely]] {
+            // Rounded products can cancel while their exact sum is nonzero.
+            // Skip the exact accumulator for structural zeros.
+            if (!mag) {
+                if (n < 2) return sum;
+                Index i = 0;
+                while (i < n && (static_cast<T>(x(i)) == 0 ||
+                                 static_cast<T>(y(i)) == 0)) {
+                    ++i;
+                }
+                if (i == n) return sum;
+            }
             return retry_product(n, x, y, sum);
         }
         return sum;

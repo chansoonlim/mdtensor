@@ -13,6 +13,8 @@
 #include <concepts>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -301,10 +303,22 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         requires(const M &m) { m.required_span_size(); m.stride(0); };
 
     template <typename A>
-    static constexpr bool convert_stride_owner = requires(const A &a) {
+    static constexpr bool owner = requires(const A &a) {
         a.container();
-        requires convert_stride<decltype(a.mapping())>;
+        a.mapping();
     };
+
+    // A temporary owner cannot keep a span alive. Moving an existing
+    // span is fine because the lifetime of its elements is independent.
+    template <typename Source>
+    static constexpr bool safe_storage =
+        !std::ranges::enable_borrowed_range<container_type> ||
+        std::is_lvalue_reference_v<Source> ||
+        std::ranges::enable_borrowed_range<std::remove_cvref_t<Source>>;
+
+    template <typename Alloc>
+    static constexpr bool allocator_arg =
+        std::uses_allocator_v<container_type, const Alloc &>;
 
     template <typename A>
     static constexpr bool can_transfer_storage =
@@ -406,33 +420,30 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // Validate before Kokkos can allocate or take ownership of the buffer.
     template <typename Shape, typename... Args>
     static constexpr decltype(auto) checked(Shape &&shape, const Args &...args) {
-        if constexpr (requires { shape.mapping(); shape.container(); }) {
-            checked(shape.mapping(), shape.container());
-            return std::forward<Shape>(shape);
+        [[maybe_unused]] const auto required = required_storage(shape);
+        if ((too_small(args, required) || ...)) {
+            throw std::length_error("Insufficient tensor storage.");
+        }
+        if constexpr (requires { std::tuple_size<container_type>::value; }) {
+            if (required > std::tuple_size_v<container_type>) {
+                throw std::length_error("Insufficient static storage.");
+            }
+        }
+        if constexpr (convert_stride<Shape>) {
+            return required == 0 ? empty_mapping(shape) : mapping_t(shape);
         } else {
-            [[maybe_unused]] const auto required = required_storage(shape);
-            if ((too_small(args, required) || ...)) {
-                throw std::length_error("Insufficient tensor storage.");
-            }
-            if constexpr (requires { std::tuple_size<container_type>::value; }) {
-                if (required > std::tuple_size_v<container_type>) {
-                    throw std::length_error("Insufficient static storage.");
-                }
-            }
-            if constexpr (convert_stride<Shape>) {
-                return required == 0 ? empty_mapping(shape) : mapping_t(shape);
-            } else {
-                return std::forward<Shape>(shape);
-            }
+            return std::forward<Shape>(shape);
         }
     }
 
-    // A converting owner can use explicit container constructors, including
-    // allocator-aware ones. Preserve the ordinary copy path for like storage.
-    template <typename Storage, typename... Args>
-    static constexpr decltype(auto) stride_storage(const Storage &src,
-                                                   const Args &...args) {
-        if constexpr (sizeof...(Args) == 0 && std::same_as<Storage, container_type>) {
+    // Validate the source before an explicit fixed-span conversion and
+    // the result before passing it to Kokkos. Keep ordinary copies direct.
+    template <typename Source, typename... Args>
+    static constexpr decltype(auto) converted_storage(const Source &source,
+                                                      const Args &...args) {
+        const auto &src = source.container();
+        if constexpr (sizeof...(Args) == 0 &&
+                      std::same_as<typename Source::container_type, container_type>) {
             return (src);
         } else {
             constexpr auto n = detail::fixed_span_size<container_type>;
@@ -441,7 +452,11 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                     throw std::length_error("Incompatible fixed span size.");
                 }
             }
-            return container_type(src, args...);
+            container_type storage(src, args...);
+            if (storage.size() < required_storage(source.mapping())) {
+                throw std::length_error("Insufficient converted storage.");
+            }
+            return storage;
         }
     }
 
@@ -481,14 +496,14 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // before validation. Check the original axes and span before any move.
     template <typename Other>
         requires(!same_owner<Other> && std::is_assignable_v<base_type &, Other &&> &&
-                 (!convert_stride_owner<Other> || can_transfer_storage<Other> ||
+                 (!owner<Other> || can_transfer_storage<Other> ||
                   std::is_constructible_v<mdarray, Other &&>))
     constexpr mdarray &operator=(Other &&src) {
         if constexpr (can_transfer_storage<Other>) {
             // Kokkos's converting constructor takes const&, even for rvalues.
             const mapping_t map(checked(src.mapping(), src.container()));
             base_type::operator=(base_type(map, std::move(src.container())));
-        } else if constexpr (convert_stride_owner<Other>) {
+        } else if constexpr (owner<Other>) {
             base_type::operator=(mdarray(src));
         } else {
             // Includes assignment from an extents or mapping object.
@@ -510,18 +525,23 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // List initialization sequences mapping validation before storage
     // conversion. The original mapping can have zero strides on empty axes.
     template <typename Shape, typename... Args>
-        requires(convert_stride_owner<Shape> &&
+        requires(owner<Shape> && !(sizeof...(Args) == 0 && same_owner<Shape>) &&
+                 (std::is_lvalue_reference_v<Shape> ||
+                  safe_storage<typename std::remove_cvref_t<Shape>::container_type>) &&
+                 (allocator_arg<Args> && ...) &&
                  std::is_constructible_v<base_type, Shape &&, Args &&...> &&
                  requires(const std::remove_reference_t<Shape> &s,
                           const Args &...args) {
                      container_type(s.container(), args...);
                  })
     constexpr explicit mdarray(Shape &&shape, Args &&...args)
-        : base_type{checked(shape.mapping(), shape.container()),
-                    stride_storage(shape.container(), args...)} {}
+        : base_type{mapping_t(checked(shape.mapping(), shape.container())),
+                    converted_storage(shape, args...)} {}
 
     template <typename Shape, typename... Args>
-        requires(!convert_stride_owner<Shape> &&
+        requires(!owner<Shape> && (safe_storage<Args> && ...) &&
+                 (sizeof...(Args) != 2 ||
+                  allocator_arg<std::tuple_element_t<1, std::tuple<Args...>>>) &&
                  !(sizeof...(Args) == 0 && same_owner<Shape>) &&
                  !(std::is_convertible_v<Shape, index_t> &&
                    (std::is_convertible_v<Args, index_t> && ...)) &&
@@ -539,10 +559,19 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     constexpr explicit mdarray(Sizes... sizes)
         : mdarray(dimensions(sizes...)) {}
 
+    // Intercept implicit span construction before an owning temporary
+    // can bind to one of the values-first overloads.
+    template <typename Values, typename... Args>
+        requires(!safe_storage<Values> &&
+                 std::is_convertible_v<Values &&, container_type> &&
+                 std::is_constructible_v<mdarray, container_type, Args &&...>)
+    mdarray(Values &&, Args &&...) = delete;
+
     // Keep mdtensor's values-first syntax. mdspan 5.3 takes the shape
     // before the container and no longer accepts trailing dimensions.
     template <typename Shape, typename... Alloc>
-        requires(std::is_constructible_v<base_type, Shape &&,
+        requires((allocator_arg<Alloc> && ...) &&
+                 std::is_constructible_v<base_type, Shape &&,
                                          const container_type &, Alloc &&...>)
     constexpr explicit mdarray(const container_type &values, Shape &&shape,
                                Alloc &&...alloc)
@@ -550,7 +579,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                   std::forward<Alloc>(alloc)...) {}
 
     template <typename Shape, typename... Alloc>
-        requires(std::is_constructible_v<base_type, Shape &&, container_type &&,
+        requires((allocator_arg<Alloc> && ...) &&
+                 std::is_constructible_v<base_type, Shape &&, container_type &&,
                                          Alloc &&...>)
     constexpr explicit mdarray(container_type &&values, Shape &&shape,
                                Alloc &&...alloc)

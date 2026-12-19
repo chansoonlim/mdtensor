@@ -394,3 +394,26 @@ TEST(Inverse, RankVerificationPreservesAccuratePartialFactors) {
         check(std::ldexp(1., -rng.integer(28, 45)));
     });
 }
+
+TEST(Inverse, SensitivePivotPreservesTheExactInverse) {
+    // det(A) = 4*d. These entries of A^-1 are exactly representable.
+    // NumPy 2.3.5 (local LAPACK) loses low bits at d = 2^-45.
+    using M = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    using V = md::tensor<double, md::extents<std::size_t, 2>>;
+    const auto check = [](double d, double scale) {
+        const M a{{(3. + d) * scale, 4. * scale, 3. * scale, 4. * scale}};
+        const V b{{(7. + d) * scale, 7. * scale}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        auto out = a;
+        const auto [v, valid] = md::linalg::inv(out, out);
+        ASSERT_TRUE(ok && valid);
+        EXPECT_MD_EQ(x, (V{{1., 1.}}));
+        const double r = 1. / (d * scale);
+        EXPECT_MD_EQ(v, (M{{r, -r, -.75 * r, .75 * r + .25 / scale}}));
+    };
+    check(0x1p-45, 1.);
+    md_test::for_cases(0x9133u, 32, [&](auto &rng) {
+        const double d = std::ldexp(1., -rng.integer(30, 46));
+        check(d, std::ldexp(1., rng.integer(-32, 32)));
+    });
+}

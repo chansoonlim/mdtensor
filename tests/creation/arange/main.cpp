@@ -509,9 +509,22 @@ TEST(ArangeLength, RoundsTheDivisionBeforeTakingTheCeiling) {
     }
 }
 
+TEST(ArangeValues, FloatSeedPreservesTheIntegerTieBreaker) {
+    // NumPy 2.3.5 with Python integer start and step, np.float64 stop
+    // and dtype=np.float32 gives 2^64. The exact sum is one unit above
+    // the halfway point, so direct rounding chooses the next float.
+    constexpr auto n = std::uint64_t{1} << 63;
+    constexpr auto halfway = n + (std::uint64_t{1} << 40);
+    static_assert(md::arange<2, float>(n, halfway)(1) == 0x1p64f);
+    static_assert(md::arange<2, float>(n, halfway + 1)(1) == 0x1.000002p64f);
+    const auto values = md::arange<float>(n, 0x1.8p64, halfway + 1);
+    ASSERT_EQ(values.size(), 2u);
+    EXPECT_EQ(values(1), 0x1.000002p64f);
+}
+
 TEST(ArangeValues, RoundsTheIntegerSeedOnce) {
     // NumPy 2.3.5, Python integer start and step, np.float64 stop.
-    // At 2^64 the spacing is 4096. An extra unit breaks the tie.
+    // At 2^64 the float64 spacing is 4096. An extra unit breaks the tie.
     constexpr auto n = std::uint64_t{1} << 63;
     static_assert(md::arange<2, double>(n, n + 2049)(1) == 0x1.0000000000001p64);
     static_assert(md::arange<2, double>(n, n + 6143)(1) == 0x1.0000000000001p64);

@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <type_traits>
 
 #include "../../core/base/checked_cast.hpp"
+#include "contract.hpp"
 #include "factorization.hpp"
 
 namespace mdtensor::linalg::detail {
@@ -370,13 +372,69 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         long double value;
         long double bound;
     };
-    // Only an extreme RHS or a failed residual check needs scratch.
+    // Only extreme right-hand sides and refinement need scratch.
     std::optional<decltype(core::make_tensor<correction>(axis))> scratch;
     const auto workspace = [&]() -> auto & {
         if (!scratch) {
             scratch.emplace(axis);
         }
         return *scratch;
+    };
+    // A rank certificate alone does not select the most accurate solution.
+    // On sensitive systems form b - A*x with one final rounding, including
+    // the RHS in the same exact dot product. Keep the best iterate even
+    // when rounding temporarily increases the residual. Reuse the correction
+    // buffer for the trial solution and its update, one column at a time.
+    const auto refine_sensitive = [&](col_t col) {
+        constexpr int max_corrections = 16;
+        const auto length = static_cast<std::size_t>(n);
+        auto &trial = workspace();
+        // The bound field holds the candidate until verify() needs it.
+        for (index_t j = 0; j < n; ++j) {
+            trial(j).bound = rows(j).value;
+        }
+        long double best = std::numeric_limits<long double>::infinity();
+        for (int step = 0; step <= max_corrections; ++step) {
+            long double error{};
+            for (index_t i = 0; i < n; ++i) {
+                const auto src = rows(i).source;
+                const auto r = retry_product<double>(
+                    length + 1,
+                    [&](auto j) {
+                        return j == length
+                                   ? static_cast<double>(rhs(src, col))
+                                   : -static_cast<double>(a(src, variable(j)));
+                    },
+                    [&](auto j) {
+                        return j == length ? 1. : static_cast<double>(trial(j).bound);
+                    },
+                    std::numeric_limits<double>::quiet_NaN());
+                if (!core::is_finite_value(r)) return;
+                trial(i).value = static_cast<long double>(r) / rows(i).scale;
+                error = std::max(error, magnitude(trial(i).value) / rows(i).weight);
+            }
+            if (error < best) {
+                if (step != 0) {
+                    for (index_t j = 0; j < n; ++j) {
+                        rows(j).value = trial(j).bound;
+                    }
+                }
+                best = error;
+            }
+            if (best == 0 || step == max_corrections) return;
+            substitute(lu, trial);
+            bool changed = false;
+            for (index_t j = 0; j < n; ++j) {
+                auto &t = trial(j);
+                const auto v = t.bound + t.value;
+                if (!core::is_finite_value(v) ||
+                    magnitude(v) > std::numeric_limits<double>::max()) return;
+                const auto next = rhs_precision<true>(v);
+                changed |= next != t.bound;
+                t.bound = next;
+            }
+            if (!changed) return;
+        }
     };
     const auto verify = [&](col_t col, long double shrink) {
         const auto residual = [&](index_t i) {
@@ -530,13 +588,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 }
                 rows(i).value = static_cast<Calc>(v / shrink);
             }
-            return !(growth || sensitive) || verify(col, factor);
+            if constexpr (std::same_as<Calc, double> && binary64_product<Calc>) {
+                if (sensitive) refine_sensitive(col);
+            }
+            return !(growth || sensitive || wide_rhs) || verify(col, factor);
         };
         // The inputs alone cannot predict underflow of a product in
         // substitution. Keep the LU precision but extend the exponent
         // range for the entire at-risk column when the platform allows.
-        if (!(can_widen && down != 1 ? solve_one(workspace(), 1.L)
-                                    : solve_one(rows, down))) {
+        // Apply the same binary headroom in wide storage. Unscaled
+        // intermediates above double::max() otherwise bypass the normal
+        // rounding of LU updates and can push a finite solution out of range.
+        if (!(can_widen && down != 1
+                  ? solve_one(workspace(), static_cast<long double>(down))
+                  : solve_one(rows, down))) {
             return false;
         }
         for (index_t i = 0; i < n; ++i) {

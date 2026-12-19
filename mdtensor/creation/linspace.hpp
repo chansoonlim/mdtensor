@@ -44,6 +44,20 @@ template <typename Result, std::floating_point F>
     }
 }
 
+// For finite endpoints, halving first preserves rounding at the overflow
+// boundary. A difference just above max() can still round down to max().
+template <std::floating_point F>
+[[nodiscard]] constexpr bool linspace_delta_overflows(F first, F last) {
+    constexpr F limit = std::numeric_limits<F>::max() / 2;
+    F half = last / 2 - first / 2;
+    if (!std::is_constant_evaluated()) {
+        // Reassociation can move one endpoint across the comparison.
+        const volatile F rounded = half;
+        half = rounded;
+    }
+    return half > limit || half < -limit;
+}
+
 // A nonfinite start yields NaN at every interpolated sample. Handle it
 // before subtraction so inf - inf is also valid in constant evaluation.
 template <std::floating_point F>
@@ -55,12 +69,8 @@ template <std::floating_point F>
     if (!core::is_finite_value(last)) {
         return last;
     }
-    if (std::is_constant_evaluated()) {
-        // Detect overflow without evaluating the unrepresentable difference.
-        const F half = last / 2 - first / 2;
-        if (half > limits::max() / 2 || half < limits::lowest() / 2) {
-            return half < 0 ? -limits::infinity() : limits::infinity();
-        }
+    if (std::is_constant_evaluated() && linspace_delta_overflows(first, last)) {
+        return last < first ? -limits::infinity() : limits::infinity();
     }
     return last - first;
 }
@@ -177,12 +187,9 @@ template <std::int64_t axis = 0, typename dtype = void,
     const auto with_precision = [](calc_t a, calc_t b, auto run) {
         if constexpr (std::numeric_limits<result_t>::max_exponent >
                       std::numeric_limits<calc_t>::max_exponent) {
-            if (core::is_finite_value(a) && core::is_finite_value(b)) {
-                const result_t delta = static_cast<result_t>(b) - a;
-                constexpr auto limit = std::numeric_limits<calc_t>::max();
-                if (delta > limit || delta < -limit) {
-                    return run(static_cast<result_t>(a), static_cast<result_t>(b));
-                }
+            if (core::is_finite_value(a) && core::is_finite_value(b) &&
+                detail::linspace_delta_overflows(a, b)) {
+                return run(static_cast<result_t>(a), static_cast<result_t>(b));
             }
         }
         return run(a, b);

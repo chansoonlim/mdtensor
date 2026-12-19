@@ -28,7 +28,9 @@ constexpr void check_dot_operand(const View &v) {
     if constexpr (core::integral_c<Calc> && !core::bool_c<Calc> &&
                   core::floating_md_c<View>) {
         if (!core::batch_while(
-                [](auto x) { return core::integer_castable<Calc>(x); }, v)) {
+                [](typename View::value_type x) {
+                    return core::integer_castable<Calc>(x);
+                }, v)) {
             throw std::invalid_argument("dot operand outside integer range");
         }
     }
@@ -111,11 +113,22 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         auto result = core::resolve_output<calc_t>(
             core::forward_output<out_t>(out), shape);
 
-        // Use dot's calculation type just as the contraction path below does.
-        static_cast<void>(
-            core::detail::apply_elementwise<calc_t, backend, policy>(
-                mdtensor::detail::multiply_kernel<calc_t>, result,
-                std::nullopt, a, b));
+        // Snapshot rank-zero values before alias handling can try to copy a
+        // proxy. The accessor's reference itself need not be arithmetic.
+        const auto operand = []<class V>(const V &v) {
+            if constexpr (V::rank() == 0) {
+                return static_cast<typename V::value_type>(v());
+            } else {
+                return v;
+            }
+        };
+        const auto multiply = [](typename decltype(a)::value_type x,
+                                 typename decltype(b)::value_type y,
+                                 auto &dst, const auto &where) {
+            mdtensor::ufunc::multiply_ufunc<calc_t>(x, y, dst, where);
+        };
+        static_cast<void>(core::detail::apply_elementwise<calc_t, backend, policy>(
+            multiply, result, std::nullopt, operand(a), operand(b)));
 
         return result;
 

@@ -11,6 +11,7 @@
 
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include "../../core/base/checked_cast.hpp"
 #include "../../creation/full_like.hpp"
@@ -29,8 +30,11 @@ constexpr void validate_reduction(const auto &values, const auto &mask,
 
     if constexpr (core::integral_c<Calc> &&
                   core::floating_tensor_c<decltype(initial)>) {
+        using seed_t = core::calc_type_t<void, decltype(initial)>;
         if (!core::batch_while(
-                [](const auto &x) { return core::integer_castable<Calc>(x); },
+                [](const auto &x) {
+                    return core::integer_castable<Calc>(static_cast<seed_t>(x));
+                },
                 std::integer_sequence<bool, true>{}, initial)) {
             throw std::invalid_argument(
                 "Reduction initial cannot be represented by an integer.");
@@ -39,9 +43,12 @@ constexpr void validate_reduction(const auto &values, const auto &mask,
 
     if constexpr (core::integral_c<Calc> && !core::bool_c<Calc> &&
                   core::floating_tensor_c<decltype(values)>) {
+        using value_t = typename std::remove_cvref_t<decltype(values)>::value_type;
         const auto valid = [](const auto &x, const auto &use) {
-            return !core::detail::where_enabled(use) ||
-                   (ignore_nan && is_nan(x)) || core::integer_castable<Calc>(x);
+            if (!core::detail::where_enabled(use)) return true;
+            const auto value = static_cast<value_t>(x);
+            return (ignore_nan && is_nan(value)) ||
+                   core::integer_castable<Calc>(value);
         };
         if (!core::masked_batch_while<core::AliasMode::NO_ALIAS>(
                 valid, std::integer_sequence<bool, true, true>{}, values,

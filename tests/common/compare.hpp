@@ -307,12 +307,14 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
         constexpr real max = std::numeric_limits<real>::max();
         const real x = promote<real>(a), y = promote<real>(b);
         const real atol = promote<real>(t.atol), rtol = promote<real>(t.rtol);
-        // Nearby normal operands can also have a subnormal difference.
-        // Scale by 2^128, enough to normalize even the least binary64
-        // bit while leaving room for the largest relative tolerance.
+        // A tiny reference can give a normal relative bound even when
+        // the actual value is much larger. Also cover nearby normal
+        // operands with a subnormal difference. Scaling by 2^128 keeps
+        // the least binary64 bit normal and the relative term below 2^192.
         if constexpr (sizeof(real) == 8 && std::numeric_limits<real>::is_iec559) {
-            if (magnitude(x) < 0x1p-960 && magnitude(y) < 0x1p-960) {
-                if (atol >= 0x1p-959) return true;
+            if (magnitude(y) < 0x1p-960 && magnitude(x) < 0x1p895) {
+                // Keep both scaled operands below 2^1023 for headroom.
+                if (atol >= 0x1p895) return true;
                 const auto scaled = [](real v) {
                     const auto raw = std::bit_cast<std::uint64_t>(v);
                     const auto mag = raw & 0x7fffffffffffffffULL;

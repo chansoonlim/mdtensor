@@ -317,6 +317,9 @@ template <typename dtype = void, core::extents_c exts_t,
     return out_md;
 }
 
+/// Integral start and step form the second sample with a single rounding
+/// of their exact sum. This can differ by one float32 ULP from NumPy 2.3.5
+/// when converting Python integers through binary64 loses a tie-breaking bit.
 template <typename dtype = void, core::arithmetic_c start_t,
           core::arithmetic_c stop_t, core::arithmetic_c step_t = int,
           typename out_t = std::nullopt_t>

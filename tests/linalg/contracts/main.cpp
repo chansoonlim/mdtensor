@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -190,18 +191,18 @@ TEST(Contraction, FloatCancellationBeforeFinalRounding) {
     EXPECT_EQ(md::vecmat(x, b)(0), 0.f);
 }
 
-struct ReadOnlyEntry {
-    double value;
-    constexpr explicit ReadOnlyEntry(double x) : value(x) {}
+template <class T> struct ReadOnlyEntry {
+    T value;
+    constexpr explicit ReadOnlyEntry(T x) : value(x) {}
     ReadOnlyEntry(const ReadOnlyEntry &) = delete;
-    constexpr operator const double &() const { return value; }
+    constexpr operator const T &() const { return value; }
 };
 
-template <bool by_value> struct ProductReader {
+template <class T, bool by_value> struct ProductReader {
     using offset_policy = ProductReader;
-    using element_type = const double;
-    using reference = std::conditional_t<by_value, double, const ReadOnlyEntry &>;
-    using data_handle_type = const ReadOnlyEntry *;
+    using element_type = const T;
+    using reference = std::conditional_t<by_value, T, const ReadOnlyEntry<T> &>;
+    using data_handle_type = const ReadOnlyEntry<T> *;
     constexpr reference access(data_handle_type p, std::size_t i) const {
         return p[i];
     }
@@ -213,28 +214,43 @@ template <bool by_value> struct ProductReader {
 TEST(Contraction, PreserveAccessorValuesAndReferences) {
     // Exercise the function bodies. A requires-expression alone cannot
     // detect an accidental copy in the row and column lambdas.
-    const ReadOnlyEntry data[]{ReadOnlyEntry(1), ReadOnlyEntry(2),
-                               ReadOnlyEntry(3), ReadOnlyEntry(4)};
-    const auto check = [&]<bool by_value>() {
+    const auto check = []<class T, bool by_value>() {
+        using Entry = ReadOnlyEntry<T>;
+        const Entry data[]{Entry(1), Entry(2), Entry(3), Entry(4)};
         using Shape = md::extents<std::size_t, 2, 2>;
-        using View = md::core::mdspan<const double, Shape,
-                                       md::core::stdex::layout_right,
-                                       ProductReader<by_value>>;
-        const View a(data, typename View::mapping_type{},
-                     ProductReader<by_value>{});
-        const Fixed<double, 2> v{{1., 1.}};
-        const Fixed<double, 2, 2> square{{7., 10., 15., 22.}};
-        Fixed<double, 2> out{};
-        Fixed<double, 2, 2> matrix{};
+        using Reader = ProductReader<T, by_value>;
+        using View = md::core::mdspan<const T, Shape,
+                                      md::core::stdex::layout_right, Reader>;
+        const View a(data, typename View::mapping_type{}, Reader{});
+        const Fixed<T, 2> v{{1, 1}};
+        const Fixed<T, 2, 2> square{{7, 10, 15, 22}};
+        Fixed<T, 2> out{};
+        Fixed<T, 2, 2> matrix{};
         EXPECT_MD_EQ(md::matvec(a, v, md::noalias(out)),
-                     (Fixed<double, 2>{{3., 7.}}));
+                     (Fixed<T, 2>{{3, 7}}));
         EXPECT_MD_EQ(md::vecmat(v, a, md::noalias(out)),
-                     (Fixed<double, 2>{{4., 6.}}));
+                     (Fixed<T, 2>{{4, 6}}));
         EXPECT_MD_EQ(md::matmul(a, a, md::noalias(matrix)), square);
         EXPECT_MD_EQ(md::dot(a, a, md::noalias(matrix)), square);
+        EXPECT_MD_EQ(md::dot(a, 1.), a);
+        EXPECT_MD_EQ(md::dot<int>(a, a), square);
     };
-    check.template operator()<false>();
-    check.template operator()<true>();
+    check.template operator()<double, false>();
+    check.template operator()<double, true>();
+    check.template operator()<int, false>();
+}
+
+TEST(Contraction, ValidateThroughAccessorBeforeWriting) {
+    using Entry = ReadOnlyEntry<double>;
+    using Reader = ProductReader<double, false>;
+    using Shape = md::extents<std::size_t, 2>;
+    using View = md::mdspan<const double, Shape,
+                             md::core::stdex::layout_right, Reader>;
+    const Entry data[]{Entry(2.5), Entry(std::numeric_limits<double>::infinity())};
+    const View a(data, typename View::mapping_type{}, Reader{});
+    Fixed<int, 2> out{{11, 12}};
+    EXPECT_THROW((void)md::dot<int>(a, 1., out), std::invalid_argument);
+    EXPECT_MD_EQ(out, (Fixed<int, 2>{{11, 12}}));
 }
 
 TEST(Contraction, ConstantMatmulWithinDefaultStepBudget) {
@@ -242,6 +258,72 @@ TEST(Contraction, ConstantMatmulWithinDefaultStepBudget) {
     constexpr auto a = md::full(md::extents<std::size_t, 20, 20>{}, 2.);
     constexpr auto square = md::matmul(a, a);
     static_assert(square(0, 0) == 80. && square(19, 19) == 80.);
+}
+
+template <class V>
+void check_products(const V &x, const V &y, double expected) {
+    constexpr auto N = V::static_extent(0);
+    Fixed<double, 1, N> row{};
+    Fixed<double, N, 1> col{};
+    for (std::size_t k = 0; k < N; ++k) {
+        row(0, k) = x(k);
+        col(k, 0) = y(k);
+    }
+    EXPECT_EQ(md::dot(x, y), expected);
+    EXPECT_EQ(md::matvec(row, y)(0), expected);
+    EXPECT_EQ(md::vecmat(x, col)(0), expected);
+    EXPECT_EQ(md::matmul(row, col)(0, 0), expected);
+}
+
+TEST(Contraction, FiniteProductsCanHideCancellation) {
+    // NumPy 2.3.5 (local BLAS). The exact product of 1+e and 1-e is
+    // 1-e^2. Rounding it first loses the entire result of the dot.
+    constexpr double e = 0x1p-27, m = 0x1p54;
+    constexpr Fixed<double, 2> x{{-m, m * (1 + e)}}, y{{1, 1 - e}};
+    static_assert(md::dot(x, y) == -1.);
+    check_products(x, y, -1.);
+    md_test::for_cases(0xfa91u, 32, [=](auto &rng) {
+        const double scale = std::ldexp(rng.integer(0, 1) ? 1. : -1.,
+                                        rng.integer(-900, 900));
+        const Fixed<double, 2> u{{scale * (1 + e), -scale}}, v{{1 - e, 1}};
+        check_products(u, v, -scale * 0x1p-54);
+    });
+}
+
+TEST(Contraction, ReassociationCannotHidePartialOverflow) {
+    // NumPy 2.3.5 (local BLAS). The small term is nonzero even when
+    // vector lanes cancel large terms before combining partial sums.
+    const auto check = [](int j, double t) {
+        const double peak = std::numeric_limits<double>::max();
+        Fixed<double, 32> x{{peak, peak}}, y{};
+        x(j) = t;
+        x(j + 1) = x(j + 2) = -peak;
+        for (int i = 0; i < 32; ++i) y(i) = 1.;
+        check_products(x, y, t);
+    };
+    check(2, 1.);
+    md_test::for_cases(0xfa92u, 32, [&](auto &rng) {
+        const int j = rng.integer(2, 29);
+        check(j, rng.integer(1, 31));
+    });
+}
+
+TEST(Contraction, RoundAcrossSeparatedExponentRanges) {
+    // After exact cancellation, a term far below the retained bits
+    // can break a midpoint tie. A zero tail must still round to even.
+    constexpr double peak = std::numeric_limits<double>::max();
+    constexpr Fixed<double, 5> weights{{2., 2., 1., 1., 1.}};
+    constexpr Fixed<double, 5> tie{{peak, -peak, 1., 0x1p-53, 0.}};
+    static_assert(md::dot(tie, weights) == 1.);
+    constexpr Fixed<double, 4> tiny{{peak, -peak, 0x1p-1022, 0x1p-1022}};
+    constexpr Fixed<double, 4> scale{{2., 2., 0x1p-53, 0x1p-53}};
+    static_assert(md::dot(tiny, scale) == std::numeric_limits<double>::denorm_min());
+    md_test::for_cases(0xfa93u, 32, [&](auto &rng) {
+        const bool above = rng.integer(0, 1) != 0;
+        const double tail = std::ldexp(above ? 1. : -1., -rng.integer(55, 1000));
+        const Fixed<double, 5> x{{peak, -peak, 1., 0x1p-53, tail}};
+        check_products(x, weights, above ? 0x1.0000000000001p0 : 1.);
+    });
 }
 
 TEST(Contraction, FusedUpdatesCannotHideProductOverflow) {

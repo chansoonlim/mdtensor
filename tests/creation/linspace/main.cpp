@@ -292,6 +292,28 @@ TEST(Linspace, ExplicitWiderDtypeRecoversFiniteInterval) {
     EXPECT_EQ(x(1, 1), static_cast<double>(1.f / 3.f));
 }
 
+TEST(Linspace, WidenOnlyWhenTheRoundedDeltaOverflows) {
+    // NumPy 2.3.5, float32 endpoints and dtype=np.float64. The exact
+    // difference exceeds FLT_MAX but its float32 rounding is finite.
+    constexpr float hi = std::numeric_limits<float>::max();
+    constexpr auto line = md::linspace<3, 0, double>(-0x1p102f, hi);
+    static_assert(line(1) == 0x1.fffffcp126);
+
+    // At half an ULP the narrow difference overflows. Use the existing
+    // C++ extension to interpolate such intervals in the wider dtype.
+    constexpr auto wide = md::linspace<3, 0, double>(-0x1p103f, hi);
+    static_assert(wide(1) == (double(hi) - 0x1p103) / 2);
+    md_test::for_cases(0x11F2u, 64, [](auto &rng) {
+        constexpr auto edge = std::bit_cast<std::uint32_t>(0x1p103f);
+        const float gap = std::bit_cast<float>(edge + rng.integer(-128, 128));
+        const float sign = rng.integer(0, 1) ? 1.f : -1.f;
+        const auto x = md::linspace<0, double>(3, -sign * gap, sign * hi);
+        const double mid = gap < 0x1p103f ? double(hi / 2 - gap)
+                                         : (double(hi) - gap) / 2;
+        EXPECT_EQ(x(1), sign * mid);
+    });
+}
+
 TEST(Linspace, NonfiniteIntervalsAndSingletons) {
     // NumPy 2.3.5, np.linspace(np.float64(start), np.float64(stop), n).
     constexpr auto inf = std::numeric_limits<double>::infinity();

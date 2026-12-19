@@ -668,3 +668,77 @@ TEST(Cholesky, IndependentRetryPreservesSmallEntries) {
         check(offset, -std::ldexp(1.25, -rng.integer(574, 1000)));
     });
 }
+
+TEST(Cholesky, ScalingPreservesSubnormalIntermediates) {
+    // NumPy 2.3.5 float64. Every nonzero input is normal. Eliminating
+    // the first two columns leaves pivots 2^948 and about 2^-1074.
+    // Rounding A(3,2) / 2^500 too early would erase even F(4,3).
+    using Matrix = md::tensor<double, md::extents<std::size_t, 5, 5>>;
+    const auto make = [](double scale, double cross) {
+        Matrix a{};
+        a(0, 0) = a(1, 1) = 1;
+        a(0, 2) = a(2, 0) = scale;
+        a(1, 3) = a(3, 1) = 0x1p-511;
+        a(2, 2) = scale * scale * 0x1.0000000000001p0;
+        a(3, 3) = 0x1.0000000000001p-1022;
+        a(2, 3) = a(3, 2) = cross;
+        a(2, 4) = a(4, 2) = scale * 0x1p485;
+        a(4, 4) = 0x1p1023;
+        return a;
+    };
+    constexpr auto f = md::linalg::cholesky(make(0x1p500, 0x1p-575));
+    static_assert(f.second && f.first(3, 2) == 0x1p-1049 && f.first(4, 3) == -0.5);
+    const auto check = [&](int e, double sign) {
+        const double scale = std::ldexp(1., e);
+        for (bool upper : {false, true}) {
+            auto a = make(scale, std::ldexp(sign, e - 1075));
+            const auto [l, ok] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(upper ? l(3, 4) : l(4, 3), -sign * 0.5);
+            const volatile double tiny = 0x1p-1049;
+            if (tiny != 0.) {
+                EXPECT_EQ(upper ? l(2, 3) : l(3, 2), sign * tiny);
+            }
+            // The same exponent gap can occur in a Schur update.
+            const double cross = sign * 0x1p-575;
+            const md::tensor<double, md::extents<std::size_t, 3, 3>> b{{
+                1, cross, scale, cross, scale * scale, 0, scale, 0,
+                scale * scale * 0x1.0000000000001p0}};
+            const auto [g, valid] = md::linalg::cholesky(b, upper);
+            ASSERT_TRUE(valid);
+            EXPECT_EQ(upper ? g(1, 2) : g(2, 1), -cross);
+        }
+    };
+    check(500, 1.);
+    md_test::for_cases(0xED31u, 24, [&](auto &rng) {
+        const int e = rng.integer(500, 510);
+        check(e, rng.integer(0, 1) ? 1. : -1.);
+    });
+}
+
+TEST(Cholesky, ExactQuotientAfterTwoComponentProduct) {
+    // NumPy 2.3.5 float64. The factor has diagonal 3 and subdiagonal k.
+    // (3k)^2 can need over 53 bits even though dividing by 9 recovers
+    // exactly k^2. Check both nonpositive neighbors of the last pivot.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    const auto make = [](double k, double last) {
+        return Matrix{{9, 3 * k, 0, 3 * k, k * k + 9, 3 * k,
+                       0, 3 * k, k * k + last}};
+    };
+    constexpr auto ref = md::linalg::cholesky(make(0x1p26 - 1, 9), true);
+    static_assert(ref.second && ref.first(2, 2) == 3);
+    const auto check = [&](double k) {
+        for (bool upper : {false, true}) {
+            const auto [f, ok] = md::linalg::cholesky(make(k, 9), upper);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(f(2, 2), 3);
+            EXPECT_EQ(upper ? f(1, 2) : f(2, 1), k);
+            EXPECT_FALSE(md::linalg::cholesky(make(k, 0), upper).second);
+            EXPECT_FALSE(md::linalg::cholesky(make(k, -1), upper).second);
+        }
+    };
+    check(0x1p26 - 1);
+    md_test::for_cases(0xED32u, 32, [&](auto &rng) {
+        check(2 * rng.integer(1 << 24, 1 << 25) - 1);
+    });
+}

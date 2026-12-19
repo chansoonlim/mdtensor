@@ -33,6 +33,9 @@ struct cholesky_pair {
     // A zero low part alone cannot certify an earlier rounded operation.
     // Keep the proof local to the operands so disjoint blocks stay independent.
     bool exact = true;
+    // Value = (hi + lo) * 2^(256 * blocks). Store the scale alongside
+    // each entry, including intermediate factors smaller than denorm_min.
+    int blocks = 0;
 
     static constexpr T rounded(T x) {
         if (std::is_constant_evaluated()) {
@@ -42,12 +45,36 @@ struct cholesky_pair {
         return y;
     }
 
-    // The scale is a power of two. A tiny scaled value can lose bits
-    // even when both terms of the incoming pair were exact.
+    // Keep products, quotients and the split used by Dekker in range.
+    // Work precision is at least binary64. The usual scale needs no shifts.
+    constexpr cholesky_pair normalized() const {
+        auto x = *this;
+        if (hi == 0 || !core::is_finite_value(hi)) {
+            return x;
+        }
+        while (magnitude(x.hi) < 0x1p-128) {
+            x.hi *= 0x1p256;
+            x.lo *= 0x1p256;
+            --x.blocks;
+        }
+        while (magnitude(x.hi) >= 0x1p128) {
+            x.hi *= 0x1p-256;
+            x.lo *= 0x1p-256;
+            ++x.blocks;
+        }
+        return x;
+    }
+
     constexpr cholesky_pair scaled(T scale) const {
-        const T x = rounded(hi / scale);
-        const bool normal = magnitude(x) >= std::numeric_limits<T>::min();
-        return {x, rounded(lo / scale), exact && (hi == 0 || normal)};
+        return cholesky_pair{rounded(hi / scale), rounded(lo / scale),
+                             exact, blocks}.normalized();
+    }
+
+    // A square root consumes half the exponent of its diagonal pivot.
+    static constexpr T restore(T value, int halves) {
+        for (; halves > 0; --halves) value = rounded(value * 0x1p128);
+        for (; halves < 0; ++halves) value = rounded(value * 0x1p-128);
+        return value;
     }
 
     static constexpr cholesky_pair sum(T a, T b) {
@@ -56,20 +83,41 @@ struct cholesky_pair {
         return {s, e, e == 0};
     }
 
-    friend constexpr cholesky_pair operator-(cholesky_pair a, cholesky_pair b) {
-        if (b.exact && b.hi == 0) {
-            return a;
-        }
+    static constexpr cholesky_pair difference(cholesky_pair a, cholesky_pair b) {
         const auto d = sum(a.hi, -b.hi);
         auto result = sum(d.hi, d.lo + (a.lo - b.lo));
         result.exact = a.exact && b.exact && d.exact;
         return result;
     }
 
-    friend constexpr cholesky_pair operator*(cholesky_pair a, cholesky_pair b) {
-        if ((a.exact && a.hi == 0) || (b.exact && b.hi == 0)) {
-            return {};
+    friend constexpr cholesky_pair operator-(cholesky_pair a, cholesky_pair b) {
+        if (b.hi == 0) {
+            a.exact &= b.exact;
+            return a;
         }
+        if (a.hi == 0) {
+            return {-b.hi, -b.lo, a.exact && b.exact, b.blocks};
+        }
+        const auto align = [](cholesky_pair &x, int target) {
+            while (x.blocks < target) {
+                x.hi = rounded(x.hi * 0x1p-256);
+                x.lo = rounded(x.lo * 0x1p-256);
+                ++x.blocks;
+            }
+            x.exact &= magnitude(x.hi) >= std::numeric_limits<T>::min();
+        };
+        if (a.blocks < b.blocks) {
+            align(a, b.blocks);
+        } else if (b.blocks < a.blocks) {
+            align(b, a.blocks);
+        }
+        auto result = difference(a, b);
+        result.blocks = a.blocks;
+        return result.normalized();
+    }
+
+    // Operate on the significands only. The quotient below combines scales.
+    static constexpr cholesky_pair product(cholesky_pair a, cholesky_pair b) {
         const auto high = [](T x) {
             constexpr int bits = (std::numeric_limits<T>::digits + 1) / 2;
             constexpr T splitter = (std::uint64_t{1} << bits) + 1;
@@ -84,22 +132,27 @@ struct cholesky_pair {
         e = rounded(e + rounded(al * bh));
         e = rounded(e + rounded(al * bl));
         auto result = sum(p, e + (a.hi * b.lo + a.lo * b.hi));
-        // Near underflow a product residual can itself round to zero.
-        constexpr T eps = std::numeric_limits<T>::epsilon();
-        constexpr T safe = std::numeric_limits<T>::min() / (eps * eps);
-        result.exact = a.exact && b.exact && e == 0 && magnitude(p) >= safe;
+        result.exact = a.exact && b.exact && e == 0;
         return result;
     }
 
-    friend constexpr cholesky_pair operator/(cholesky_pair a, cholesky_pair b) {
-        if (a.exact && a.hi == 0) {
+    static constexpr cholesky_pair update(cholesky_pair x, cholesky_pair y,
+                                          cholesky_pair d) {
+        if ((x.exact && x.hi == 0) || (y.exact && y.hi == 0)) {
             return {};
         }
-        const T q = rounded(a.hi / b.hi);
-        const auto rem = a - b * cholesky_pair{q};
-        auto result = sum(q, rem.hi / b.hi);
-        result.exact = rem.exact && rem.hi == 0;
-        return result;
+        const auto p = product(x, y);
+        // Avoid a shared rounded reciprocal in fast-math builds.
+        const T q = rounded(p.hi / rounded(d.hi));
+        const auto back = product(d, cholesky_pair{q});
+        const auto rem = difference(p, back);
+        auto result = sum(q, rem.hi / d.hi);
+        // x*y can need two components even when its quotient fits one.
+        // For exact operands both products have exact Dekker expansions.
+        result.exact = x.exact && y.exact && d.exact &&
+                       p.hi == back.hi && p.lo == back.lo;
+        result.blocks = x.blocks + y.blocks - d.blocks;
+        return result.normalized();
     }
 };
 
@@ -151,14 +204,14 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         // units avoids losing small, representable off-diagonal factors.
         for (index_t j = 0; j <= i; ++j) {
             const T a = static_cast<calc_t>(entry(src, i, j));
-            pair r = pair{a}.scaled(scale(j));
+            pair r = pair{a}.normalized().scaled(scale(j));
             if (i == j) {
                 r = r.scaled(scale(i));
             }
             for (index_t k = 0; k < j; ++k) {
                 const auto b = ld(j, k).scaled(scale(j));
                 const auto c = i == j ? b : ld(i, k);
-                r = r - (c * b) / ld(k, k);
+                r = r - pair::update(c, b, ld(k, k));
             }
             if (i != j) {
                 ld(i, j) = r;
@@ -183,14 +236,18 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                 const index_t k = end - 1;
                 T v = 0;
                 for (index_t row = k + 1; row <= i; ++row) {
-                    const T l = ld(row, k).hi / scale(row) / ld(k, k).hi;
+                    const auto x = ld(row, k).scaled(scale(row));
+                    const auto &p = ld(k, k);
+                    const T l =
+                        pair::restore(x.hi / p.hi, 2 * (x.blocks - p.blocks));
                     v -= z(row) * l;
                 }
                 z(k) = v;
                 bound += v * v;
                 connected += v != 0;
             }
-            if (!(r.hi > 64 * eps * eps * connected * bound)) {
+            if (!(pair::restore(r.hi, 2 * r.blocks) >
+                  64 * eps * eps * connected * bound)) {
                 return false;
             }
             ld(i, i) = r;
@@ -198,9 +255,12 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
     }
     for (index_t j = 0; j < n; ++j) {
         const T root = sqrt(ld(j, j).hi);
-        entry(dst, j, j) = static_cast<calc_t>(root * scale(j));
+        const int shift = ld(j, j).blocks;
+        entry(dst, j, j) =
+            static_cast<calc_t>(pair::restore(root * scale(j), shift));
         for (index_t i = j + 1; i < n; ++i) {
-            const T value = ld(i, j).hi / root;
+            const auto &x = ld(i, j);
+            const T value = pair::restore(x.hi / root, 2 * x.blocks - shift);
             entry(dst, i, j) = static_cast<calc_t>(value);
             entry(dst, j, i) = 0;
         }

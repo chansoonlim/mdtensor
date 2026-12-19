@@ -311,6 +311,84 @@ TEST(ShapeRange, ExplicitStrideStorageConversionsPreserveViewsAndAllocators) {
     EXPECT_EQ(allocated(1, 1), 'd');
 }
 
+TEST(ShapeRange, BorrowOnlyLiveStorage) {
+    using E = md::dims<2>;
+    using Owner = md::tensor<int, E>;
+    using Src = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
+    const auto check = []<class Layout, std::size_t N>() {
+        using Dst = md::core::mdarray<const int, E, Layout, std::span<const int, N>>;
+        static_assert(!std::is_constructible_v<Dst, Owner &&>);
+        static_assert(!std::is_constructible_v<Dst, const Owner &&>);
+        static_assert(!std::is_assignable_v<Dst &, Owner &&>);
+        static_assert(!std::is_assignable_v<Dst &, const Owner &&>);
+        static_assert(std::is_constructible_v<Dst, const Owner &>);
+        static_assert(std::is_assignable_v<Dst &, const Owner &>);
+        static_assert(!std::is_constructible_v<Dst, E, std::vector<int>>);
+        static_assert(!std::is_constructible_v<Dst, std::vector<int>, E>);
+        static_assert(!std::is_constructible_v<Dst, std::vector<int>, int, int>);
+        Owner a(2, 2), b(2, 2);
+        Dst view(a);
+        EXPECT_EQ(view.data(), a.data());
+        view = b;
+        EXPECT_EQ(view.data(), b.data());
+
+        // A temporary span owner borrows an independently live buffer.
+        int data[]{1, 2, 3, 4};
+        const Dst other(Src(E{2, 2}, std::span<int>{data}));
+        EXPECT_EQ(other.data(), data);
+        view = Src(E{2, 2}, std::span<int>{data});
+        EXPECT_EQ(view.data(), data);
+    };
+    check.template operator()<ex::layout_right, 4>();
+    check.template operator()<ex::layout_right, std::dynamic_extent>();
+    check.template operator()<ex::layout_stride, 4>();
+    check.template operator()<ex::layout_stride, std::dynamic_extent>();
+}
+
+TEST(ShapeRange, FixedSpanRequiresExactStorageBeforeAssignment) {
+    using E = md::dims<2>;
+    const auto check = []<class From, class To>(std::size_t n) {
+        using Src = md::core::mdarray<int, E, From, std::span<int>>;
+        using Dst = md::core::mdarray<int, E, To, std::span<int, 4>>;
+        int data[8]{}, previous[4]{};
+        const Src src(typename Src::mapping_type(ex::layout_right::mapping<E>(E{1, 2})),
+                      std::span<int>{data, n});
+        Dst dst(typename Dst::mapping_type(ex::layout_right::mapping<E>(E{2, 2})),
+                std::span<int, 4>{previous});
+        if (n == 4) {
+            EXPECT_EQ(Dst(src).data(), data);
+            dst = src;
+            EXPECT_EQ(dst.data(), data);
+            EXPECT_EQ(dst.extent(0), 1u);
+        } else {
+            EXPECT_THROW(static_cast<void>(Dst(src)), std::length_error);
+            EXPECT_THROW(dst = src, std::length_error);
+            EXPECT_EQ(dst.data(), previous);
+            EXPECT_EQ(dst.extent(0), 2u);
+        }
+    };
+    md_test::for_cases(0xb091u, 32, [&](auto &rng) {
+        const auto n = rng.integer(2, 8);
+        check.template operator()<ex::layout_right, ex::layout_right>(n);
+        check.template operator()<ex::layout_stride, ex::layout_stride>(n);
+        check.template operator()<ex::layout_right, ex::layout_stride>(n);
+    });
+}
+
+TEST(ShapeRange, OwnerConversionRequiresAnAllocator) {
+    using E = md::dims<2>;
+    using Text = md::core::mdarray<char, E, ex::layout_right, std::string>;
+    using Copy = md::core::mdarray<char, E, ex::layout_stride, std::string>;
+    // The argument 2 would select string(src, pos), keeping just "cd".
+    static_assert(!std::is_constructible_v<Text, const Text &, std::size_t>);
+    static_assert(!std::is_constructible_v<Copy, const Text &, std::size_t>);
+    static_assert(!std::is_constructible_v<Text, E, std::string, std::size_t>);
+    static_assert(!std::is_constructible_v<Text, std::string, E, std::size_t>);
+    const Text src(E{2, 2}, std::string("abcd"));
+    const Copy dst(src, std::allocator<char>{});
+    EXPECT_EQ(dst.container(), "abcd");
+}
+
 TEST(ShapeRange, EmptyStridePrefixUsesTheMappingIndexType) {
     using Src = md::core::mdarray<int, md::dims<4>, ex::layout_stride>;
     using Narrow = md::dims<4, std::uint16_t>;

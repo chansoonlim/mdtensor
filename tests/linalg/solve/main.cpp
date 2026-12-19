@@ -487,4 +487,48 @@ TEST(Solve, SubstitutionHasRoomForGrowthAndTinyProducts) {
     }
 }
 
+TEST(Solve, LargestFiniteColumnSurvivesSubstitution) {
+    // b is a multiple of the last column. NumPy 2.3.5 (local LAPACK)
+    // overflows at max(), but the solution is exactly representable.
+    constexpr Fixed<double, 4, 4> a{{1, -1, 1, 1, 1, 1, 0, 0,
+                                     1, 0, -1, -1, 1, 0, 0, -1}};
+    constexpr double top = std::numeric_limits<double>::max();
+    constexpr Fixed<double, 4> b{{top, 0., -top, -top}};
+    constexpr auto ref = md::linalg::solve(a, b);
+    static_assert(ref.second && ref.first(3) == top);
+    md_test::for_cases(0x9131u, 32, [&](auto &rng) {
+        const double k = rng.integer(0, 1) ? top : -top;
+        const int col = rng.integer(0, 1);
+        const int shift = rng.integer(1, 32);
+        Fixed<double, 4, 2> rhs{};
+        for (int i = 0; i < 4; ++i) {
+            rhs(i, col) = k * a(i, 3);
+            rhs(i, 1 - col) = std::ldexp(rhs(i, col), -shift);
+        }
+        const auto [x, ok] = md::linalg::solve(a, rhs, rhs);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(x(i, col), i == 3 ? k : 0.);
+            EXPECT_EQ(x(i, 1 - col), i == 3 ? std::ldexp(k, -shift) : 0.);
+        }
+    });
+}
+
+TEST(Solve, RefineSensitiveColumnFromOriginalEquations) {
+    // NumPy 2.3.5, d = 2^-46. The stored RHS equals the row sums.
+    // A conventional residual can round to zero before convergence.
+    const auto check = [](double d, double scale) {
+        const Fixed<double, 2, 2> a{{3., 3. + d, 4., 4.}};
+        const Fixed<double, 2> b{{(6. + d) * scale, 8. * scale}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_EQ(x, (Fixed<double, 2>{{scale, scale}}));
+    };
+    check(0x1p-46, 1.);
+    md_test::for_cases(0x9132u, 32, [&](auto &rng) {
+        const double d = std::ldexp(1., -rng.integer(30, 46));
+        check(d, std::ldexp(rng.integer(0, 1) ? 1. : -1., rng.integer(-40, 40)));
+    });
+}
+
 } // namespace
