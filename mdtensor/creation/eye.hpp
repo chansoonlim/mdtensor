@@ -10,10 +10,23 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 
 #include "empty.hpp"
 
 namespace mdtensor {
+namespace detail {
+
+template <typename T>
+inline constexpr bool is_eye_offset_v = core::integral_c<T>;
+
+template <core::integral_c T, T K>
+inline constexpr bool is_eye_offset_v<std::integral_constant<T, K>> = true;
+
+template <typename T>
+concept eye_offset_c = is_eye_offset_v<std::remove_cvref_t<T>>;
+
+} // namespace detail
 namespace ufunc {
 
 constexpr void eye_ufunc(auto &&out, core::integral_c auto k) {
@@ -41,7 +54,7 @@ constexpr void eye_ufunc(auto &&out, core::integral_c auto k) {
 template <core::arithmetic value_t = std::int8_t,
           core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t, typename Shape,
-          core::integral_c Offset = int>
+          detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt})
     requires ((core::integral_c<Shape> && !core::bool_c<Shape>) ||
@@ -56,9 +69,12 @@ template <core::arithmetic value_t = std::int8_t,
         auto out_md = core::resolve_output<value_t>(
             core::forward_output<out_t>(out), exts);
 
+        // Unary + unwraps a standard integer constant without narrowing.
+        const auto offset = +k;
         core::batch<backend>(
             [&](auto &&...elems) {
-                ufunc::eye_ufunc(std::forward<decltype(elems)>(elems)..., k);
+                ufunc::eye_ufunc(std::forward<decltype(elems)>(elems)...,
+                                 offset);
             },
             std::index_sequence<2>{}, std::integer_sequence<bool, false>{},
             out_md);
@@ -75,7 +91,7 @@ template <core::arithmetic value_t = std::int8_t,
 
 template <std::size_t N, core::arithmetic value_t = std::int8_t,
           core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t, core::integral_c Offset = int>
+          typename out_t = std::nullopt_t, detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
     return eye<value_t, backend>(core::extents<std::size_t, N, N>{}, k,

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -70,6 +71,30 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
     return negative ? 0 : static_cast<std::size_t>(units << shift);
 }
 
+// Opposite signs can give a distance one bit wider than uintmax_t.
+// Keep the carry and round the entire sum once, including half-ulp ties.
+template <std::floating_point T>
+[[nodiscard]] constexpr T arange_crossing_distance(std::uintmax_t a,
+                                                    std::uintmax_t b) {
+    const auto low = a + b;
+    if (low >= a) {
+        return static_cast<T>(low);
+    }
+
+    constexpr int width = std::numeric_limits<std::uintmax_t>::digits;
+    constexpr int precision = std::numeric_limits<T>::digits;
+    if constexpr (precision > width) {
+        return static_cast<T>(a) + static_cast<T>(b);
+    } else {
+        constexpr auto leading = std::uintmax_t{1} << (precision - 1);
+        constexpr auto spacing = std::uintmax_t{1} << (width + 1 - precision);
+        auto units = leading + low / spacing;
+        const auto rem = low % spacing;
+        units += rem > spacing / 2 || (rem == spacing / 2 && (units & 1) != 0);
+        return static_cast<T>(units) * static_cast<T>(spacing);
+    }
+}
+
 // For an integer pair, subtract before converting. Neighbouring integers
 // can become indistinguishable even when the resulting range has one item.
 template <typename T, typename A, typename B>
@@ -78,7 +103,7 @@ template <typename T, typename A, typename B>
         const auto a = arange_magnitude(start);
         const auto b = arange_magnitude(stop);
         const bool split = core::cmp_less(start, 0) != core::cmp_less(stop, 0);
-        const T distance = split ? static_cast<T>(a) + static_cast<T>(b)
+        const T distance = split ? arange_crossing_distance<T>(a, b)
                                  : static_cast<T>(a > b ? a - b : b - a);
         return core::cmp_less(stop, start) ? -distance : distance;
     } else {

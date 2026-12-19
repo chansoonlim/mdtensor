@@ -91,17 +91,28 @@ concept product_inputs_c =
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
     product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
 
-template <core::arithmetic_c T>
-constexpr void accumulate_product(T &acc, const auto &x, const auto &y) {
-    if constexpr (core::integral_c<T>) {
-        // The scalar kernels implement modular integer arithmetic, including
-        // narrow promoted operands, and logical AND/OR for Boolean results.
-        T term{};
-        mdtensor::ufunc::multiply_ufunc<T>(x, y, term, std::nullopt);
-        mdtensor::ufunc::add_ufunc<T>(acc, term, acc, std::nullopt);
-    } else {
-        acc += static_cast<T>(x) * static_cast<T>(y);
+// Float products and partial sums can overflow even when the final value
+// is representable. Widen only after converting each operand to the requested
+// dtype, and round back to that dtype even when out has wider storage.
+template <core::arithmetic_c T> class product_accumulator {
+    using wide_t = std::conditional_t<std::is_same_v<T, float>, double, T>;
+    wide_t sum_{};
+
+  public:
+    constexpr void add(const auto &x, const auto &y) {
+        if constexpr (core::integral_c<T>) {
+            // Preserve modular arithmetic and Boolean AND/OR.
+            T term{};
+            mdtensor::ufunc::multiply_ufunc<T>(x, y, term, std::nullopt);
+            mdtensor::ufunc::add_ufunc<T>(sum_, term, sum_, std::nullopt);
+        } else {
+            const wide_t a = static_cast<T>(x);
+            const wide_t b = static_cast<T>(y);
+            sum_ += a * b;
+        }
     }
-}
+
+    [[nodiscard]] constexpr T value() const { return static_cast<T>(sum_); }
+};
 
 } // namespace mdtensor::linalg::detail

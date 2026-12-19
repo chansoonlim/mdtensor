@@ -27,13 +27,13 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     using in1_index_t = typename decltype(in1_mds)::index_type;
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
-        calc_t acc{};
+        detail::product_accumulator<calc_t> acc;
 
         for (in1_index_t j = 0; j < in1_mds.extent(1); j++) {
-            detail::accumulate_product(acc, in1_mds(i, j), in2_mds(j));
+            acc.add(in1_mds(i, j), in2_mds(j));
         }
 
-        out_mds(i) = acc;
+        out_mds(i) = acc.value();
     }
 }
 

@@ -70,11 +70,11 @@ namespace ufunc {
 template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr calc_t dot_ufunc(const auto &x, const auto &y) {
     using index_t = typename std::remove_cvref_t<decltype(x)>::index_type;
-    calc_t acc{};
+    detail::product_accumulator<calc_t> acc;
     for (index_t i = 0; i < x.extent(0); i++) {
-        detail::accumulate_product(acc, x(i), y(i));
+        acc.add(x(i), y(i));
     }
-    return acc;
+    return acc.value();
 }
 
 } // namespace ufunc

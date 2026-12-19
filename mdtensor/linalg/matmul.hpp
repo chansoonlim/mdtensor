@@ -31,13 +31,13 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
         for (out_index_t j = 0; j < out_mds.extent(1); j++) {
-            calc_t acc{};
+            detail::product_accumulator<calc_t> acc;
 
             for (in1_index_t k = 0; k < in1_mds.extent(1); k++) {
-                detail::accumulate_product(acc, in1_mds(i, k), in2_mds(k, j));
+                acc.add(in1_mds(i, k), in2_mds(k, j));
             }
 
-            out_mds(i, j) = acc;
+            out_mds(i, j) = acc.value();
         }
     }
 }

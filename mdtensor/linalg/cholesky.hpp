@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -20,6 +22,52 @@
 #include "detail/factorization.hpp"
 
 namespace mdtensor::linalg {
+namespace detail {
+
+// On binary64-only platforms recover the low parts of products and sums
+// in a suspect row. An explicit rounding point keeps the residuals intact
+// under contraction and reassociation, including in the constexpr path.
+struct cholesky_dot {
+    long double sum = 0;
+    long double low = 0;
+
+    static constexpr bool compensate =
+        std::numeric_limits<long double>::digits == 53 &&
+        std::numeric_limits<double>::is_iec559 && sizeof(double) == 8;
+
+    static constexpr double rounded(double x) {
+        if (std::is_constant_evaluated()) {
+            return x;
+        }
+        const volatile double y = x;
+        return y;
+    }
+
+    constexpr void add(long double a, long double b) {
+        if constexpr (compensate) {
+            // Split into 26 high and 27 low bits without scaling large inputs.
+            const auto high = [](double x) {
+                return std::bit_cast<double>(std::bit_cast<std::uint64_t>(x) &
+                                             ~std::uint64_t{0x7ffffff});
+            };
+            const double ah = high(a), al = a - ah;
+            const double bh = high(b), bl = b - bh;
+            const double p = rounded(a * b);
+            const double e = rounded(rounded(ah * bh) - p);
+            low += rounded(rounded(e + al * bh) + ah * bl) + al * bl;
+            const double next = rounded(sum + p);
+            low += magnitude(sum) >= magnitude(p)
+                       ? rounded(sum - next) + p
+                       : rounded(p - next) + sum;
+            sum = next;
+        } else {
+            sum += a * b;
+        }
+    }
+};
+
+} // namespace detail
+
 namespace ufunc {
 
 template <bool upper, core::floating_c calc_t>
@@ -43,30 +91,28 @@ template <bool upper, core::floating_c calc_t>
 
     const auto factor = [&](const auto &work) {
         using axis_t = decltype(core::slice_extents_from_left<1>(src.extents()));
-        std::optional<core::tensor<work_t, axis_t>> probe;
-        index_t first = n; // First column participating in elimination.
+        std::optional<core::tensor<long double, axis_t>> probe;
         bool sensitive = false;
         for (index_t i = 0; i < n; ++i) {
+            const work_t aii = static_cast<calc_t>(entry(src, i, i));
+            if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
+                return false;
+            }
+            work_t pivot = aii;
             if constexpr (widen) {
                 // Store the unscaled columns L(:,k)*D(k) below D. In a
                 // Schur update, subtract the products before dividing by
                 // the pivot. In particular both products in every leading
                 // 2x2 minor of float32 data are exact in double. Rounding
                 // L(i,k) first can flip the sign of a later pivot.
-                for (index_t j = 0; j <= i; ++j) {
+                for (index_t j = 0; j < i; ++j) {
                     work(i, j) = static_cast<calc_t>(entry(src, i, j));
                 }
-                const work_t aii = work(i, i);
-                if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
-                    return false;
-                }
+                work(i, i) = aii;
                 for (index_t k = 0; k < i; ++k) {
                     const work_t x = work(i, k);
                     if (x == 0) {
                         continue;
-                    }
-                    if (k < first) {
-                        first = k;
                     }
                     const work_t d = work(k, k);
                     const work_t inv = 1 / d;
@@ -76,47 +122,8 @@ template <bool upper, core::floating_c calc_t>
                             x * static_cast<work_t>(work(j, k));
                         work(i, j) = minor * inv;
                     }
-                    // A nonpositive Schur diagonal cannot recover.
-                    if (!(work(i, i) > 0)) {
-                        return false;
-                    }
                 }
-                constexpr auto eps = std::numeric_limits<work_t>::epsilon();
-                const work_t tol = 2 * (i + 1) * eps;
-                const work_t pivot = work(i, i);
-                if (pivot <= tol * aii) {
-                    return false;
-                }
-                // In later Schur updates a small earlier pivot can amplify
-                // roundoff. For a suspect diagonal, solve L^T z = e_i on
-                // the first Schur complement and weight its diagonal by
-                // z^2. This checks the scale of z^T S z = D(i) without
-                // penalizing cancellation already resolved by exact products.
-                sensitive = sensitive || pivot * pivot <= tol * aii * aii;
-                if (sensitive && i > first && i - first > 2) {
-                    if (!probe) {
-                        probe.emplace(core::slice_extents_from_left<1>(
-                            src.extents()));
-                    }
-                    auto &z = *probe;
-                    work_t bound = aii;
-                    for (index_t k = i - 1; k > first; --k) {
-                        work_t v = work(i, k);
-                        for (index_t j = k + 1; j < i; ++j) {
-                            v += z(j) * static_cast<work_t>(work(j, k));
-                        }
-                        z(k) = -v / static_cast<work_t>(work(k, k));
-                        work_t diag = work(k, k);
-                        for (index_t j = first + 1; j < k; ++j) {
-                            const work_t t = work(k, j);
-                            diag += t * t / static_cast<work_t>(work(j, j));
-                        }
-                        bound += z(k) * z(k) * diag;
-                    }
-                    if (!(pivot > tol * bound)) {
-                        return false;
-                    }
-                }
+                pivot = work(i, i);
             } else {
                 // Direct Cholesky avoids products outside the exponent
                 // range when no wider workspace is available.
@@ -126,18 +133,80 @@ template <bool upper, core::floating_c calc_t>
                         sum += static_cast<work_t>(work(i, k)) *
                                static_cast<work_t>(work(j, k));
                     }
-                    const work_t aij = static_cast<calc_t>(entry(src, i, j));
-                    const work_t value = aij - sum;
                     if (i != j) {
-                        work(i, j) = value / static_cast<work_t>(work(j, j));
+                        const work_t aij = static_cast<calc_t>(entry(src, i, j));
+                        work(i, j) =
+                            (aij - sum) / static_cast<work_t>(work(j, j));
                     } else {
-                        if (!(value > 0 &&
-                              aij <= std::numeric_limits<calc_t>::max())) {
-                            return false;
-                        }
-                        work(i, i) = sqrt(value);
+                        pivot -= sum;
                     }
                 }
+            }
+
+            // A small diagonal can amplify roundoff in subsequent rows.
+            // Solve L^T z = e_i (unit L for LDL^T), so z^T A z estimates
+            // this pivot. Only connected columns contribute to its scale.
+            constexpr auto eps = std::numeric_limits<work_t>::epsilon();
+            const work_t tol = 2 * (i + 1) * eps;
+            if (pivot < -tol * aii || !core::is_finite_value(pivot)) {
+                return false;
+            }
+            sensitive = sensitive || pivot <= sqrt(tol) * aii;
+            if (sensitive && i != 0) {
+                if (!probe) {
+                    probe.emplace(core::slice_extents_from_left<1>(
+                        src.extents()));
+                }
+                auto &z = *probe;
+                z(i) = 1;
+                // Scale each term before summation to protect large diagonals.
+                long double bound = static_cast<long double>(tol) * aii;
+                for (index_t end = i; end > 0; --end) {
+                    const index_t k = end - 1;
+                    long double v = 0;
+                    for (index_t j = k + 1; j <= i; ++j) {
+                        v += z(j) * static_cast<work_t>(work(j, k));
+                    }
+                    z(k) = -v / static_cast<work_t>(work(k, k));
+                    const long double akk = static_cast<calc_t>(entry(src, k, k));
+                    bound += (tol * akk) * z(k) * z(k);
+                }
+                if (pivot <= bound) {
+                    // Recheck the sign against the original selected triangle.
+                    // The quadratic form is stationary in z[0:i], making the
+                    // error from the approximate triangular solve second order.
+                    long double q = 0;
+                    for (index_t j = 0; j <= i; ++j) {
+                        if (z(j) == 0) {
+                            continue;
+                        }
+                        detail::cholesky_dot dot;
+                        for (index_t k = 0; k <= i; ++k) {
+                            const auto a = j >= k ? entry(src, j, k)
+                                                  : entry(src, k, j);
+                            dot.add(z(k), static_cast<calc_t>(a));
+                        }
+                        q += z(j) * (dot.sum + dot.low);
+                    }
+                    // Keep a margin above second-order roundoff for the
+                    // solve even when the dot products are compensated.
+                    constexpr auto relative_error =
+                        detail::cholesky_dot::compensate
+                            ? sqrt(eps)
+                            : std::numeric_limits<long double>::epsilon() / eps;
+                    if (!(q > relative_error * bound)) {
+                        return false;
+                    }
+                    if constexpr (!widen) {
+                        pivot = static_cast<work_t>(q);
+                    }
+                }
+            }
+            if (!(pivot > 0)) {
+                return false;
+            }
+            if constexpr (!widen) {
+                work(i, i) = sqrt(pivot);
             }
         }
 

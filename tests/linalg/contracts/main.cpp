@@ -8,12 +8,14 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
@@ -170,6 +172,60 @@ TEST(Contraction, DotWiderOutputOnlyChangesStorage) {
     EXPECT_EQ(result.data_handle(), out.data());
     EXPECT_MD_EQ(out, 705032704.);
     EXPECT_MD_EQ(md::dot<double>(x, x, out), 5000000000.);
+}
+
+TEST(Contraction, FloatCancellationBeforeFinalRounding) {
+    // NumPy 2.3.5 (local BLAS) returns zero for the float32 dot with
+    // ones. With twos it returns NaN from overflowing products. Widening
+    // the products as well as the sum preserves exact cancellation in both.
+    constexpr Fixed<float, 4> x{{2e38f, 2e38f, -2e38f, -2e38f}};
+    constexpr Fixed<float, 4> ones{{1, 1, 1, 1}};
+    static_assert(std::is_same_v<decltype(md::dot(x, ones)), float>);
+    static_assert(md::dot(x, ones) == 0.f);
+    EXPECT_EQ(md::matmul(x, ones), 0.f);
+    const Fixed<float, 1, 4> a{{2e38f, 2e38f, -2e38f, -2e38f}};
+    const Fixed<float, 4, 1> b{{2, 2, 2, 2}};
+    EXPECT_EQ(md::matmul(a, b)(0, 0), 0.f);
+    EXPECT_EQ(md::matvec(a, ones)(0), 0.f);
+    EXPECT_EQ(md::vecmat(x, b)(0), 0.f);
+}
+
+TEST(Contraction, FloatRoundsOperandsAndResultEvenWithDoubleOutput) {
+    // 2^24 + 1 rounds down in float. Converting after the sum instead
+    // of before each product would leave a spurious unit in the first row.
+    const Fixed<double, 2, 2> a{{16777217., -16777216., 16777216., 1.}};
+    Fixed<double, 2> v{{1., 1.}}, out{};
+    static_cast<void>(md::dot<float>(a, v, out));
+    EXPECT_EQ(out(0), 0.);
+    EXPECT_EQ(out(1), 16777216.);
+    // The second row still needs the original v(0).
+    static_cast<void>(md::matvec<float>(a, v, v));
+    EXPECT_EQ(v(0), 0.);
+    EXPECT_EQ(v(1), 16777216.);
+}
+
+TEST(Contraction, OppositeFloatProductsPreserveExactMiddleTerm) {
+    // All three terms and their partial sums fit exactly in double.
+    // Generate strided columns with a second independent dot product.
+    md_test::for_cases(0xd074u, 64, [](auto &rng) {
+        const float large = 0x1p27f * rng.integer(1, 16);
+        const float small = rng.integer(-16, 16);
+        const float weight = rng.integer(1, 16);
+        const float scale = rng.integer(-16, 16);
+        const Fixed<float, 3> x{{large, small, -large}};
+        const Fixed<float, 3> y{{weight, scale, weight}};
+        const Fixed<float, 1, 3> row{{large, small, -large}};
+        const Fixed<float, 3, 2> cols{{weight, 1, scale, 1, weight, 1}};
+        const float expected = small * scale;
+        EXPECT_EQ(md::dot(x, y), expected);
+        EXPECT_EQ(md::matvec(row, y)(0), expected);
+        const auto vm = md::vecmat(x, cols);
+        const auto mm = md::matmul(row, cols);
+        EXPECT_EQ(vm(0), expected);
+        EXPECT_EQ(vm(1), small);
+        EXPECT_EQ(mm(0, 0), expected);
+        EXPECT_EQ(mm(0, 1), small);
+    });
 }
 
 TEST(Contraction, RequireExplicitViewsAndWritableOutputs) {

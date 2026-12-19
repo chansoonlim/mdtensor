@@ -42,22 +42,23 @@ using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
 
 inline constexpr std::size_t sum_block_size = 128;
 
-// For each contiguous range, keep eight independent partial sums
+// For each uniformly strided range, keep eight independent partial sums
 // within each block and add the blocks in a balanced tree. This bounds the
 // length of each serial chain without changing the accumulator precision.
 template <core::floating_c Calc, bool single_block = false, typename T>
 #if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
 __attribute__((optimize("no-associative-math")))
 #endif
-[[nodiscard]] constexpr Calc pairwise_sum(const T *data, std::size_t n) {
+[[nodiscard]] constexpr Calc pairwise_sum(const T &data, std::size_t first,
+                                          std::size_t n) {
 #if defined(__clang__)
 #pragma clang fp reassociate(off)
 #endif
     if constexpr (!single_block) {
         if (n > sum_block_size) {
             const std::size_t mid = n / 2 / 8 * 8;
-            return pairwise_sum<Calc>(data, mid) +
-                   pairwise_sum<Calc>(data + mid, n - mid);
+            return pairwise_sum<Calc>(data, first, mid) +
+                   pairwise_sum<Calc>(data, first + mid, n - mid);
         }
     }
     std::size_t i = 0;
@@ -68,7 +69,7 @@ __attribute__((optimize("no-associative-math")))
         part.fill(-Calc{0});
         for (; i + part.size() <= n; i += part.size()) {
             for (std::size_t j = 0; j < part.size(); ++j) {
-                part[j] += static_cast<Calc>(data[i + j]);
+                part[j] += static_cast<Calc>(data[first + i + j]);
             }
         }
         // Reassociation can overflow intermediate sums even if each
@@ -77,7 +78,7 @@ __attribute__((optimize("no-associative-math")))
                 ((part[4] + part[5]) + (part[6] + part[7]));
     }
     for (; i < n; ++i) {
-        total += static_cast<Calc>(data[i]);
+        total += static_cast<Calc>(data[first + i]);
     }
     return total;
 }
@@ -108,70 +109,143 @@ template <auto Reduced, typename View>
     }(std::make_index_sequence<rank>{});
 }
 
-// Count the axes outside the longest contiguous suffix of a reduced slice.
-// The original strides define its summation tree even if an alias snapshot
-// later packs the slice. Singleton dimensions do not break a run.
-template <std::size_t Reduced, typename Rows>
-[[nodiscard]] constexpr std::size_t sum_outer_axes(const Rows &rows) {
-    std::size_t stride = 1;
-    for (std::size_t i = Reduced; i > 0; --i) {
-        const auto axis = Rows::rank() - Reduced + i - 1;
-        const auto n = static_cast<std::size_t>(rows.extent(axis));
-        if (n > 1 && static_cast<std::size_t>(rows.stride(axis)) != stride) {
-            return i;
+// Order non-singleton reduced axes fastest first, before any alias copy.
+// A faster *unreduced* axis requires serial accumulation (e.g. columns
+// of a C-order matrix). Repeated axes cannot extend a physical run.
+template <std::size_t N> struct sum_plan {
+    std::array<std::size_t, N> axes{};
+    std::size_t count = 0;
+    std::size_t run = 0;
+
+    template <typename Rows> constexpr explicit sum_plan(const Rows &rows) {
+        constexpr auto batch = Rows::rank() - N;
+        const auto pitch = [&](std::size_t i) {
+            return static_cast<std::size_t>(rows.stride(batch + i));
+        };
+        for (std::size_t i = 0; i < N; ++i) {
+            if (rows.extent(batch + i) <= 1) {
+                continue;
+            }
+            std::size_t j = count++;
+            while (j && pitch(i) &&
+                   (!pitch(axes[j - 1]) || pitch(i) < pitch(axes[j - 1]))) {
+                axes[j] = axes[j - 1];
+                --j;
+            }
+            axes[j] = i;
         }
-        stride *= n;
+        if (!count || !pitch(axes[0])) {
+            return;
+        }
+        const auto step = pitch(axes[0]);
+        for (std::size_t i = 0; i < batch; ++i) {
+            if (rows.extent(i) > 1 && rows.stride(i) > 0 &&
+                static_cast<std::size_t>(rows.stride(i)) < step) {
+                return;
+            }
+        }
+        run = 1;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!pitch(axes[i]) || pitch(axes[i]) != run * step) {
+                break;
+            }
+            run *= static_cast<std::size_t>(rows.extent(batch + axes[i]));
+        }
     }
-    return 0;
-}
+};
+
+// Read the original traversal through the actual input or mask. Coalesce
+// adjacent axes so dense or uniformly strided rows need just one multiply.
+// Packed copies of transposes may need multiple coordinates per run.
+template <typename View> struct sum_slice {
+    const View &view;
+    std::array<std::size_t, View::rank()> size{}, stride{};
+    std::size_t count = 0;
+
+    constexpr sum_slice(const View &v, const sum_plan<View::rank()> &plan)
+        : view(v) {
+        for (std::size_t i = 0; i < plan.count; ++i) {
+            const auto d = plan.axes[i];
+            const auto n = static_cast<std::size_t>(v.extent(d));
+            const auto s = static_cast<std::size_t>(v.stride(d));
+            if (count && s == stride[count - 1] * size[count - 1]) {
+                size[count - 1] *= n;
+            } else {
+                stride[count] = s;
+                size[count++] = n;
+            }
+        }
+    }
+
+    [[nodiscard]] constexpr std::size_t offset(std::size_t i) const {
+        std::size_t pos = 0;
+        for (std::size_t j = 0; j + 1 < count; ++j) {
+            pos += (i % size[j]) * stride[j];
+            i /= size[j];
+        }
+        return pos + i * stride[count - 1];
+    }
+
+    [[nodiscard]] constexpr decltype(auto) operator[](std::size_t i) const {
+        return view.data_handle()[offset(i)];
+    }
+};
 
 template <bool scalar_mask, typename Row, typename Calc>
-[[nodiscard]] constexpr Calc sum_row(const Row &row, const auto &mask,
-                                      Calc seed, std::size_t outer) {
-    if constexpr (Row::rank() > 1) {
-        if (outer > 0 && outer < Row::rank()) {
-            core::detail::batch_impl_native<1, false>(
-                [&](const auto &part, const auto &selected) {
-                    seed = sum_row<scalar_mask>(part, selected, seed, outer - 1);
-                }, row, mask);
-            return seed;
-        }
-    }
-    if (outer != 0) {
-        // Strided inputs still use logical order, including broadcast axes.
+#if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
+__attribute__((optimize("no-associative-math")))
+#endif
+[[nodiscard]] constexpr Calc sum_row(const Row &row, const auto &mask, Calc seed,
+                                      const sum_plan<Row::rank()> &plan) {
+#if defined(__clang__)
+#pragma clang fp reassociate(off)
+#endif
+    if (plan.run == 0) {
         core::detail::batch_impl_native<Row::rank(), false>(
             [&](const auto &x, const auto &use) {
                 if (core::detail::where_enabled(use)) {
                     seed += static_cast<Calc>(x);
                 }
             }, row, mask);
-    } else if constexpr (scalar_mask) {
-        seed += pairwise_sum<Calc>(row.data_handle(),
-                                   core::extents_size(row.extents()));
+        return seed;
+    }
+
+    // A selected run cannot exceed the static slice. Keep recursion out
+    // of small fixed-size reductions even when the mask is dynamic.
+    using E = typename Row::extents_type;
+    constexpr bool small = E::rank_dynamic() == 0 &&
+                           core::extents_size(E{}) <= sum_block_size;
+    const sum_slice data(row, plan);
+    const auto n = core::extents_size(row.extents());
+    const auto subtotal = [&](std::size_t first, std::size_t length) {
+        // Keep the pointer kernel for runs still contiguous after staging.
+        // Both lengths are products of the same leading physical axes.
+        if (data.stride[0] == 1 && data.size[0] >= plan.run) {
+            return pairwise_sum<Calc, small>(row.data_handle(),
+                                             data.offset(first), length);
+        }
+        return pairwise_sum<Calc, small>(data, first, length);
+    };
+    if constexpr (scalar_mask) {
+        for (std::size_t i = 0; i < n; i += plan.run) {
+            seed += subtotal(i, plan.run);
+        }
     } else {
-        // Sum each selected run without packing the data or reading any
-        // unselected values. The mask may have repeated or strided axes.
-        // A run cannot exceed the static slice, even with a dynamic mask.
-        // Keep the recursive path out of small fixed-size reductions.
-        using E = typename Row::extents_type;
-        constexpr bool small = E::rank_dynamic() == 0 &&
-                               core::extents_size(E{}) <= sum_block_size;
-        std::size_t first = 0, i = 0;
-        const auto flush = [&] {
-            if (i > first) {
-                seed += pairwise_sum<Calc, small>(row.data_handle() + first,
-                                                  i - first);
-            }
-        };
-        core::detail::batch_impl_native<Row::rank(), false>(
-            [&](const auto &use) {
-                if (!core::detail::where_enabled(use)) {
-                    flush();
-                    first = i + 1;
+        const sum_slice selected(mask, plan);
+        for (std::size_t i = 0; i < n;) {
+            const auto end = i + plan.run;
+            while (i < end) {
+                if (!core::detail::where_enabled(selected[i])) {
+                    ++i;
+                    continue;
                 }
-                ++i;
-            }, mask);
-        flush();
+                const auto first = i++;
+                while (i < end && core::detail::where_enabled(selected[i])) {
+                    ++i;
+                }
+                seed += subtotal(first, i - first);
+            }
+        }
     }
     return seed;
 }
@@ -229,11 +303,10 @@ template <typename dtype = void, bool keepdims = false,
             return result;
         }
 
-        // Permute before staging so that a packed copy preserves every
-        // contiguous suffix. Pad the mask with singleton axes only, keeping
-        // its snapshot proportional to the mask rather than the input.
+        // Keep the reduced axes together for batching. Pad the mask with
+        // singleton axes only, keeping its snapshot proportional to the mask.
         const auto rows = detail::sum_rows<reduced>(values);
-        const auto outer = detail::sum_outer_axes<reduced.size()>(rows);
+        const detail::sum_plan<reduced.size()> plan(rows);
         const auto selection = [&] {
             if constexpr (scalar_mask) {
                 return mask;
@@ -254,9 +327,9 @@ template <typename dtype = void, bool keepdims = false,
                 }
             }();
             core::detail::batch_impl<backend, rank - reduced.size()>(
-                [seed, outer](const auto &row, auto &&out, const auto &selected) {
+                [seed, plan](const auto &row, auto &&out, const auto &selected) {
                     const auto sum = detail::sum_row<scalar_mask>(
-                        row, selected, seed, outer);
+                        row, selected, seed, plan);
                     if constexpr (keepdims) {
                         fill<core::Backend::NATIVE>(out, sum);
                     } else {

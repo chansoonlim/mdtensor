@@ -8,6 +8,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <bit>
 #include <cmath>
@@ -328,4 +329,30 @@ TEST(Linspace, FirstZeroFollowsTheStepSign) {
     static_assert(!negative(md::linspace<1>(-0., 1.)(0)));
     static_assert(negative(md::linspace<1>(-0., -1.)(0)));
     static_assert(negative(md::linspace<3>(0., -0.)(2)));
+}
+
+TEST(Linspace, FloatingOffsetRoundsBeforeAddingTheStart) {
+    // NumPy 2.3.5, float32 and float64 endpoints, seven samples. A fused
+    // multiply-add leaves a residual of 2^75 or -2^46 at the midpoint.
+    const auto check = []<typename T>() {
+        constexpr T value = 0x1p100;
+        constexpr auto expected = md::linspace<7>(-value, value);
+        static_assert(expected(3) == T{0});
+        const volatile T lo = -value, hi = value;
+        const auto actual = md::linspace(7, T(lo), T(hi));
+        for (std::size_t i = 0; i < 7; ++i) {
+            EXPECT_EQ(actual(i), expected(i));
+        }
+
+        md_test::for_cases(0x11A5u, 64, [](auto &rng) {
+            const T magnitude = std::ldexp(T{1}, rng.integer(-100, 100));
+            const T last = rng.integer(0, 1) ? magnitude : -magnitude;
+            const auto line = md::linspace(7, -last, last);
+            EXPECT_EQ(line(0), -last);
+            EXPECT_EQ(line(3), T{0});
+            EXPECT_EQ(line(6), last);
+        });
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
 }

@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <gtest/gtest-spi.h>
 
@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -28,6 +29,43 @@ namespace md = mdtensor;
 using Shape = md::extents<std::size_t, 3>;
 using Vector = md::tensor<int, Shape>;
 constexpr Vector a{{1, 2, 3}}, b{{1, 4, 3}};
+
+TEST(PropertyCases, IndependentStreamsAndReplay) {
+    constexpr std::array expected{-5, 4, 0, 1, 2, 0};
+    std::size_t index = 0;
+    md_test::for_cases(0x1234u, expected.size(), [&](auto &rng) {
+        md_test::case_rng replay(0x1234u, index);
+        ASSERT_EQ(rng.integer(-5, 5), expected[index]);
+        ASSERT_EQ(replay.integer(-5, 5), expected[index]);
+        // A variable number of draws must not affect the next case.
+        for (std::size_t j = 0; j < index; ++j) {
+            EXPECT_EQ(rng.integer(-7, 7), replay.integer(-7, 7));
+        }
+        ++index;
+    });
+    EXPECT_EQ(index, expected.size());
+    md_test::for_cases(0u, 0, [](auto &) { FAIL(); });
+}
+
+TEST(PropertyCases, InclusiveBoundsAndInvalidInterval) {
+    using limits = std::numeric_limits<int>;
+    md_test::case_rng rng(0u, 0);
+    EXPECT_EQ(rng.integer(limits::min(), limits::min()), limits::min());
+    EXPECT_EQ(rng.integer(limits::max(), limits::max()), limits::max());
+    EXPECT_THROW(static_cast<void>(rng.integer(1, -1)), std::invalid_argument);
+}
+
+TEST(PropertyCases, TensorFailuresIncludeReplayInformation) {
+    EXPECT_NONFATAL_FAILURE(md_test::for_cases(17u, 1, [](auto &) {
+        EXPECT_MD_EQ(a, b);
+    }), "seed=17 case=0");
+    EXPECT_FATAL_FAILURE(md_test::for_cases(42u, 1, [](auto &) {
+        ASSERT_MD_EQ(a, b);
+    }), "seed=42 case=0");
+    EXPECT_FATAL_FAILURE(md_test::for_cases(23u, 1, [](auto &) {
+        throw std::runtime_error("unexpected");
+    }), "seed=23 case=0");
+}
 
 TEST(TensorAssertions, ElementwiseOrderingAndWholeInequality) {
     STATIC_ASSERT_MD_NE(a, b);

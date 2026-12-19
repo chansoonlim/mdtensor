@@ -6,6 +6,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <array>
 #include <cstdint>
@@ -219,5 +220,146 @@ TEST(ShapeRange, LogicalSizeExcludesPaddingAndSpareStorage) {
     EXPECT_EQ(padded.size(), 4u);
     EXPECT_EQ(padded.mapping().required_span_size(), 5u);
     EXPECT_EQ(padded.container().size(), 8u);
+}
+
+namespace ex = md::core::stdex;
+
+TEST(ShapeRange, ValidatesPaddingBeforeMappingOrTransfer) {
+    using Right = md::core::mdarray<int, Small, ex::layout_right_padded<64>>;
+    using Left = md::core::mdarray<int, Small, ex::layout_left_padded<64>>;
+    const Right right(3, 3);
+    EXPECT_EQ(right.size(), 9);
+    EXPECT_EQ(right.container().size(), 131u);
+    EXPECT_EQ(Left(3, 3).container().size(), 131u);
+    for (int n : {4, 5}) {
+        EXPECT_THROW(static_cast<void>(Right(n, 3)), std::length_error);
+        EXPECT_THROW(static_cast<void>(Left(3, n)), std::length_error);
+    }
+    // Even an empty matrix must have a representable aligned stride.
+    EXPECT_THROW(static_cast<void>(Right(0, 193)), std::length_error);
+    std::vector<int> data(195);
+    EXPECT_THROW(static_cast<void>(Right(std::move(data), 4, 3)),
+                 std::length_error);
+    EXPECT_EQ(data.size(), 195u);
+    EXPECT_THROW(static_cast<void>(Right(std::vector<int>(130), 3, 3)),
+                 std::length_error);
+    using Fixed = md::core::mdarray<int, md::extents<std::size_t, 3, 3>,
+                                    ex::layout_right_padded<64>,
+                                    std::array<int, 9>>;
+    EXPECT_THROW(static_cast<void>(Fixed{}), std::length_error);
+}
+
+TEST(ShapeRange, DefaultEmptyShapesValidateImpliedStrides) {
+    using Static = md::tensor<int, md::extents<std::uint8_t, 0, 20, 20>>;
+    using Mixed = md::tensor<int, md::extents<std::uint8_t, md::dyn, 20, 20>>;
+    using Left = md::core::mdarray<int, md::extents<std::uint8_t, 20, 20, 0>,
+                                   ex::layout_left>;
+    EXPECT_THROW(static_cast<void>(Static{}), std::length_error);
+    EXPECT_THROW(static_cast<void>(Mixed{}), std::length_error);
+    EXPECT_THROW(static_cast<void>(Left{}), std::length_error);
+    constexpr md::tensor<int, md::extents<std::uint8_t, 0, 15, 17>> ok{};
+    static_assert(ok.size() == 0 && ok.stride(0) == 255);
+    using Padded = md::core::mdarray<int, md::dims<3, std::uint8_t>,
+                                     ex::layout_right_padded<64>>;
+    EXPECT_THROW(static_cast<void>(Padded(4, 0, 1)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Padded(0, 4, 1)), std::length_error);
+}
+
+TEST(ShapeRange, RejectsIncompatibleLayoutsBeforeMutation) {
+    using E = md::dims<2>;
+    using Src = md::core::mdarray<int, E, ex::layout_stride>;
+    using Right = md::tensor<int, E>;
+    using Left = md::core::mdarray<int, E, ex::layout_left>;
+    Src src(Src::mapping_type{E{2, 2}, std::array{3, 1}},
+            std::vector<int>{1, 2, 99, 3, 4});
+    Right dst{{7}, 1, 1};
+    EXPECT_THROW(static_cast<void>(Right(src)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(Left(src)), std::invalid_argument);
+    EXPECT_THROW(dst = src, std::invalid_argument);
+    const auto *data = src.data();
+    EXPECT_THROW(dst = std::move(src), std::invalid_argument);
+    EXPECT_EQ(src.data(), data);
+    ASSERT_EQ(dst.size(), 1u);
+    EXPECT_EQ(dst(0, 0), 7);
+    const Src dense(Src::mapping_type{E{2, 2}, std::array{1, 2}},
+                    std::vector<int>{1, 2, 3, 4});
+    EXPECT_EQ(Left(dense)(0, 1), 3);
+    EXPECT_THROW(static_cast<void>(Right(dense)), std::invalid_argument);
+}
+
+TEST(ShapeRange, ValidatesPaddedStrideEvenOnSingletonAxis) {
+    using L = ex::layout_right_padded<md::dyn>;
+    using Wide = md::core::mdarray<int, md::dims<2>, L>;
+    using Narrow = md::core::mdarray<int, Small, L>;
+    Wide src(Wide::mapping_type{md::dims<2>{1, 2}, 300},
+             std::vector<int>{1, 2});
+    Narrow dst(1, 2);
+    dst(0, 1) = 7;
+    EXPECT_THROW(static_cast<void>(Narrow(src)), std::length_error);
+    EXPECT_THROW(dst = src, std::length_error);
+    const auto *data = src.data();
+    EXPECT_THROW(dst = std::move(src), std::length_error);
+    EXPECT_EQ(src.data(), data);
+    EXPECT_EQ(dst.stride(0), 2);
+    EXPECT_EQ(dst(0, 1), 7);
+    dst = Wide(Wide::mapping_type{md::dims<2>{1, 2}, 255},
+               std::vector<int>{1, 2});
+    EXPECT_EQ(dst.stride(0), 255);
+    EXPECT_EQ(dst(0, 1), 2);
+}
+
+TEST(ShapeRange, GeneratedPaddedShapesMatchWideProducts) {
+    using E = md::dims<3, std::uint8_t>;
+    using Right = md::core::mdarray<int, E, ex::layout_right_padded<8>>;
+    using Left = md::core::mdarray<int, E, ex::layout_left_padded<8>>;
+    md_test::for_cases(0x29c1u, 160, [](auto &rng) {
+        const int outer = rng.integer(0, 10);
+        const int middle = rng.integer(0, 9);
+        const int inner = rng.integer(0, 40);
+        const int pitch = (inner + 7) / 8 * 8;
+        const int product = outer * middle * pitch;
+        if (middle * pitch > 255 || product > 255) {
+            EXPECT_THROW(static_cast<void>(Left(inner, middle, outer)),
+                         std::length_error);
+        } else {
+            const Left x(inner, middle, outer);
+            EXPECT_EQ(x.stride(2), middle * pitch);
+            EXPECT_EQ(x.size(), outer * middle * inner);
+            EXPECT_EQ(x.mapping().required_span_size(),
+                      product ? product - pitch + inner : 0);
+        }
+        if (middle * pitch > 255 || outer * pitch > 255 || product > 255) {
+            EXPECT_THROW(static_cast<void>(Right(outer, middle, inner)),
+                         std::length_error);
+        } else {
+            const Right x(outer, middle, inner);
+            EXPECT_EQ(x.stride(0), middle * pitch);
+            EXPECT_EQ(x.size(), outer * middle * inner);
+            EXPECT_EQ(x.mapping().required_span_size(),
+                      product ? product - pitch + inner : 0);
+        }
+    });
+}
+
+TEST(ShapeRange, GeneratedStrideConversionsPreserveOffsetsOrFail) {
+    using E = md::dims<2>;
+    using Src = md::core::mdarray<int, E, ex::layout_stride>;
+    using Dst = md::tensor<int, E>;
+    md_test::for_cases(0x5e71u, 64, [](auto &rng) {
+        const int rows = rng.integer(1, 5);
+        const int cols = rng.integer(1, 7);
+        const int pitch = cols + rng.integer(0, 2);
+        const Src x(Src::mapping_type{E{rows, cols}, std::array{pitch, 1}});
+        if (pitch != cols) {
+            EXPECT_THROW(static_cast<void>(Dst(x)), std::invalid_argument);
+        } else {
+            const Dst y(x);
+            for (int i = 0; i < rows; ++i) {
+                for (int j = 0; j < cols; ++j) {
+                    EXPECT_EQ(y.mapping()(i, j), x.mapping()(i, j));
+                }
+            }
+        }
+    });
 }
 } // namespace

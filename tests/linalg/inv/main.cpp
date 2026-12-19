@@ -7,7 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <cmath>
 #include <limits>
@@ -171,4 +171,86 @@ TEST(Inverse, RejectDependentBlockPerBatch) {
             EXPECT_DOUBLE_EQ(x(1, i, j), i == j ? 0.5 / (1 << i) : 0.);
         }
     }
+}
+
+TEST(Inverse, LargeFiniteEliminationWithASmallCoefficient) {
+    // NumPy 2.3.5. The matrix is well conditioned. Updating the first
+    // row without scaling would nevertheless produce -2.075e308.
+    using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    using V = md::tensor<double, md::extents<std::size_t, 3>>;
+    constexpr M base{{1.e308, -1.2e308, 1., 8.e307, 7.e307, 0., 0., 0., 1.e308}};
+    constexpr V column{{1.e308, 8.e307, 0.}};
+    static_assert(md::linalg::solve(base, column).second);
+    static_assert(md::linalg::inv(base).second);
+    const volatile double tiny = std::numeric_limits<double>::denorm_min();
+    for (double scale : {1., .5, 0x1p-8}) {
+        M a = base;
+        V b{};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                a(i, j) *= scale;
+            }
+            b(i) = a(i, 0);
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_NEAR(x, (V{{1, 0, 0}}), 1.e-14);
+        const auto [inv, valid] = md::linalg::inv(a);
+        ASSERT_TRUE(valid);
+        if (tiny != 0. || scale < .25) {
+            EXPECT_MD_NEAR(md::linalg::matmul(a, inv), (md::eye<3, double>()),
+                           1.e-14);
+        }
+    }
+}
+
+TEST(Inverse, ExactDependenceIsIndependentOfPermutationScaleAndRhs) {
+    md_test::for_cases(0x4a11u, 96, [](auto &rng) {
+        using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+        using V = md::tensor<double, md::extents<std::size_t, 4>>;
+        const double t = std::ldexp(1., rng.integer(8, 22));
+        const double k = rng.integer(1, 7);
+        const M base{{4, 4 * t, 0, 0, 0, 4, t, 0, 0, 0, 1, t,
+                      k, k * t + 4, t + 1, t}};
+        M a{};
+        V consistent{}, inconsistent{};
+        const int shift = rng.integer(0, 3);
+        for (int i = 0; i < 4; ++i) {
+            const int r = (i + shift) % 4;
+            const int exponent = rng.integer(-900, 900);
+            for (int j = 0; j < 4; ++j) {
+                a(i, j) = std::ldexp(base(r, j), exponent);
+            }
+            consistent(i) = a(i, 0);
+            inconsistent(i) = r == 3 ? 1 : 0;
+        }
+        EXPECT_FALSE(md::linalg::inv(a).second);
+        EXPECT_FALSE(md::linalg::solve(a, V{}).second);
+        EXPECT_FALSE(md::linalg::solve(a, consistent).second);
+        EXPECT_FALSE(md::linalg::solve(a, inconsistent).second);
+    });
+}
+
+TEST(Inverse, CommonBinaryScaleInvertsWithTheMatrix) {
+    md_test::for_cases(0x5ca1u, 32, [](auto &rng) {
+        using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+        M a{}, scaled{};
+        const auto scale = std::ldexp(1., rng.integer(-980, 980));
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                a(i, j) = i == j ? 16 : rng.integer(-5, 5);
+                scaled(i, j) = scale * a(i, j);
+            }
+        }
+        const auto [ref, ok] = md::linalg::inv(a);
+        const auto [v, valid] = md::linalg::inv(scaled);
+        ASSERT_TRUE(ok && valid);
+        EXPECT_MD_NEAR(md::linalg::matmul(scaled, v), (md::eye<3, double>()),
+                       1.e-13);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                EXPECT_NEAR(v(i, j) * scale, ref(i, j), 1.e-14);
+            }
+        }
+    });
 }

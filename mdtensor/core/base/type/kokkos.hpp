@@ -202,41 +202,130 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return false; // Allocator argument.
     }
 
-    // Padded mappings can require more storage than the logical product.
+    using mapping_t = typename base_type::mapping_type;
+    static constexpr bool dense =
+        std::same_as<LayoutPolicy, stdex::layout_right> ||
+        std::same_as<LayoutPolicy, stdex::layout_left>;
+    static constexpr bool padded = requires { mapping_t::padding_value; };
+
+    // Kokkos needs both the full padded product and every stride to fit,
+    // even if the last row's unused padding is absent from the buffer.
+    template <typename Shape>
+    static constexpr std::size_t padded_storage(const extents_type &exts,
+                                                const Shape &shape) {
+        constexpr auto rank = extents_type::rank();
+        constexpr bool left = detail::left_order_v<LayoutPolicy>;
+        constexpr auto limit = static_cast<std::size_t>(
+            std::numeric_limits<index_t>::max());
+        constexpr auto padding = mapping_t::padding_value;
+        constexpr auto inner = left ? 0 : rank - 1;
+        const auto width = static_cast<std::size_t>(exts.extent(inner));
+        auto pitch = width;
+        if constexpr (padding == dyn) {
+            if constexpr (requires { shape.stride(0); }) {
+                pitch = dimension(shape.stride(left ? 1 : rank - 2));
+            }
+        } else if constexpr (padding == 0) {
+            pitch = 0;
+        } else if (const auto rem = width % padding) {
+            if (padding - rem > limit - width) {
+                throw std::length_error("Padded stride exceeds the index range.");
+            }
+            pitch += padding - rem;
+        }
+        if (pitch < width) {
+            throw std::invalid_argument("Padded stride is shorter than its axis.");
+        }
+
+        if constexpr (requires { shape.stride(0); }) {
+            if (shape.stride(inner) != 1) {
+                throw std::invalid_argument("Incompatible padded strides.");
+            }
+        }
+        auto product = pitch;
+        for (std::size_t i = 1; i < rank; ++i) {
+            const auto axis = left ? i : rank - 1 - i;
+            if constexpr (requires { shape.stride(0); }) {
+                if (static_cast<std::size_t>(dimension(shape.stride(axis))) !=
+                    product) {
+                    throw std::invalid_argument("Incompatible padded strides.");
+                }
+            }
+            const auto n = static_cast<std::size_t>(exts.extent(axis));
+            if (n && product > limit / n) {
+                throw std::length_error("Padded size exceeds the index range.");
+            }
+            product *= n;
+        }
+        if (product == 0) {
+            if constexpr (!left) {
+                // mdspan 5.3 computes the span in forward order. A zero
+                // can hide an overflow in a prefix or a suffix.
+                auto prefix = pitch;
+                for (std::size_t i = 0; i < inner; ++i) {
+                    const auto n = static_cast<std::size_t>(exts.extent(i));
+                    if (n && prefix > limit / n) {
+                        throw std::length_error("Padded prefix exceeds range.");
+                    }
+                    prefix *= n;
+                }
+                if (!width) {
+                    (void)detail::checked_size<index_t, stdex::layout_left>(exts);
+                }
+            }
+            return 0;
+        }
+        // mdspan 5.3 adds width before subtracting pitch. Protect the
+        // signed intermediate even when the final span would fit.
+        using promoted = decltype(+index_t{});
+        if constexpr (std::is_signed_v<promoted>) {
+            if (product > std::numeric_limits<promoted>::max() - width) {
+                throw std::length_error("Padded span calculation exceeds range.");
+            }
+        }
+        return product - pitch + width;
+    }
+
     template <typename Shape>
     static constexpr std::size_t required_storage(const Shape &shape) {
-        if constexpr (requires { shape.required_span_size(); }) {
-            (void)detail::checked_size<index_t, LayoutPolicy>(
-                shape_of(shape.extents()));
+        constexpr bool mapped = requires { shape.required_span_size(); };
+        const auto exts = [&] {
+            if constexpr (mapped) {
+                return shape_of(shape.extents());
+            } else {
+                return shape_of(shape);
+            }
+        }();
+        const auto count = detail::checked_size<index_t, LayoutPolicy>(exts);
+        if constexpr (padded && extents_type::rank() > 1) {
+            return padded_storage(exts, shape);
+        } else if constexpr (dense || padded) {
+            if constexpr (mapped && extents_type::rank() > 0 &&
+                          !std::same_as<Shape, mapping_t>) {
+                // A converting mdarray copies physical storage verbatim.
+                // Require identical offsets before it can discard the strides.
+                const mapping_t expected(exts);
+                for (std::size_t i = 0; i < extents_type::rank(); ++i) {
+                    if (dimension(shape.stride(i)) != expected.stride(i)) {
+                        throw std::invalid_argument("Incompatible dense strides.");
+                    }
+                }
+            }
+            return count;
+        } else if constexpr (mapped) {
             if constexpr (std::same_as<LayoutPolicy, stdex::layout_stride> &&
                           extents_type::rank() > 0 &&
-                          !std::same_as<Shape, typename base_type::mapping_type>) {
-                // Span size cannot expose narrowing on singleton or empty
-                // axes. Validate the original strides before conversion.
+                          !std::same_as<Shape, mapping_t>) {
+                // A singleton or empty axis can hide stride narrowing.
                 for (std::size_t i = 0; i < extents_type::rank(); ++i) {
-                    const auto stride = shape.stride(i);
-                    if (stride <= 0) {
+                    if (dimension(shape.stride(i)) == 0) {
                         throw std::invalid_argument("Nonpositive stride.");
-                    }
-                    if (static_cast<std::uintmax_t>(stride) >
-                        static_cast<std::uintmax_t>(
-                            std::numeric_limits<index_t>::max())) {
-                        throw std::length_error(
-                            "Stride exceeds the index range.");
                     }
                 }
             }
             return dimension(shape.required_span_size());
         } else {
-            const auto exts = shape_of(shape);
-            const auto count = detail::checked_size<index_t, LayoutPolicy>(exts);
-            if constexpr (std::same_as<LayoutPolicy, stdex::layout_right> ||
-                          std::same_as<LayoutPolicy, stdex::layout_left>) {
-                return count;
-            } else {
-                using mapping_t = typename base_type::mapping_type;
-                return dimension(mapping_t(exts).required_span_size());
-            }
+            return dimension(mapping_t(exts).required_span_size());
         }
     }
 
@@ -259,8 +348,20 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         return std::forward<Shape>(shape);
     }
 
+    // Preserve the original default constructor (including noexcept) when
+    // the implied shape passes the same checks as explicit construction.
+    static constexpr bool valid_default = [] {
+        if constexpr (dense || padded) {
+            return requires {
+                typename std::bool_constant<(checked(extents_type{}), true)>;
+            };
+        }
+        return true;
+    }();
+
   public:
-    constexpr mdarray() = default;
+    constexpr mdarray() requires(valid_default) = default;
+    constexpr mdarray() requires(!valid_default) : mdarray(extents_type{}) {}
     constexpr mdarray(const mdarray &) = default;
     constexpr mdarray(mdarray &&) = default;
 

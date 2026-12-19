@@ -8,13 +8,16 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -302,6 +305,96 @@ TEST(ReductionContract, SumInnerRunsAndRankZeroInitial) {
     };
     static_assert(check());
     EXPECT_TRUE(check());
+}
+
+TEST(ReductionContract, PairwiseSumUsesFastestPositiveStride) {
+    // NumPy 2.3.5, float64. The serial third addition overflows.
+    constexpr auto check = [] {
+        Fixed<double, 2, 16> t{};
+        using View = md::mdspan<double, md::extents<std::size_t, 2, 8>,
+                                md::core::stdex::layout_stride>;
+        View q(t.data(), View::mapping_type{{}, std::array{16, 2}});
+        q(0, 0) = q(0, 2) = 1e308;
+        q(0, 3) = q(0, 4) = -1e308;
+        q(1, 0) = 5.;
+        q(1, 1) = 7.;
+        const auto direct = md::sum(q, last);
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(q, last, md::always_copy(copied)));
+        auto out = md::submdspan(t, md::full_extent, 0);
+        static_cast<void>(md::sum(q, last, out));
+        return direct(0) == 0. && copied(0) == 0. && out(0) == 0. &&
+               direct(1) == 12. && copied(1) == 12. && out(1) == 12.;
+    };
+    static_assert(check());
+    EXPECT_TRUE(check());
+}
+
+TEST(ReductionContract, SumTraversesTransposedReducedAxesInPhysicalOrder) {
+    // NumPy 2.3.5, float64, axis=None and axis=(0,-1).
+    constexpr Fixed<double, 2, 4> x{{1e308, -1e308, 0., 0.,
+                                     1e308, -1e308, 0., 0.}};
+    static_assert(md::sum(md::transpose(x)) == 0.);
+    double full = 1.;
+    static_cast<void>(md::sum(md::transpose(x), md::axes<>{},
+                              md::always_copy(full)));
+    EXPECT_EQ(full, 0.);
+
+    Fixed<double, 2, 2, 8> a{};
+    a(0, 0, 0) = a(1, 0, 0) = 1e308;
+    a(0, 0, 1) = a(1, 0, 1) = -1e308;
+    a(0, 1, 0) = 5.;
+    a(1, 1, 0) = 7.;
+    constexpr auto axes = md::axes<0, -1>{};
+    constexpr Fixed<double, 2> expected{{0., 12.}};
+    EXPECT_MD_EQ(md::sum(a, axes), expected);
+    EXPECT_MD_EQ(md::sum(md::transpose(a), axes), expected);
+    const auto kept = md::sum<void, true>(md::transpose(a), axes);
+    EXPECT_MD_EQ(kept, (Fixed<double, 1, 2, 1>{{0., 12.}}));
+}
+
+TEST(ReductionContract, StridedMaskedSumIsInvariantUnderPermutationAndStaging) {
+    md_test::for_cases(0x53554du, 64, [](auto &rng) {
+        const auto step = static_cast<std::size_t>(rng.integer(1, 4));
+        const auto pitch = 8 * step + rng.integer(0, 3);
+        Fixed<double, 4 * 35> storage{};
+        using View = md::mdspan<double, md::extents<std::size_t, 2, 2, 8>,
+                                md::core::stdex::layout_stride>;
+        View x(storage.data(), View::mapping_type{
+                                   {}, std::array{2 * pitch, pitch, step}});
+        const double initial = rng.integer(-4, 4);
+        Fixed<double, 2> expected{{initial, initial}};
+        Fixed<bool, 2, 2, 8> mask{};
+        // One lane needs pairwise summation. The other has an exact
+        // integer oracle and NaNs outside the selected runs.
+        for (int i = 0; i < 2; ++i) {
+            x(i, 0, 0) = x(i, 0, 2) = 1e308;
+            x(i, 0, 3) = x(i, 0, 4) = -1e308;
+            for (int k = 0; k < 8; ++k) {
+                mask(i, 0, k) = true;
+                mask(i, 1, k) = rng.integer(0, 1) != 0;
+                if (mask(i, 1, k)) {
+                    x(i, 1, k) = rng.integer(-64, 64);
+                    expected(1) += x(i, 1, k);
+                } else {
+                    x(i, 1, k) = std::numeric_limits<double>::quiet_NaN();
+                }
+            }
+        }
+
+        constexpr auto axes = md::axes<0, -1>{};
+        EXPECT_MD_EQ(md::sum(x, axes, std::nullopt, initial, mask), expected);
+        const auto t = md::transpose(x);
+        const auto use = md::transpose(mask);
+        EXPECT_MD_EQ(md::sum(t, axes, std::nullopt, initial, use), expected);
+        Fixed<double, 2> copied{};
+        static_cast<void>(md::sum(t, axes, md::always_copy(copied), initial,
+                                  use));
+        EXPECT_MD_EQ(copied, expected);
+        auto out = md::submdspan(x, 1, 1, std::pair{0, 2});
+        static_cast<void>(md::sum(t, axes, out, initial, use));
+        EXPECT_MD_EQ(out, expected);
+    });
 }
 
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {

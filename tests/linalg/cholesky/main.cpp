@@ -8,6 +8,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <type_traits>
 
@@ -233,4 +234,110 @@ TEST(Cholesky, FloatRejectsAmplifiedRoundoffAfterElimination) {
         a(3, 3) += 0x1p-19f;
         EXPECT_TRUE(md::linalg::cholesky(a, upper).second);
     }
+}
+
+TEST(Cholesky, RankOneAndAdjacentPositivePivot) {
+    // NumPy 2.3.5 rejects the rank-one matrix (int32 and float64).
+    // LAPACK can also reject its positive neighbor. Use the exact Schur
+    // complement, 2^-49, as the reference in this one-ulp case.
+    using Shape = md::extents<std::size_t, 2, 2>;
+    constexpr md::tensor<int, Shape> ints{{10, 10, 10, 10}};
+    constexpr md::tensor<double, Shape> rank_one{{10, 10, 10, 10}};
+    constexpr md::tensor<double, Shape> pos{{10, 10, 10, 10 + 0x1p-49}};
+    static_assert(!md::linalg::cholesky(ints).second);
+    static_assert(!md::linalg::cholesky(rank_one, true).second);
+    static_assert(md::linalg::cholesky(pos).second);
+    for (bool upper : {false, true}) {
+        EXPECT_FALSE(md::linalg::cholesky(ints, upper).second);
+        for (double scale : {0x1p-900, 1., 0x1p900}) {
+            auto a = rank_one;
+            for (std::size_t i = 0; i < 4; ++i) {
+                a.data()[i] *= scale;
+            }
+            a(upper ? 1 : 0, upper ? 0 : 1) = 0; // Unselected triangle.
+            EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+            a(1, 1) -= scale * 0x1p-49;
+            EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+            a(1, 1) = scale * pos(1, 1);
+            const auto [f, ok] = md::linalg::cholesky(a, upper, a);
+            ASSERT_TRUE(ok);
+            EXPECT_NEAR(f(1, 1) * f(1, 1) / scale, 0x1p-49, 0x1p-95);
+        }
+    }
+}
+
+TEST(Cholesky, FloatSmallMinorAfterExactElimination) {
+    // NumPy 2.3.5 float32 agrees on validity. Eliminating column zero
+    // exactly leaves leading minors 6401, 1 and 2^-11.
+    using Matrix = md::tensor<float, md::extents<std::size_t, 4, 4>>;
+    constexpr Matrix pos{{1, 1, 0, 0, 1, 6402, 6481, 0,
+                          0, 6481, 6562, 1, 0, 0, 1, 6401 + 0x1p-11f}};
+    constexpr auto ref = md::linalg::cholesky(pos, true);
+    static_assert(ref.second && ref.first(3, 3) == 0.022097087f);
+    for (bool upper : {false, true}) {
+        Matrix a = pos;
+        ASSERT_TRUE(md::linalg::cholesky(a, upper).second);
+        a(3, 3) = 6401;
+        EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+        a(3, 3) -= 0x1p-11f;
+        EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+    }
+}
+
+TEST(Cholesky, IndependentBlocksPreserveValidity) {
+    md_test::for_cases(0x6401u, 64, [](auto &rng) {
+        const int b = rng.integer(-5, 5);
+        const int d = rng.integer(1, 8);
+        for (int step : {-1, 0, 1}) {
+            const md::tensor<float, md::extents<std::size_t, 3, 3>> c{{
+                6401, 6481, 0, 6481, 6562, 1, 0, 1, 6401 + step * 0x1p-11f}};
+            for (bool upper : {false, true}) {
+                const auto [f, ok] = md::linalg::cholesky(c, upper);
+                ASSERT_EQ(static_cast<bool>(ok), step > 0);
+                for (std::size_t offset : {0u, 2u}) {
+                    md::tensor<float, md::dims<2>> a(5, 5);
+                    const auto p = offset == 0 ? 3 : 0;
+                    a(p, p) = d;
+                    a(p + 1, p) = a(p, p + 1) = b;
+                    a(p + 1, p + 1) = b * b + 1;
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            a(offset + j, offset + k) = c(j, k);
+                        }
+                    }
+                    const auto [factor, valid] = md::linalg::cholesky(a, upper);
+                    ASSERT_EQ(static_cast<bool>(valid), step > 0);
+                    if (valid) {
+                        EXPECT_FLOAT_EQ(factor(offset + 2, offset + 2), f(2, 2));
+                    }
+                }
+            }
+        }
+    });
+}
+
+TEST(Cholesky, RectangularGramNeedsPositiveShift) {
+    md_test::for_cases(0x6a41u, 96, [](auto &rng) {
+        md::tensor<int, md::extents<std::size_t, 4, 3>> b{};
+        for (std::size_t i = 0; i < 12; ++i) {
+            b.data()[i] = rng.integer(-4, 4);
+        }
+        auto gram = md::linalg::matmul(b, md::transpose(b));
+        for (bool upper : {false, true}) {
+            EXPECT_FALSE(md::linalg::cholesky(gram, upper).second);
+            EXPECT_FALSE(md::linalg::cholesky<float>(gram, upper).second);
+        }
+        for (std::size_t j = 0; j < 4; ++j) {
+            ++gram(j, j);
+        }
+        const auto check = [&]<class T>(double tol) {
+            const auto [l, ok] = md::linalg::cholesky<T>(gram);
+            const auto [u, valid] = md::linalg::cholesky<T>(gram, true);
+            ASSERT_TRUE(ok && valid);
+            EXPECT_MD_EQ(u, md::transpose(l));
+            EXPECT_MD_NEAR(md::linalg::matmul(l, u), gram, tol);
+        };
+        check.template operator()<float>(1e-5);
+        check.template operator()<double>(1e-12);
+    });
 }

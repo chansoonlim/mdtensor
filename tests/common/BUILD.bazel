@@ -19,6 +19,7 @@ cc_library(
     hdrs = [
         "cmath.hpp",
         "gtest.hpp",
+        "property.hpp",
     ],
     deps = [
         ":compare",

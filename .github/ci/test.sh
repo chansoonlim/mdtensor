@@ -38,7 +38,8 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
         --test_env=OMP_NUM_THREADS=4 \
-        //tests/creation/{arange,linspace}:main \
-        //tests/linalg/{cholesky,inv,solve}:main \
+        //tests/common:main //tests/core/shape_range:main \
+        //tests/creation/{arange,eye,linspace}:main \
+        //tests/linalg/{cholesky,contracts,inv,solve}:main \
         //tests/math/reduction_contract:main
 fi

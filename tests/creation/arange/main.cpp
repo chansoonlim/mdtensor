@@ -8,6 +8,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -377,4 +378,46 @@ TEST(ArangeLength, MixedSignEndpointsPromoteBeforeDivision) {
     static_assert(std::is_same_v<typename decltype(inferred)::value_type, float>);
     EXPECT_MD_EQ(inferred, forward);
     EXPECT_EQ(md::arange<double>(lo, hi, .7f)(10), 6.9999998807907104);
+}
+
+TEST(ArangeLength, CrossingZeroRoundsTheDistanceOnce) {
+    // NumPy 2.3.5, int64 endpoints and float64 step. Each start rounds
+    // to a power of two, but the distance is one representable step larger.
+    constexpr std::int64_t start = 9007199254740993LL;
+    static_assert(md::arange(-start, std::int64_t{1}, 0x1p53).size() == 2);
+    static_assert(md::arange(start, std::int64_t{-1}, -0x1p53).size() == 2);
+
+    md_test::for_cases(0xA2A9u, 64, [](auto &rng) {
+        const int exponent = rng.integer(53, 62);
+        const auto base = std::int64_t{1} << exponent;
+        const auto half = std::int64_t{1} << (exponent - 53);
+        const auto step = static_cast<double>(base);
+        for (int sign : {-1, 1}) {
+            const auto range = md::arange(-sign * (base + half), sign * half,
+                                          sign * step);
+            ASSERT_EQ(range.size(), 2u);
+            EXPECT_EQ(range(0), -sign * step);
+            EXPECT_EQ(range(1), 0.);
+        }
+    });
+}
+
+TEST(ArangeLength, MixedEndpointsRetainTheCarryAndTheHalfUlp) {
+    // NumPy 2.3.5 with Python integer endpoints and a float64 step. Mixed
+    // np.int64 / np.uint64 scalars would promote before subtraction. Keep
+    // the exact C++ integer distance instead. Binary64 spacing is 4096.
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    constexpr auto hi = std::uint64_t{1} << 63;
+    static_assert(md::arange(lo, hi + 2048, 0x1p64).size() == 1);
+    static_assert(md::arange(lo, hi + 2049, 0x1p64).size() == 2);
+    // An odd significand rounds up on a tie.
+    constexpr auto next = 0x1.0000000000001p64;
+    static_assert(md::arange(lo, hi + 6143, next).size() == 1);
+    static_assert(md::arange(lo, hi + 6144, next).size() == 2);
+    md_test::for_cases(0x65B1u, 64, [=](auto &rng) {
+        const auto extra = rng.integer(0, 4096);
+        const auto expected = extra > 2048 ? 2u : 1u;
+        EXPECT_EQ(md::arange(lo, hi + extra, 0x1p64).size(), expected);
+        EXPECT_EQ(md::arange(hi + extra, lo, -0x1p64).size(), expected);
+    });
 }

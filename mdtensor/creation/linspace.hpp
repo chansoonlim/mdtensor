@@ -102,17 +102,13 @@ template <typename Result, std::floating_point F, typename Index>
             return (index / divisor) * delta;
         }();
 
-        // A fused multiply-add can turn an exact sample of zero into a
-        // tiny negative number that floors to -1. Round the offset first.
-        if constexpr (core::integral_c<Result>) {
-            if (!std::is_constant_evaluated()) {
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
-                const F rounded = __builtin_assoc_barrier(offset);
-#else
-                const volatile F rounded = offset;
-#endif
-                return linspace_cast<Result>(first + rounded);
-            }
+        // Match NumPy's separate multiply and add for every dtype. Fusing
+        // them can make a symmetric midpoint nonzero even before flooring.
+        if (!std::is_constant_evaluated()) {
+            // GCC 14 may still contract a vectorized loop through
+            // __builtin_assoc_barrier when targeting native FMA.
+            const volatile F rounded = offset;
+            return linspace_cast<Result>(first + rounded);
         }
         return linspace_cast<Result>(first + offset);
     };

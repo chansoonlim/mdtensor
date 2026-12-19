@@ -7,8 +7,9 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
+#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -219,6 +220,62 @@ TEST(Solve, PreserveTinyCoefficientsBeforeBackSubstitution) {
     constexpr auto permuted = md::linalg::solve(swap, rhs);
     static_assert(permuted.second && permuted.first(0) == 1. &&
                   permuted.first(1) == 0. && permuted.first(2) == 0.);
+}
+
+TEST(Solve, AmplificationAcrossModeratePivots) {
+    // NumPy 2.3.5 raises LinAlgError. All four scaled LU pivots exceed
+    // the local small-pivot threshold, but 4*r3 == 3*r0 + 4*r1 + 4*r2.
+    using M = Fixed<double, 4, 4>;
+    using V = Fixed<double, 4>;
+    constexpr M a{{4, 262144, 0, 0, 0, 4, 65536, 0,
+                   0, 0, 1, 65536, 3, 196612, 65537, 65536}};
+    static_assert(!md::linalg::solve(a, V{}).second);
+    for (const V &b : {V{}, V{{0, 0, 0, 1}}, V{{4, 0, 0, 3}}}) {
+        EXPECT_FALSE(md::linalg::solve(a, b).second);
+        EXPECT_FALSE(md::linalg::solve<float>(a, b).second);
+    }
+}
+
+TEST(Solve, MixedExponentsInOneColumn) {
+    // NumPy 2.3.5. Multiplying 3*d by 0.5 before dividing by d loses a bit.
+    constexpr auto d = std::numeric_limits<double>::denorm_min();
+    constexpr Fixed<double, 2, 2> a{{d, 0, 0, .75}};
+    constexpr Fixed<double, 2> b{{3 * d, 1.e308}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(result.second && result.first(0) == 3);
+    const volatile double tiny = d;
+    if (tiny == 0.) {
+        return; // Some fast-math environments flush subnormals.
+    }
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(x(0), 3.);
+    EXPECT_DOUBLE_EQ(x(1), 1.e308 / .75);
+}
+
+TEST(Solve, RowPermutationAndBinaryRescaling) {
+    md_test::for_cases(0x517eu, 96, [](auto &rng) {
+        using V = Fixed<double, 4>;
+        Fixed<double, 4, 4> a{};
+        V expected{}, b{};
+        const int shift = rng.integer(0, 3);
+        for (int j = 0; j < 4; ++j) {
+            expected(j) = rng.integer(-9, 9);
+        }
+        // A strictly dominant matrix, permuted and scaled by rows.
+        // All terms in the construction of b are exactly representable.
+        for (int i = 0; i < 4; ++i) {
+            const int exponent = rng.integer(-980, 980);
+            for (int j = 0; j < 4; ++j) {
+                const int v = (i + shift) % 4 == j ? 16 : rng.integer(-3, 3);
+                a(i, j) = std::ldexp(double(v), exponent);
+                b(i) += a(i, j) * expected(j);
+            }
+        }
+        const auto [x, valid] = md::linalg::solve(a, b, b);
+        ASSERT_TRUE(valid);
+        EXPECT_MD_NEAR(x, expected, 1.e-12);
+    });
 }
 
 } // namespace

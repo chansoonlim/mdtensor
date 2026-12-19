@@ -8,10 +8,12 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -110,6 +112,32 @@ TEST(Eye, OffsetRetainsTheCallersIntegerWidth) {
     md::tensor<int, md::extents<std::size_t, 2, 2>> out{{1, 1, 1, 1}};
     static_cast<void>(md::eye<int>(2, far, out));
     EXPECT_MD_EQ(out, zero);
+}
+
+TEST(Eye, StandardIntegerConstantsPreserveTheOffset) {
+    using upper = std::integral_constant<int, 1>;
+    using lower = std::integral_constant<int, -1>;
+    using far = std::integral_constant<std::uint64_t, std::uint64_t{1} << 32>;
+    struct Convertible {
+        constexpr operator int() const { return 1; }
+    };
+    static_assert(eye_offset<upper> && eye_offset<lower> && eye_offset<far>);
+    static_assert(!eye_offset<Convertible>);
+    STATIC_ASSERT_MD_EQ(md::eye<2>(upper{}), md::eye<2>(1));
+    STATIC_ASSERT_MD_EQ(md::eye<2>(lower{}), md::eye<2>(-1));
+    EXPECT_MD_EQ(md::eye(2, far{}), md::eye<2>(2));
+
+    md_test::for_cases(0xE9Eu, 32, [](auto &rng) {
+        const int n = rng.integer(0, 16);
+        const auto above = md::eye(n, upper{});
+        const auto below = md::eye(n, lower{});
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                EXPECT_EQ(above(i, j), j - i == 1);
+                EXPECT_EQ(below(i, j), j - i == -1);
+            }
+        }
+    });
 }
 
 TEST(Eye, OnlyInferredSquareWidensIndex) {
