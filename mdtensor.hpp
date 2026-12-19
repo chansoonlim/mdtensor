@@ -53,6 +53,8 @@
  */
 
 
+#include <utility>
+
 //BEGIN_FILE_INCLUDE: /home/runner/work/mdtensor/mdtensor/mdtensor/core/base/base.hpp
 /**
  * @file
@@ -1027,9 +1029,9 @@ get_sorted_axes(std::integer_sequence<value_t, axes...>,
 template <extents_c in_t, std::integral value_t, value_t... axes>
 [[nodiscard]] constexpr auto
 expand_extents_dims(const in_t &in,
-                    std::integer_sequence<value_t, axes...>) noexcept {
+                    std::integer_sequence<value_t, axes...> dims) noexcept {
     constexpr auto sorted = get_sorted_axes<in_t::rank() + sizeof...(axes)>(
-        std::integer_sequence<value_t, axes...>{}, std::less<>{});
+        dims, std::less<>{});
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return detail::expand_extents_dims_impl(
@@ -3178,7 +3180,8 @@ broadcast_only_input(std::index_sequence<uranks...>,
 template <bool keepdims, bool has_escape, std::integral axes_t, axes_t... axes,
           std::size_t... uranks, bool... is_input>
 [[nodiscard]] constexpr decltype(auto)
-reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
+reduce_impl(auto &&prepare, auto &&func,
+            std::integer_sequence<axes_t, axes...> dims,
             std::index_sequence<uranks...>,
             std::integer_sequence<bool, is_input...>, auto &&...ios) {
     static_assert(sizeof...(is_input) == sizeof...(ios));
@@ -3203,8 +3206,7 @@ reduce_impl(auto &&prepare, auto &&func, std::integer_sequence<axes_t, axes...>,
 
         } else {
             return get_sorted_axes<ins_bexts_t::rank()>(
-                std::integer_sequence<axes_t, axes...>{},
-                std::greater<std::size_t>{});
+                dims, std::greater<std::size_t>{});
         }
     }();
 
@@ -3383,7 +3385,7 @@ template <typename value_t, std::size_t size>
 template <bool keepdims = false, std::integral axes_t, axes_t... axes,
           std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_extents(std::integer_sequence<axes_t, axes...>,
+make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
                      std::index_sequence<uranks...>, uout_exts_t &&uout_exts,
                      auto &&...ins) {
     static_assert(sizeof...(ins) > 0, "At least one input must be provided.");
@@ -3409,8 +3411,7 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...>,
 
         } else {
             return get_sorted_axes<ins_bexts_t::rank()>(
-                std::integer_sequence<axes_t, axes...>{},
-                std::greater<std::size_t>{});
+                dims, std::greater<std::size_t>{});
         }
     }();
 
@@ -3460,14 +3461,14 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     std::index_sequence<uranks...>, uout_exts_t &&uout_exts,
                     auto &&...ins) {
     using value_t = calc_type_t<dtype, decltype(ins)...>;
 
     const auto out_exts = make_reduced_extents<keepdims>(
-        std::integer_sequence<axes_t, axes...>{},
-        std::index_sequence<uranks...>{}, std::forward<uout_exts_t>(uout_exts),
+        dims, std::index_sequence<uranks...>{},
+        std::forward<uout_exts_t>(uout_exts),
         std::forward<decltype(ins)>(ins)...);
 
     return make_tensor<value_t>(out_exts);
@@ -3476,12 +3477,11 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     uout_exts_t &&uout_exts, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return make_reduced_tensor<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -3490,7 +3490,7 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks>
 [[nodiscard]] constexpr auto
-make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensors(std::integer_sequence<axes_t, axes...> dims,
                      std::index_sequence<uranks...>, auto &&uout_exts_tuple,
                      auto &&...ins) {
     static_assert(sizeof...(uranks) == sizeof...(ins),
@@ -3512,8 +3512,7 @@ make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
         return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             return std::tuple{
                 make_tensor<value_t>(make_reduced_extents<keepdims>(
-                    std::integer_sequence<axes_t, axes...>{},
-                    std::index_sequence<uranks...>{},
+                    dims, std::index_sequence<uranks...>{},
                     std::get<Is>(uout_exts_tuple),
                     std::forward<decltype(ins)>(ins)...))...};
         }(std::make_index_sequence<outs_num>{});
@@ -3523,12 +3522,11 @@ make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes>
 [[nodiscard]] constexpr auto
-make_reduced_tensors(std::integer_sequence<axes_t, axes...>,
+make_reduced_tensors(std::integer_sequence<axes_t, axes...> dims,
                      auto &&uout_exts_tuple, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return make_reduced_tensors<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<decltype(uout_exts_tuple)>(uout_exts_tuple),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -3707,13 +3705,12 @@ namespace mdtensor::core {
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...>,
+resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...> dims,
                        std::index_sequence<uranks...>, uout_exts_t &&uout_exts,
                        auto &&...ins) {
     if constexpr (core::nullopt_t_c<decltype(out)>) {
         return make_reduced_tensor<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<uranks...>{},
+            dims, std::index_sequence<uranks...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
 
@@ -3721,8 +3718,7 @@ resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...>,
         using value_t = calc_type_t<dtype, decltype(ins)...>;
 
         const auto out_exts = make_reduced_extents<keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<uranks...>{},
+            dims, std::index_sequence<uranks...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
 
@@ -3734,13 +3730,12 @@ resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
-resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...>,
+resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...> dims,
                        uout_exts_t &&uout_exts, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return resolve_reduced_output<dtype, keepdims>(
             std::forward<decltype(out)>(out),
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -3749,15 +3744,14 @@ resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...>,
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks>
 [[nodiscard]] constexpr auto resolve_reduced_outputs(
-    auto &&out_tuple, std::integer_sequence<axes_t, axes...>,
+    auto &&out_tuple, std::integer_sequence<axes_t, axes...> dims,
     std::index_sequence<uranks...>, auto &&uout_exts_tuple, auto &&...ins) {
     static_assert(sizeof...(uranks) == sizeof...(ins),
                   "Number of uranks must match number of inputs.");
 
     if constexpr (core::nullopt_t_c<decltype(out_tuple)>) {
         return make_reduced_tensors<dtype, keepdims>(
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<uranks...>{},
+            dims, std::index_sequence<uranks...>{},
             std::forward<decltype(uout_exts_tuple)>(uout_exts_tuple),
             std::forward<decltype(ins)>(ins)...);
 
@@ -3779,8 +3773,7 @@ template <typename dtype = void, bool keepdims = false, std::integral axes_t,
                 return std::tuple{resolve_output<value_t>(
                     std::get<Is>(out_tuple),
                     make_reduced_extents<keepdims>(
-                        std::integer_sequence<axes_t, axes...>{},
-                        std::index_sequence<uranks...>{},
+                        dims, std::index_sequence<uranks...>{},
                         std::get<Is>(uout_exts_tuple),
                         std::forward<decltype(ins)>(ins)...))...};
             }(std::make_index_sequence<outs_num>{});
@@ -3792,13 +3785,12 @@ template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes>
 [[nodiscard]] constexpr auto
 resolve_reduced_outputs(auto &&out_tuple,
-                        std::integer_sequence<axes_t, axes...>,
+                        std::integer_sequence<axes_t, axes...> dims,
                         auto &&uout_exts_tuple, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return resolve_reduced_outputs<dtype, keepdims>(
             std::forward<decltype(out_tuple)>(out_tuple),
-            std::integer_sequence<axes_t, axes...>{},
-            std::index_sequence<((void)Is, 0)...>{},
+            dims, std::index_sequence<((void)Is, 0)...>{},
             std::forward<decltype(uout_exts_tuple)>(uout_exts_tuple),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -3965,6 +3957,8 @@ using dextents = core::dextents<IndexType, Rank>;
 
 template <std::size_t Rank, class IndexType = std::size_t>
 using dims = core::dims<Rank, IndexType>;
+
+template <int... Is> using axes = std::integer_sequence<int, Is...>;
 
 template <typename ElementType, typename Extents,
           typename LayoutPolicy = core::stdex::layout_right,
@@ -7358,7 +7352,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
-    return sum<dtype, false, backend, mode>(in, std::index_sequence<>{},
+    return sum<dtype, false, backend, mode>(in, axes<>{},
                                             std::nullopt, initial, where);
 }
 
@@ -7405,7 +7399,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     if constexpr (backend == core::Backend::SIMD) {
         static_cast<void>(sum<calc_t, false, backend, policy>(
             multiply<calc_t, backend, policy>(in_mds, in_mds),
-            std::integer_sequence<int, -1>{}, out_md));
+            axes<-1>{}, out_md));
         static_cast<void>(sqrt<calc_t, backend, policy>(out_md, out_md));
 
     } else {
@@ -7673,7 +7667,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
           std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto all(auto &&in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  where_t &&where = where_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -7698,8 +7692,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
     } else {
         auto out_md = core::resolve_reduced_output<bool, keepdims>(
-            core::forward_output<out_t>(out),
-            std::integer_sequence<axes_t, axes...>{},
+            core::forward_output<out_t>(out), dims,
             core::extents<std::uint8_t>{}, in_mds);
 
         // Initialize only after reduce_masked has staged overlapping inputs
@@ -7709,7 +7702,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             [](const auto &in_u, auto &out_u, const auto &where_u) {
                 ufunc::logical_and_ufunc(in_u, out_u, out_u, where_u);
             },
-            std::integer_sequence<axes_t, axes...>{},
+            dims,
             std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
             where_mds);
 
@@ -7724,7 +7717,7 @@ template <core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr bool all(auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
     return all<false, backend, mode>(
-        std::forward<decltype(in)>(in), std::index_sequence<>{}, std::nullopt,
+        std::forward<decltype(in)>(in), axes<>{}, std::nullopt,
         std::forward<decltype(where)>(where));
 }
 
@@ -8207,7 +8200,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
           axes_t... axes, typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto any(auto &&in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  where_t &&where = where_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
@@ -8232,8 +8225,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
     } else {
         auto out_md = core::resolve_reduced_output<bool, keepdims>(
-            core::forward_output<out_t>(out),
-            std::integer_sequence<axes_t, axes...>{},
+            core::forward_output<out_t>(out), dims,
             core::extents<std::uint8_t>{}, in_mds);
 
         core::detail::reduce_masked<keepdims, backend, policy>(
@@ -8241,7 +8233,7 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             [](const auto &in_u, auto &out_u, const auto &where_u) {
                 ufunc::logical_or_ufunc(in_u, out_u, out_u, where_u);
             },
-            std::integer_sequence<axes_t, axes...>{},
+            dims,
             std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
             where_mds);
 
@@ -8255,9 +8247,9 @@ template <core::Backend backend = core::Backend::AUTO,
     requires(!core::integer_sequence_c<where_t>)
 [[nodiscard]] constexpr bool any(auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
-    return any<false, backend, mode>(std::forward<decltype(in)>(in),
-                                     std::index_sequence<>{}, std::nullopt,
-                                     std::forward<decltype(where)>(where));
+    return any<false, backend, mode>(
+        std::forward<decltype(in)>(in), axes<>{}, std::nullopt,
+        std::forward<decltype(where)>(where));
 }
 
 } // namespace mdtensor
@@ -9336,9 +9328,8 @@ namespace mdtensor {
 template <std::integral axes_t, axes_t... axes>
 [[nodiscard]] constexpr auto
 expand_dims(core::detail::expand_dims_source auto &&in,
-            std::integer_sequence<axes_t, axes...>) {
-    return core::expand_dims(std::forward<decltype(in)>(in),
-                             std::integer_sequence<axes_t, axes...>{});
+            std::integer_sequence<axes_t, axes...> positions) {
+    return core::expand_dims(std::forward<decltype(in)>(in), positions);
 }
 
 template <std::int64_t... axes>
@@ -10105,7 +10096,7 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto max(const core::arithmetic_tensor_c auto &in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
@@ -10119,8 +10110,7 @@ template <typename dtype = void, bool keepdims = false,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        core::forward_output<out_t>(out),
-        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
+        core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         in_mds);
 
     auto init = full_like<bool, backend>(out_md, false);
@@ -10143,7 +10133,7 @@ template <typename dtype = void, bool keepdims = false,
                                              where_u);
             }
         },
-        std::integer_sequence<axes_t, axes...>{},
+        dims,
         std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
         core::detail::scratch_output{init}, mask);
 
@@ -10165,7 +10155,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
     return max<dtype, false, backend, mode>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+        in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor
@@ -10196,7 +10186,7 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
-                                 std::integer_sequence<axes_t, axes...>,
+                                 std::integer_sequence<axes_t, axes...> dims,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
@@ -10210,8 +10200,7 @@ template <typename dtype = void, bool keepdims = false,
     using calc_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
     auto out_md = core::resolve_reduced_output<calc_t, keepdims>(
-        core::forward_output<out_t>(out),
-        std::integer_sequence<axes_t, axes...>{}, core::extents<std::uint8_t>{},
+        core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         in_mds);
 
     auto init = full_like<bool, backend>(out_md, false);
@@ -10234,7 +10223,7 @@ template <typename dtype = void, bool keepdims = false,
                                              where_u);
             }
         },
-        std::integer_sequence<axes_t, axes...>{},
+        dims,
         std::integer_sequence<bool, true, false, false, true>{}, in_mds, out_md,
         core::detail::scratch_output{init}, mask);
 
@@ -10256,7 +10245,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
     return min<dtype, false, backend, mode>(
-        in, std::index_sequence<>{}, std::nullopt, initial, where);
+        in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor
@@ -10419,13 +10408,12 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
-                                    std::integer_sequence<axes_t, axes...>,
+                                    std::integer_sequence<axes_t, axes...> dims,
                                     out_t &&out = out_t{std::nullopt},
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
     return detail::nan_extreme<true, dtype, keepdims, backend, mode>(
-        in, std::integer_sequence<axes_t, axes...>{}, std::forward<out_t>(out),
-        initial, where);
+        in, dims, std::forward<out_t>(out), initial, where);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -10436,7 +10424,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto nanmax(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    return nanmax<dtype, false, backend, mode>(in, std::index_sequence<>{},
+    return nanmax<dtype, false, backend, mode>(in, axes<>{},
                                                std::nullopt, initial, where);
 }
 
@@ -10466,13 +10454,12 @@ template <typename dtype = void, bool keepdims = false,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
-                                    std::integer_sequence<axes_t, axes...>,
+                                    std::integer_sequence<axes_t, axes...> dims,
                                     out_t &&out = out_t{std::nullopt},
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
     return detail::nan_extreme<false, dtype, keepdims, backend, mode>(
-        in, std::integer_sequence<axes_t, axes...>{}, std::forward<out_t>(out),
-        initial, where);
+        in, dims, std::forward<out_t>(out), initial, where);
 }
 
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
@@ -10483,7 +10470,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto nanmin(const core::arithmetic_tensor_c auto &in,
                                     const initial_t &initial = std::nullopt,
                                     const where_t &where = std::nullopt) {
-    return nanmin<dtype, false, backend, mode>(in, std::index_sequence<>{},
+    return nanmin<dtype, false, backend, mode>(in, axes<>{},
                                                std::nullopt, initial, where);
 }
 
