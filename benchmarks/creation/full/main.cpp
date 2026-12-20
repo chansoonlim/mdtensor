@@ -9,11 +9,9 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::batch;
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
@@ -27,8 +25,6 @@ struct Target {
                 md::full<dtype, backend>(md::dims<1>{len}, 1, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 

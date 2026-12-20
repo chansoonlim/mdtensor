@@ -11,26 +11,33 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::single;
+    static constexpr auto kernel(std::size_t n) {
+        return n == 1 ? "kernel=diagonal" : "kernel=lu";
+    }
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = md::random::rand<dtype>(md::dims<2>{len, len});
+        // Dense and strictly diagonally dominant for every measured order.
+        auto in = benchmarking::input<dtype>(md::dims<2>{len, len});
+        for (std::size_t i = 0; i < len; ++i) {
+            in(i, i) = static_cast<dtype>(len) + dtype{1};
+        }
         auto out = md::empty<dtype>(md::dims<2>{len, len});
 
+        if (!md::linalg::inv<void, backend>(in, out).second) {
+            state.SkipWithError("Invalid inverse benchmark input");
+            return;
+        }
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
             static_cast<void>(md::linalg::inv<void, backend>(in, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
@@ -38,6 +45,7 @@ int main(int argc, char **argv) {
     benchmarking::Settings settings;
 
     settings.benchmark_name = "inv";
+    settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "ps";
     settings.defaults.backend = "all";
 

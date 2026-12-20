@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Exercise the real benchmark executables once per size. Pass the output
+# directory (e.g. bazel-bin/benchmarks), then optional targets such as math/add.
+set -euo pipefail
+export LC_ALL=C OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_THREAD_LIMIT=4 OMP_WAIT_POLICY=PASSIVE
+
+root=${1:?Pass the directory containing the built benchmarks}
+shift
+sources=$(cd "$(dirname "$0")/../../benchmarks" && pwd)
+targets=("$@")
+if (( $# == 0 )); then
+    shopt -s globstar
+    for src in "$sources"/**/main.cpp; do
+        path=${src#"$sources"/}
+        [[ $path == math/add/raw/gpump/main.cpp ]] && continue  # Disabled example.
+        targets+=("${path%/main.cpp}")
+    done
+fi
+
+# Compare complete names and labels without depending on timing or order.
+# Extra rows (including misleading BigO and RMS results) fail the comparison.
+expect() {
+    local mode=$1 lo=$2 hi=$3 output actual expected
+    shift 3
+    if ! output=$("$exe" --benchmark_color=false --benchmark_min_time=1x \
+            --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
+        echo "$target failed: $output" >&2
+        exit 1
+    fi
+    actual=$(awk '$1 ~ /\/real_time/ {print $1, $NF}' <<< "$output" | sort)
+    expected=$(printf '%s\n' "$@" |
+        awk -v p="$name/$dtype" '{print p "/" $1 "/real_time", $2}' | sort)
+    if [[ $actual != "$expected" ]]; then
+        printf '%s (%s, %s..%s)\nExpected:\n%s\nGot:\n%s\n' \
+            "$target" "$mode" "$lo" "$hi" "$expected" "$actual" >&2
+        exit 1
+    fi
+}
+
+for target in "${targets[@]}"; do
+    exe=$root/$target/main
+    name=${target##*/}
+    dtype=ps
+    case $target in
+        math/sum|random/randint) dtype=i32 ;;
+        logic/all|logic/any|logic/logical_*) dtype=b ;;
+    esac
+
+    empty=("auto/0 kernel=empty")
+    kernel=
+    suffix=
+    case $target in
+        creation/arange) kernel=arange ;;
+        creation/empty) kernel=allocation ;;
+        creation/linspace) kernel=linspace ;;
+        linalg/inv) kernel=lu ;;
+        linalg/matvec|linalg/vecmat) kernel=contraction ;;
+        linalg/norm) kernel=pairwise ;;
+        logic/allclose|logic/array_equal|logic/array_equiv) kernel=short_circuit ;;
+        manipulation/expand_dims) kernel=view ;;
+        random/*) kernel=prng ;;
+        math/add/raw/none) name=add; suffix=raw_none/; kernel=raw_serial ;;
+        math/add/raw/cpump) name=add; suffix=raw_cpump/; kernel=raw_openmp ;;
+        math/sum|linalg/matmul)
+            n=128
+            if [[ $target == math/sum ]]; then name=sum_rows; n=512; fi
+            variants=("" "singleton/")
+            if grep -Fq batch_2x4 "$sources/$target/main.cpp"; then
+                variants+=("batch_2x4/")
+            fi
+            small=() large=() forced=() empty=()
+            for v in "${variants[@]}"; do
+                small+=("auto/${v}32 selected=native" "native/${v}32 selected=native"
+                        "openmp/${v}32 selected=openmp")
+                large+=("auto/$v$n selected=openmp")
+                empty+=("auto/${v}0 kernel=empty")
+                # Only the 2x4 batch has independent products at size one.
+                fallback=native
+                if [[ $v == batch_2x4/ ]]; then fallback=openmp; fi
+                forced+=("openmp/${v}1 selected=$fallback")
+            done
+            expect all 32 32 "${small[@]}"
+            expect auto "$n" "$n" "${large[@]}"
+            if [[ $target == linalg/matmul ]]; then expect openmp 1 1 "${forced[@]}"; fi
+            ;;
+        creation/*|logic/all|logic/any|logic/isclose)
+            expect all 32 32 "auto/32 selected=native" "native/32 selected=native" \
+                "openmp/32 selected=openmp"
+            ;;
+        logic/*|math/*)
+            expect all 32 32 "auto/32 selected=simd" "native/32 selected=native" \
+                "simd/32 selected=simd" "openmp/32 selected=openmp"
+            ;;
+        *) echo "Missing expectations for $target" >&2; exit 1 ;;
+    esac
+    if [[ -n $kernel ]]; then
+        empty=("auto/${suffix}0 kernel=empty")
+        expect all 32 32 "auto/${suffix}32 kernel=$kernel"
+    fi
+    expect auto 0 0 "${empty[@]}"
+
+    case $target in
+        linalg/inv) expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu" ;;
+        linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" ;;
+        math/add)
+            expect auto 1 100 "auto/1 selected=native" "auto/10 selected=native" \
+                "auto/100 selected=simd"
+            expect auto 31 32 "auto/31 selected=native" "auto/32 selected=simd"
+            expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp"
+            expect native 0 1 "native/0 kernel=empty" "native/1 selected=native"
+            ;;
+        math/sum|linalg/matmul|random/rand|logic/isclose)
+            if error=$("$exe" --backend=simd --benchmark_list_tests 2>&1) ||
+               [[ $error != *backend=simd* ]]; then
+                echo "$target must reject an unsupported SIMD request" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
+echo "Checked backend names and labels for ${#targets[@]} benchmarks"

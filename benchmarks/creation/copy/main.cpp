@@ -9,23 +9,14 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::batch;
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(len);
-
-            } else {
-                return md::random::randint<dtype>(len);
-            }
-        }();
+        const auto in = benchmarking::input<dtype>(len);
 
         benchmark::ClobberMemory();
 
@@ -35,8 +26,6 @@ struct Target {
             benchmark::DoNotOptimize(out);
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 

@@ -7,20 +7,14 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#ifndef BENCHMARK_MPMODE_OPENMP
-#define BENCHMARK_MPMODE_OPENMP
-#endif
-
 #include <cstdint>
 #include <type_traits>
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 template <bool Singleton> struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::rows;
+
     static constexpr auto suffix = Singleton ? "/singleton" : "";
 
     // Keep all matrix dtypes. Instantiate the extra batch shape for float32.
@@ -30,7 +24,7 @@ template <bool Singleton> struct Target {
     }
 
     template <typename dtype, md::Backend backend>
-    static inline void run(benchmark::State &state) {
+    static inline md::Backend run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto shape = [&] {
@@ -58,7 +52,7 @@ template <bool Singleton> struct Target {
             }
         }
 #endif
-        benchmarking::label_backend(state, selected);
+        return selected;
     }
 };
 
@@ -66,8 +60,6 @@ int main(int argc, char **argv) {
     benchmarking::Settings settings;
 
     settings.benchmark_name = "matmul";
-    // A fit across different kernels would inherit the first size's label.
-    settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "ps";
     settings.defaults.backend = "all";
 

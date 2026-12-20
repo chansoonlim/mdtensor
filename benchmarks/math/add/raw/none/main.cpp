@@ -7,20 +7,26 @@
  * See README and LICENSE files for full attribution details.
  */
 
+#include <memory>
+#include <vector>
+
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr auto dispatch = benchmarking::Dispatch::fixed;
+    static constexpr auto suffix = "/raw_none";
+    static constexpr auto kernel(std::size_t) {
+        return "kernel=raw_serial";
+    }
+
+    template <typename dtype>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto in1 = std::vector<dtype>(len, 1);
         const auto in2 = std::vector<dtype>(len, 2);
-        auto out = std::vector<dtype>(len, 0);
+        // Keep independent destinations even for bool (vector<bool> packs bits).
+        auto out = std::make_unique<dtype[]>(len);
 
         benchmark::ClobberMemory();
 
@@ -30,8 +36,6 @@ struct Target {
             }
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 

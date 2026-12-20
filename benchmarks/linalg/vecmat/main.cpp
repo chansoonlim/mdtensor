@@ -9,11 +9,12 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::single;
+    static constexpr auto kernel(std::size_t) {
+        return "kernel=contraction";
+    }
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
@@ -28,8 +29,6 @@ struct Target {
             static_cast<void>(md::linalg::vecmat<void, backend>(in1, in2, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
@@ -37,6 +36,7 @@ int main(int argc, char **argv) {
     benchmarking::Settings settings;
 
     settings.benchmark_name = "vecmat";
+    settings.complexity = benchmark::oNSquared;
     settings.defaults.dtype = "ps";
     settings.defaults.backend = "all";
 

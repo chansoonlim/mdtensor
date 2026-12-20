@@ -36,18 +36,20 @@ fi
 
 bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
 
+# Check the full benchmark matrix once. The single-header job also builds
+# examples with only the exported root header on its include path.
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == single ]]; then
+    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
+        --config=single-header //benchmarks/math/{sin,sum}:main
+    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks math/sin math/sum
+fi
+
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
-    # Verify OpenMP registration and include both sides of the work cutoffs.
-    cases=$(bazelisk --output_user_root=/ci/bazel-root run -c opt "${cache_args[@]}" \
-        //benchmarks/linalg/matmul:main -- --dtype=ps --backend=openmp --benchmark_list_tests)
-    for n in 31 32 33 101 102 128; do
-        grep -Fq "matmul/ps/openmp/$n/" <<< "$cases"
-    done
-    grep -Fq 'matmul/ps/openmp/singleton/128/' <<< "$cases"
-    cases=$(bazelisk --output_user_root=/ci/bazel-root run -c opt "${cache_args[@]}" \
-        //benchmarks/math/sum:main -- --dtype=i32 --backend=openmp --benchmark_list_tests)
-    grep -Fq 'sum_rows/i32/openmp/1024/' <<< "$cases"
-    grep -Fq 'sum_rows/i32/openmp/singleton/1024/' <<< "$cases"
+    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
+        //benchmarks/...
+    bash .github/ci/benchmark_ranges.sh \
+        bazel-bin/benchmarks/linalg/matmul/main bazel-bin/benchmarks/math/sum/main
+    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \

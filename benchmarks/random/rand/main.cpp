@@ -11,25 +11,25 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr auto dispatch = benchmarking::Dispatch::fixed;
+    static constexpr auto kernel(std::size_t) {
+        return "kernel=prng";
+    }
+
+    template <typename dtype>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         auto out = md::empty<dtype>(len);
+        constexpr md::random::seed_t seed{1};
 
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::random::rand<dtype>(out.extents(), out));
+            static_cast<void>(md::random::rand<dtype>(out.extents(), out, seed));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "rand";
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
+    settings.defaults.backend = "auto";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

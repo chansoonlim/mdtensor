@@ -9,34 +9,18 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in1 = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(len);
+        const auto in1 = benchmarking::input<dtype>(len);
 
-            } else {
-                return md::random::randint<dtype>(len);
-            }
-        }();
+        const auto in2 = benchmarking::input<dtype>(len, 2);
 
-        const auto in2 = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(len);
-
-            } else {
-                return md::random::randint<dtype>(len);
-            }
-        }();
-
-        auto out = md::empty<dtype>(len);
+        auto out = md::empty<bool>(len);
 
         benchmark::ClobberMemory();
 
@@ -44,8 +28,6 @@ struct Target {
             static_cast<void>(md::equal<backend>(in1, in2, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 

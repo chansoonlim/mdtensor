@@ -12,24 +12,48 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
+#include <utility>
 
 #include <benchmark/benchmark.h>
 
+#ifdef MDTENSOR_USE_SINGLE_HEADER
+#include "mdtensor.hpp"
+#else
 #include "mdtensor/mdtensor.hpp"
+#endif
 
 namespace md = mdtensor;
 
 namespace benchmarking {
+
+// Describe the measured shape, not every possible use of the operation.
+// A single system can take a backend argument but has no batch to split.
+// A fixed kernel has no selectable backend at all.
+enum class Dispatch { elementwise, batch, rows, single, fixed };
+
+// Identical operands across backend runs. Setup is outside the timed loop.
+template <typename T>
+[[nodiscard]] auto input(const auto &shape, std::uint64_t seed = 1) {
+    if constexpr (std::is_floating_point_v<T>) {
+        return md::random::rand<T>(shape, std::nullopt, md::random::seed_t{seed});
+    } else {
+        return md::random::randint<T>(shape, std::nullopt, std::nullopt,
+                                      std::nullopt, md::random::seed_t{seed});
+    }
+}
 
 // Keep the requested mode in the benchmark name. Record the loop selected
 // for the measured input separately, including runtime AUTO decisions.
@@ -50,7 +74,7 @@ inline void label_backend(benchmark::State &state, md::Backend backend) {
 
 struct Options {
     std::string dtype = "ps";
-    std::string backend = "none";
+    std::string backend = "all";
     bool range_multiplier = true;
     std::size_t range_start = 1;
     std::size_t range_end = 1'000'000;
@@ -141,6 +165,27 @@ option_value(std::string_view argument, std::string_view option_name,
         }
     }
 
+    // Validate the merged options, so a single override is checked against
+    // the benchmark's default for the other endpoint.
+    if (options.range_start > options.range_end) {
+        throw std::invalid_argument("--range_start must not exceed --range_end");
+    }
+    if (!std::in_range<std::int64_t>(options.range_end)) {
+        throw std::invalid_argument("--range_end must fit in int64_t");
+    }
+    if (!std::in_range<int>(options.range_step) || options.range_step == 0) {
+        throw std::invalid_argument("--range_step must be a positive int");
+    }
+    if (options.range_multiplier && options.range_step == 1) {
+        throw std::invalid_argument("--range_step must be at least 2 for powers");
+    }
+    // Google Benchmark indexes the instances of one family with an int.
+    if (!options.range_multiplier &&
+        (options.range_end - options.range_start) / options.range_step >=
+            std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("--range_step produces too many sizes");
+    }
+
     argc = write_index;
     argv[write_index] = nullptr;
 
@@ -169,6 +214,41 @@ make_benchmark_name(const Settings &settings, std::string_view dtype_name,
     return prefix + std::string(dtype_name) + "/" + std::string(mpmode_name);
 }
 
+// Google Benchmark stops the clock when the state loop finishes. Resolve
+// labels here, without instrumenting the measured operation or its hot loop.
+template <typename Target, typename dtype, md::Backend backend>
+inline void measure(benchmark::State &state) {
+    constexpr auto path = Target::dispatch;
+    const auto n = static_cast<std::size_t>(state.range(0));
+    if constexpr (path == Dispatch::rows) {
+        // The operation's own decision needs the actual multidimensional view.
+        const auto selected = Target::template run<dtype, backend>(state);
+        if (n) label_backend(state, selected);
+    } else if constexpr (path == Dispatch::fixed || path == Dispatch::single) {
+        if constexpr (path == Dispatch::fixed) {
+            Target::template run<dtype>(state);
+        } else {
+            Target::template run<dtype, backend>(state);
+        }
+        if (n) state.SetLabel(Target::kernel(n));
+    } else {
+        Target::template run<dtype, backend>(state);
+        if constexpr (path == Dispatch::elementwise) {
+            // Packed 1-D built-ins follow run_builtin with these extents.
+            if (n) label_backend(state, md::core::detail::select_elementwise_backend(
+                                            backend, n, n, n));
+        } else {
+            static_assert(path == Dispatch::batch);
+            // Generic batch_impl uses its ordered loop unless explicitly
+            // asked for OpenMP. All these targets have positive batch rank.
+            if (n) label_backend(state, backend == md::Backend::AUTO
+                                            ? md::Backend::NATIVE : backend);
+        }
+    }
+    if (!n) state.SetLabel("kernel=empty");
+    state.SetComplexityN(state.range(0));
+}
+
 template <typename Target, typename dtype, md::Backend backend>
 [[nodiscard]] inline std::size_t
 register_one(const Options &options, const Settings &settings,
@@ -181,19 +261,21 @@ register_one(const Options &options, const Settings &settings,
         if constexpr (requires { Target::suffix; }) name += Target::suffix;
 
         auto *registered = benchmark::RegisterBenchmark(
-            name.c_str(), [](benchmark::State &state) {
-                Target::template run<dtype, backend>(state);
-            });
+            name.c_str(), &measure<Target, dtype, backend>);
 
         registered->Unit(settings.unit);
 
         if (options.range_multiplier) {
-            registered->RangeMultiplier(options.range_step)
-                ->Range(options.range_start, options.range_end);
-
+            registered->RangeMultiplier(static_cast<int>(options.range_step))
+                ->Range(static_cast<std::int64_t>(options.range_start),
+                        static_cast<std::int64_t>(options.range_end));
         } else {
-            registered->DenseRange(options.range_start, options.range_end,
-                                   options.range_step);
+            // DenseRange adds the step once past the last argument, even
+            // when that argument is INT64_MAX. Stop before the addition.
+            for (auto n = options.range_start;; n += options.range_step) {
+                registered->Arg(static_cast<std::int64_t>(n));
+                if (options.range_end - n < options.range_step) break;
+            }
         }
 
         for (const auto n : options.extra_sizes) registered->Arg(n);
@@ -201,7 +283,13 @@ register_one(const Options &options, const Settings &settings,
         if (settings.use_real_time) {
             registered->UseRealTime();
         }
-        if (settings.complexity != benchmark::oNone) {
+        // BigO and RMS inherit the first label. Never fit across runtime
+        // dispatch paths, and never feed a zero size to a complexity fit.
+        constexpr bool varies = Target::dispatch == Dispatch::rows ||
+            (Target::dispatch == Dispatch::elementwise &&
+             backend == md::Backend::AUTO);
+        if (!varies && options.range_start != 0 &&
+            settings.complexity != benchmark::oNone) {
             registered->Complexity(settings.complexity);
         }
 
@@ -223,16 +311,27 @@ template <typename Target, typename dtype>
         }
     };
 
+    constexpr auto path = Target::dispatch;
     register_mode.template operator()<md::Backend::AUTO>("auto");
-    register_mode.template operator()<md::Backend::NATIVE>("native");
-
-#ifdef BENCHMARK_MPMODE_SIMD
-    register_mode.template operator()<md::Backend::SIMD>("simd");
+    if constexpr (path == Dispatch::single) {
+        // Keep explicit requests for rank-zero batches, but measure their
+        // one kernel just once under --backend=all.
+        if (!all) {
+            register_mode.template operator()<md::Backend::NATIVE>("native");
+            if constexpr (requires { Target::accepts_simd; }) {
+                static_assert(Target::accepts_simd);
+                register_mode.template operator()<md::Backend::SIMD>("simd");
+            }
+        }
+    } else if constexpr (path != Dispatch::fixed) {
+        register_mode.template operator()<md::Backend::NATIVE>("native");
+        if constexpr (path == Dispatch::elementwise) {
+            register_mode.template operator()<md::Backend::SIMD>("simd");
+        }
+#ifdef MDTENSOR_USE_OPENMP
+        register_mode.template operator()<md::Backend::OPENMP>("openmp");
 #endif
-
-#if defined(MDTENSOR_USE_OPENMP) && defined(BENCHMARK_MPMODE_OPENMP)
-    register_mode.template operator()<md::Backend::OPENMP>("openmp");
-#endif
+    }
 
     return count;
 }

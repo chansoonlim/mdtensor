@@ -100,10 +100,35 @@ Run commands from the repository root. Use `bazelisk` in place of `bazel` in the
 ```sh
 bazel test //tests/math/add:main //tests/math/sum:main
 bazel test -c opt //tests/math/sum:main
-bazel run //benchmarks/math/add:main
+bazel run -c opt //benchmarks/math/add:main
 ```
 
-Use `bazel run //benchmarks/linalg/matmul:main -- --dtype=ps --backend=all` to compare square products on both sides of the OpenMP cutoffs. The default sizes include 31, 32, 33, 101, 102 and 128. Specifying a range option replaces the added sizes. Use `bazel run //benchmarks/math/sum:main -- --dtype=i32 --backend=all` for integer row sums. Compare the ordinary and `singleton` cases with the same thread count. Read the requested backend from the name and the runtime choice from `selected`. For `norm`, `kernel=pairwise` describes the summation algorithm. Check compiler vectorization reports or generated instructions to establish SIMD use.
+Use `bazel run -c opt //benchmarks/linalg/matmul:main -- --dtype=ps --backend=all` to compare square products on both sides of the OpenMP cutoffs. The default sizes include 31, 32, 33, 101, 102 and 128. Specifying a range option replaces the added sizes. Use `bazel run -c opt //benchmarks/math/sum:main -- --dtype=i32 --backend=all` for integer row sums. Compare the ordinary and `singleton` cases with the same thread count. Read the requested backend from the name and the runtime choice from `selected`. For `norm`, `kernel=pairwise` describes the summation algorithm. Check compiler vectorization reports or generated instructions to establish SIMD use.
+
+### Benchmark dispatch and measurement
+
+Build and check the registered benchmark executables from the repository root.
+
+```sh
+bazelisk build -c opt //benchmarks/...
+bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks
+bash .github/ci/benchmark_ranges.sh bazel-bin/benchmarks/linalg/matmul/main bazel-bin/benchmarks/math/sum/main
+bazelisk run -c opt //benchmarks/math/add:main -- --backend=all --benchmark_repetitions=7
+```
+
+Choose `Target::dispatch` for the exact operation **and shape being timed**. The [common runner](benchmarks/common/benchmarking.hpp) owns registration and labeling. Include it from the target to support both header layouts. Keep setup, validation and labeling outside the timed loop.
+
+| Dispatch | Contract |
+|---|---|
+| `elementwise` | Contiguous rank-one built-ins with direct accessors and independent outputs. Register AUTO, NATIVE, SIMD and, when enabled, OPENMP. Resolve the label with the same `select_elementwise_backend` call as the operation. |
+| `batch` | Ordinary positive-rank batches, including `isclose` and the axis reductions `all` and `any`. AUTO uses the native loop. Explicit OPENMP is available in OpenMP builds. |
+| `rows` | For `matmul` and integer row sums return the decision made by the operation-specific selector on the actual shape. A forced request may still take the native path. |
+| `single` | One numerical kernel for this shape, with no batch axis to distribute. Measure once for `all`. Keep explicit `native` and the existing `norm --backend=simd` request. |
+| `fixed` | One kernel with no selectable backend. Register a single `auto` entry for `auto` or `all`. Reject unsupported requests. |
+
+The name contains the requested mode. `selected=` describes a library loop selected for the measured input. Inspect generated code to confirm hardware SIMD instructions. `kernel=` identifies a fixed algorithm or an empty workload. The empty label makes no claim about setup work. For zero sizes and families whose selection can vary, skip complexity fits because Google Benchmark copies the first report label onto BigO and RMS. Keep explicit backend comparisons on identical inputs. Generation uses fixed seeds, including for the PRNG benchmarks. Equality scans use equal arrays in separate storage. The CPU raw baselines use `/raw_none` and `/raw_cpump` suffixes and independently addressable outputs even for `bool`. Add registration and label checks in [benchmark_backends.sh](.github/ci/benchmark_backends.sh) for each new path.
+
+### Final verification
 
 Before merging, run the full suite against both the modular headers and the locally generated single header.
 

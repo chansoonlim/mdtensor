@@ -9,15 +9,15 @@
 
 #define BENCHMARK_SKIP_INTEGER_TYPES
 
-#define BENCHMARK_MPMODE_SIMD
-
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::single;
+    static constexpr bool accepts_simd = true;
+    static constexpr auto kernel(std::size_t) {
+        return "kernel=pairwise";
+    }
+
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
@@ -31,11 +31,6 @@ struct Target {
             benchmark::DoNotOptimize(result);
             benchmark::ClobberMemory();
         }
-
-        // The name records the requested mode. All modes use the same
-        // pairwise kernel. Compiler vectorization is not guaranteed.
-        state.SetLabel(len ? "kernel=pairwise" : "kernel=empty");
-        state.SetComplexityN(state.range(0));
     }
 };
 

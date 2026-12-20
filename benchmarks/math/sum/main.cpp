@@ -8,20 +8,15 @@
  */
 
 #define BENCHMARK_SKIP_FLOATING_POINT_TYPES
-#ifndef BENCHMARK_MPMODE_OPENMP
-#define BENCHMARK_MPMODE_OPENMP
-#endif
 
 #include <cstdint>
 #include <type_traits>
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 template <bool Singleton> struct Target {
+    static constexpr auto dispatch = benchmarking::Dispatch::rows;
+
     static constexpr auto suffix = Singleton ? "/singleton" : "";
 
     template <typename dtype, md::Backend>
@@ -30,7 +25,7 @@ template <bool Singleton> struct Target {
     }
 
     template <typename dtype, md::Backend backend>
-    static inline void run(benchmark::State &state) {
+    static inline md::Backend run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto shape = [&] {
@@ -61,7 +56,7 @@ template <bool Singleton> struct Target {
             }
         }
 #endif
-        benchmarking::label_backend(state, selected);
+        return selected;
     }
 };
 
@@ -69,8 +64,6 @@ int main(int argc, char **argv) {
     benchmarking::Settings settings;
 
     settings.benchmark_name = "sum_rows";
-    // A fit across different kernels would inherit the first size's label.
-    settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "i32";
     settings.defaults.backend = "all";
 
