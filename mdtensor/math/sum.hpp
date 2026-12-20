@@ -389,6 +389,8 @@ template <typename dtype = void, bool keepdims = false,
     auto result = core::resolve_reduced_output<calc_t, keepdims>(
         core::forward_output<out_t>(out), dims, core::extents<std::uint8_t>{},
         values);
+    if (detail::empty_reduction_output(result, initial)) return result;
+
     using view_t = decltype(values);
     constexpr auto rank = view_t::rank();
     constexpr auto reduced = core::detail::reduction_axes<rank, true>(dims);
@@ -401,14 +403,15 @@ template <typename dtype = void, bool keepdims = false,
         core::detail::direct_view<decltype(core::to_const_mdspan(initial))> &&
         core::detail::direct_view<dest_t> && dest_t::is_always_unique();
 
+    constexpr auto setup = detail::reduction_setup(backend);
     const auto reduce_slices = [&](auto &sums) {
         // Seed after staging. Empty or fully masked sums use zero.
-        core::detail::reduce_masked<keepdims, backend, policy>(
+        detail::reduce_numeric<keepdims, backend, policy>(
             [&] {
                 if constexpr (core::nullopt_t_c<initial_t>) {
-                    fill<backend>(sums, calc_t{0});
+                    fill<setup>(sums, calc_t{0});
                 } else {
-                    static_cast<void>(full<calc_t, backend, policy>(
+                    static_cast<void>(full<calc_t, setup, policy>(
                         core::to_mdspan(sums).extents(), initial, sums));
                 }
             },
@@ -419,15 +422,14 @@ template <typename dtype = void, bool keepdims = false,
                         sum, sum, std::nullopt);
                 }
             },
-            dims, std::integer_sequence<bool, true, false, true>{}, values,
-            sums, mask);
+            dims, values, sums, mask);
     };
 
     // Keep the existing traversal for transposes and column-major input.
     // A sliced or padded view can still have contiguous rows.
     if constexpr (integer_rows && !core::is_always_c_contiguous<view_t>()) {
         if (!values.empty() && values.stride(rank - 1) != 1) {
-            detail::with_accumulator<calc_t, backend>(result, reduce_slices);
+            detail::with_accumulator<calc_t, setup>(result, reduce_slices);
             return result;
         }
     }
@@ -448,9 +450,8 @@ template <typename dtype = void, bool keepdims = false,
         }
         if (skip) {
             if constexpr (scalar_seed) {
-                // An empty batch has no rows to seed. An empty reduction
-                // axis can still leave a nonempty output.
-                if (!dest.empty()) fill<backend>(result, seed);
+                // An empty reduction axis can leave a nonempty output.
+                fill<backend>(result, seed);
             } else {
                 static_cast<void>(full<calc_t, backend, policy>(
                     dest.extents(), seeds, dest));
@@ -529,7 +530,7 @@ template <typename dtype = void, bool keepdims = false,
                 dest, selection);
         }
     } else {
-        detail::with_accumulator<calc_t, backend>(result, reduce_slices);
+        detail::with_accumulator<calc_t, setup>(result, reduce_slices);
     }
     return result;
 }

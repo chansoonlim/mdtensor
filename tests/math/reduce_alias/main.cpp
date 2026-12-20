@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
@@ -161,6 +162,34 @@ TEST(ReduceAlias, ExplicitModes) {
 }
 
 #ifdef MDTENSOR_USE_OPENMP
+TEST(ReduceAlias, ParallelStridedOutputsShareInputMaskAndSeed) {
+    constexpr auto backend = md::Backend::OPENMP;
+    tensor<int, 2, 3, 2> x{{1, 2, 3, 4, 5, 6, 7, 8, 0, 10, 11, 12}};
+    auto out = md::submdspan(x, md::slice<1, 2>{}, md::full_extent,
+                             md::slice<0, 1>{});
+    auto mask = md::submdspan(x, 1, 1, md::full_extent);
+    // The first output supplies the seed and the second controls selection
+    // for all three slices. Only the odd-indexed elements are selected.
+    static_cast<void>(md::sum<int, true, backend>(
+        x, md::axes<-1, 0>{}, out, out(0, 0, 0), mask));
+    EXPECT_MD_EQ(out, (tensor<int, 1, 3, 1>{{17, 21, 25}}));
+}
+
+TEST(ReduceAlias, ParallelExtremaRejectBeforeWritingAnySlice) {
+    constexpr auto backend = md::Backend::OPENMP;
+    tensor<int, 2, 3> x{{1, 2, 3, 4, 5, 6}};
+    auto out = md::submdspan(x, 1, md::full_extent);
+    const tensor<bool, 2, 3> mask{{true, true, false, true, false, false}};
+    EXPECT_THROW(static_cast<void>(md::min<int, false, backend>(
+                     x, rows, out, std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
+    EXPECT_THROW(static_cast<void>(md::max<int, false, backend>(
+                     x, rows, out, std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
+}
+
 TEST(ReduceAlias, ParallelSharedInputAndMask) {
     auto a = md::ones<int>(md::dims<2>{3, 128});
     auto out = md::submdspan(a, 2, md::full_extent);

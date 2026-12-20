@@ -340,6 +340,83 @@ struct small_float_system {
     }
 };
 
+// Fast-math can elide round trips through float into wider scratch slots.
+// Both certificate weights and refinement must use the rounded value.
+constexpr float rounded_float(float value) {
+    if (std::is_constant_evaluated()) return value;
+    const volatile float rounded = value;
+    return rounded;
+}
+
+// For a coupled endpoint k, seek a linear combination of the equations
+// that eliminates every variable except k. Solve U^T y = Ukk e_k and
+// L^T w = y in the existing workspace. The scale is immaterial.
+// Only the original equations, never a rounded LU factor, can certify
+// that the resulting combination really isolates the component.
+// Return nullopt if the proposed weights fail the check.
+template <typename Index>
+constexpr std::optional<bool> coupled_float_endpoint(
+    const auto &lu, auto &tmp, Index k, const auto &coefficient, const auto &rhs) {
+    const Index n = lu.extent(0);
+    for (Index i = 0; i < n; ++i) {
+        auto &v = tmp(i).value;
+        v = i == k ? 1 : 0;
+        if (i <= k) continue;
+        for (Index j = k; j < i; ++j) v -= lu(j, i) * tmp(j).value;
+        v /= lu(i, i);
+    }
+    long double peak{};
+    for (Index r = n; r > 0; --r) {
+        const Index i = r - 1;
+        auto &v = tmp(i).value;
+        for (Index j = r; j < n; ++j) v -= lu(j, i) * tmp(j).value;
+        if (!core::is_finite_value(v)) return std::nullopt;
+        peak = std::max(peak, magnitude(v));
+    }
+    if (peak == 0 || peak > std::numeric_limits<double>::max())
+        return std::nullopt;
+    // Approximate the corresponding adjugate row. Cancel the common
+    // denominator with the other active pivots, ignoring powers of two
+    // and disconnected blocks. A rounded proposal only counts if the
+    // exact column checks below succeed. With binary32 weights and
+    // binary row scales even the lowest product bit is normal in double.
+    long double scale = 1;
+    for (Index i = 0; i < n; ++i) {
+        if (i == k || tmp(i).value == 0) continue;
+        const double p = magnitude(lu(i, i));
+        scale *= p / row_scale(p);
+        if (scale >= 2) scale *= .5;
+    }
+    scale /= row_scale(static_cast<double>(peak));
+    for (Index i = 0; i < n; ++i) {
+        tmp(i).value = rounded_float(static_cast<float>(tmp(i).value * scale));
+    }
+    const auto weight = [&](Index i) { return static_cast<double>(tmp(i).value); };
+    double d{};
+    for (Index j = 0; j < n; ++j) {
+        const double dot = retry_product<double>(
+            n, weight, [&](Index i) { return coefficient(i, j); }, 0.);
+        if (j == k) d = dot;
+        else if (dot != 0) return std::nullopt;
+    }
+    if (d == 0) return std::nullopt;
+    // Subtract the endpoint inside the same exact accumulation. Each
+    // product of two binary32 values fits in a binary64 significand.
+    const auto exceeds = [&](double limit) {
+        const double diff = retry_product<double>(
+            2 * static_cast<std::size_t>(n),
+            [&](auto p) { return weight(p / 2); },
+            [&](auto p) -> double {
+                const Index i = p / 2;
+                return p % 2 ? -limit * coefficient(i, k) : rhs(i);
+            }, 0.);
+        // diff / d is the signed distance from the chosen endpoint.
+        return diff != 0 && ((diff < 0) != (d < 0)) == (limit < 0);
+    };
+    constexpr double top = std::numeric_limits<float>::max();
+    return !exceeds(top) && !exceeds(-top);
+}
+
 // nullopt asks the caller to retry with a wider exponent range after
 // releasing the first workspace. Numerical failure is always false.
 template <core::floating_c Calc, core::floating_c work_t, std::size_t RhsRows,
@@ -897,7 +974,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // endpoint exactly. When every other term is certified, the sign of
     // the exact residual divided by the diagonal decides which side of
     // the endpoint the true component lies on.
-    const auto endpoint_overflow = [&](col_t col) {
+    const auto check_endpoints = [&](col_t col) -> std::optional<bool> {
         auto &marks = workspace();
         for (index_t j = 0; j < n; ++j) marks(j).bound = certified(j);
         for (index_t k = n; k > 0; --k) {
@@ -916,10 +993,22 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 marks(i).bound = 1;
             } else if (magnitude(rows(i).value) == std::numeric_limits<float>::max() &&
                        ((r < 0) != (d < 0)) == (rows(i).value < 0)) {
-                return true;
+                return false;
             }
         }
-        return false;
+        bool complete = true;
+        for (index_t k = 0; k < n; ++k) {
+            constexpr double top = std::numeric_limits<float>::max();
+            if (marks(k).bound || magnitude(rows(k).value) != top) continue;
+            const auto ok = coupled_float_endpoint(
+                lu, marks, k, coefficient, [&](index_t i) {
+                    return static_cast<Calc>(rhs(rows(i).source, col)) / rows(i).scale;
+                });
+            if (!ok) complete = false;
+            else if (!*ok) return false;
+        }
+        if (!complete) return std::nullopt;
+        return true;
     };
     // Follow dependencies of a tentative float endpoint in pivot order.
     // The selected equations use only the selected variables, with one row
@@ -1071,13 +1160,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     magnitude(v) > std::numeric_limits<Calc>::max()) return;
                 auto next = static_cast<Calc>(rhs_precision<true>(v));
                 if constexpr (std::same_as<Calc, float>) {
-                    // Fast-math can elide the round trip through float when
-                    // storing into a wider trial slot. Evaluate the residual
-                    // at the actual result precision, including exact zeros.
-                    if (!std::is_constant_evaluated()) {
-                        const volatile float rounded = next;
-                        next = rounded;
-                    }
+                    next = rounded_float(next);
                 }
                 changed |= next != t.bound;
                 t.bound = next;
@@ -1414,16 +1497,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         (lost && (mixed || largest >= top / 2 ||
                                   tiny_component()))) {
                         if (const auto ok = small_blocks(col)) return *ok;
-                        if ((boundary || largest == top) && endpoint_overflow(col)) {
-                            return false;
-                        }
+                        if ((boundary || largest == top) &&
+                            !exact_endpoint_block(col) &&
+                            !check_endpoints(col).value_or(true)) return false;
                     }
                     // Correct cancellation from the original A and b before
                     // a row-local update pushes a finite solution past max().
                     if (boundary || (lost && largest > top / 2)) {
                         refine_sensitive(col, true);
-                        if (boundary && !exact_endpoint_block(col)) return false;
-                        return verify(col, factor);
+                        if (!verify(col, factor)) return false;
+                        // Refinement can change which components round to
+                        // an endpoint. An overshoot still needs a proof for
+                        // the final candidate, not just the initial one.
+                        return !boundary || exact_endpoint_block(col) ||
+                               check_endpoints(col).value_or(false);
                     }
                 } else if (boundary) {
                     // Every equation involving a boundary candidate must

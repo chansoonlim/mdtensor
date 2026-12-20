@@ -59,6 +59,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/linalg/{alias,dot,matmul,norm}:main \
         //tests/logic/{all,any,boolean_reduction}:main \
         //tests/logic/boolean_reduction:regions \
+        //tests/math/reduction_contract:regions \
         //tests/math/{reduce_alias,sum}:main
 
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \

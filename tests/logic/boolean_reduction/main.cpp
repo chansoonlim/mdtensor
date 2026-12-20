@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Logical reductions with empty or fully masked slices.
+ * @brief Logical reductions over columns, empty inputs and masked slices.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -54,6 +54,45 @@ TEST(BooleanReduction, EmptyReducedAndRetainedAxes) {
     EXPECT_MD_EQ(md::any(a, along_rows), (Row{{false, false}}));
     EXPECT_EQ(md::all(a, along_cols).size(), 0u);
     EXPECT_EQ(md::any(a, along_cols).size(), 0u);
+}
+
+TEST(BooleanReduction, MiddleAndLastRowsDecideColumns) {
+#ifdef MDTENSOR_USE_OPENMP
+    constexpr auto backend = md::Backend::OPENMP;
+#else
+    constexpr auto backend = md::Backend::AUTO;
+#endif
+    constexpr md::tensor<bool, md::extents<std::size_t, 3, 1>> where{
+        {true, false, true}};
+    for (int width : {1, 7, 31, 32, 33, 37, 67}) {
+        SCOPED_TRACE(width);
+        md::tensor<int, md::dims<2>> x{md::dims<2>{3, width}};
+        // Cycle through all three-bit columns. End with 001 and then 110
+        // so the last row decides any() and all() at the tail, even at width 1.
+        for (int flip : {0, 7}) {
+            SCOPED_TRACE(flip);
+            for (int j = 0; j < width; ++j) {
+                const int bits = (width - j) ^ flip;
+                x(0, j) = bits & 4;
+                x(1, j) = bits & 2;
+                x(2, j) = bits & 1;
+            }
+            const auto all_rows = md::all<false, backend>(x, along_rows);
+            const auto any_row = md::any<false, backend>(x, along_rows);
+            // A broadcast mask forces the general slice path.
+            const auto masked_all =
+                md::all<false, backend>(x, along_rows, std::nullopt, where);
+            const auto masked_any =
+                md::any<false, backend>(x, along_rows, std::nullopt, where);
+            for (int j = 0; j < width; ++j) {
+                SCOPED_TRACE(j);
+                EXPECT_EQ(all_rows(j), x(0, j) && x(1, j) && x(2, j));
+                EXPECT_EQ(any_row(j), x(0, j) || x(1, j) || x(2, j));
+                EXPECT_EQ(masked_all(j), x(0, j) && x(2, j));
+                EXPECT_EQ(masked_any(j), x(0, j) || x(2, j));
+            }
+        }
+    }
 }
 
 TEST(BooleanReduction, MaskedRowsWithOutAndKeepdims) {

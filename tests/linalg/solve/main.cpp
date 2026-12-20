@@ -539,6 +539,58 @@ TEST(Solve, FloatEndpointBeyondWorkingPrecision) {
     }
 }
 
+TEST(Solve, FloatEndpointInCoupledCycles) {
+    // x[i]+x[i+1]=b[i] for i<4, x4+c*x0=b4, hence
+    // (1+c)*x0=b0-b1+b2-b3+b4. NumPy 2.3.5 float32 rounds the first
+    // component to top even for top + 1/2. Use the exact range instead.
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr Fixed<float, 5, 5> cycle{{1, 1, 0, 0, 0, 0, 1, 1, 0, 0,
+                                        0, 0, 1, 1, 0, 0, 0, 0, 1, 1,
+                                        1, 0, 0, 0, 1}};
+    constexpr Fixed<float, 5> over{{top, 0, top, 0, 1}};
+    static_assert(!md::linalg::solve(cycle, over).second);
+
+    std::array<int, 5> rows{0, 1, 2, 3, 4}, cols = rows;
+    do {
+        Fixed<float, 5, 5> a{};
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j) a(rows[i], cols[j]) = cycle(i, j);
+        }
+        // Form delta*f directly so reassociation cannot overflow c*f.
+        for (float delta : {0.f, -.5f, .5f}) {
+            const float c = 1 + delta;
+            a(rows[4], cols[0]) = c;
+            // Scaling an equation by three must preserve the range test.
+            const float scale = c == .5f ? 3.f : 1.f;
+            a(rows[1], cols[1]) = a(rows[1], cols[2]) = scale;
+            for (float sign : {-1.f, 1.f}) {
+                const float f = sign * top;
+                for (float d : {-1.f, 1.f}) {
+                    // First RHS gives x0=f. The second gives
+                    // x0=f-sign*d/(1+c), out of range only for d<0.
+                    Fixed<float, 5, 2> b{};
+                    for (int j : {0, 1}) {
+                        b(rows[0], j) = b(rows[2], j) = f;
+                        b(rows[4], j) = delta * f;
+                    }
+                    b(rows[1], 1) = scale * sign * d;
+                    const auto [x, ok] = md::linalg::solve(a, b, b);
+                    ASSERT_EQ(bool(ok), d > 0)
+                        << "c=" << c << " sign=" << sign << " d=" << d;
+                    if (!ok) continue;
+                    const float ref[]{f, sign / (1 + c),
+                                      c * sign / (1 + c), f, -f};
+                    for (int i = 0; i < 5; ++i) {
+                        EXPECT_EQ(x(cols[i], 0), i == 1 || i == 2 ? 0 : ref[i]);
+                        EXPECT_EQ(x(cols[i], 1), ref[i]);
+                    }
+                }
+            }
+        }
+        std::rotate(cols.begin(), cols.begin() + 1, cols.end());
+    } while (std::next_permutation(rows.begin(), rows.end()));
+}
+
 TEST(Solve, FloatEndpointInsideLargerSystems) {
     constexpr float top = std::numeric_limits<float>::max();
     for (float d : {0x1p-54f, -0x1p-54f}) {

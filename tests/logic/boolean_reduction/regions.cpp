@@ -38,7 +38,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
     for (int n : {0, 1, 37, 512}) {
         SCOPED_TRACE(n);
         auto x = md::ones<bool>(md::dims<2>{n, n});
-        for (int i = 0; i < n; ++i) x(i, n - 1) = false;
+        if (n > 0) x(n - 1, n - 1) = false;
         auto out = md::ones<bool>(md::dims<1>{n});
         const auto expected = n == 0 ? 0u : 1u;
         regions = 0;
@@ -48,7 +48,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
 
         // Require every output to change from the preceding all() result.
         md::fill(x, false);
-        for (int i = 0; i < n; ++i) x(i, n - 1) = true;
+        if (n > 0) x(n / 2, n - 1) = true;
         regions = 0;
         static_cast<void>(md::any<false, backend>(x, md::axes<0>{}, out));
         EXPECT_EQ(regions.load(), expected);

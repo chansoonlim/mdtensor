@@ -33,10 +33,26 @@ struct Target {
 
         // Validate the measured backend once, outside the timer. The scalar
         // default compares the original input even when its result is int8.
-        for (std::size_t i = 0; i < std::min<std::size_t>(len, 32); ++i) {
-            if (out(i) != md::sign(in(i))) {
-                throw std::runtime_error("sign disagrees with the default result");
+        const auto check = [&](std::size_t begin, std::size_t end) {
+            for (auto i = begin; i < end; ++i) {
+                if (out(i) != md::sign(in(i))) {
+                    throw std::runtime_error(
+                        "sign disagrees with the default result at index " +
+                        std::to_string(i));
+                }
             }
+        };
+
+        // Cover both sides of a 64-lane boundary and the final partial
+        // vector. Check every element if the three windows would overlap.
+        constexpr std::size_t window = 65;
+        if (len <= 3 * window) {
+            check(0, len);
+        } else {
+            const auto middle = (len - window) / 2;
+            check(0, window);
+            check(middle, middle + window);
+            check(len - window, len);
         }
     }
 };

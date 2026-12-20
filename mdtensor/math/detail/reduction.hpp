@@ -9,15 +9,19 @@
 
 #pragma once
 
+#include <cstddef>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include "../../core/base/checked_cast.hpp"
+#include "../../core/ufunc/parallel_rows.hpp"
 #include "../../creation/full_like.hpp"
 #include "../../logic/isnan.hpp"
 #include "../../manipulation/copyto.hpp"
 #include "../../util/fill.hpp"
+#include "../../util/reduction_views.hpp"
 
 namespace mdtensor::detail {
 
@@ -57,6 +61,120 @@ constexpr void validate_reduction(const auto &values, const auto &mask,
                 "Reduction input cannot be represented by an integer.");
         }
     }
+}
+
+// Avoid launching another team for initialization or final conversion.
+// Keep the original AUTO and SIMD policies for other requests.
+constexpr core::Backend reduction_setup(core::Backend backend) {
+#ifdef MDTENSOR_USE_OPENMP
+    if (backend == core::Backend::OPENMP) return core::Backend::SIMD;
+#endif
+    return backend;
+}
+
+// An empty batch still has a shape contract for a broadcast initial.
+[[nodiscard]] constexpr bool empty_reduction_output(auto &result,
+                                                    const auto &initial) {
+    const auto dst = core::to_mdspan(result);
+    if (!dst.empty()) return false;
+    if constexpr (!core::nullopt_t_c<decltype(initial)>) {
+        static_cast<void>(core::broadcast_to(initial, dst.extents()));
+    }
+    return true;
+}
+
+#ifdef MDTENSOR_USE_OPENMP
+
+// Each worker updates adjacent columns a row at a time. Walking a whole
+// strided column per output would lose both locality and vectorization.
+inline void numeric_columns(auto &op, const auto &src, const auto &mask,
+                            const auto &out, const auto &...flags) {
+    const auto run = [&]<std::size_t>(std::size_t begin, std::size_t end,
+                                      const auto &dst) {
+        for (decltype(src.extent(0)) i = 0; i < src.extent(0); ++i) {
+            const auto *row = &src(i, 0);
+            if (mask.stride(1) == 0) {
+                const auto use = mask(i, 0);
+                if (!core::detail::where_enabled(use)) continue;
+#pragma omp simd
+                for (auto j = begin; j < end; ++j) {
+                    op(row[j], dst.data_handle()[j],
+                       flags.data_handle()[j]..., use);
+                }
+            } else {
+                for (auto j = begin; j < end; ++j) {
+                    const auto use = mask(i, j);
+                    if (core::detail::where_enabled(use)) {
+                        op(row[j], dst.data_handle()[j],
+                           flags.data_handle()[j]..., use);
+                    }
+                }
+            }
+        }
+    };
+    core::detail::split_batch<1>(run, out);
+}
+
+#endif
+
+// Keep one team per pass. Each output belongs to a single worker, including
+// any readiness flag. No worker can change the order within a reduction.
+template <bool Keep, core::Backend Backend, core::AliasMode Mode,
+          typename Input, typename Mask, typename... Scratch>
+constexpr void reduce_numeric(auto &&prepare, auto &&op, auto axes,
+                              const Input &values, auto &out, const Mask &mask,
+                              Scratch &...scratch) {
+#ifdef MDTENSOR_USE_OPENMP
+    constexpr auto reduced = core::detail::reduction_axes<Input::rank(), true>(axes);
+    constexpr auto rank = Input::rank() - reduced.size();
+    using dest_t = decltype(core::to_mdspan(out));
+    if constexpr (Backend == core::Backend::OPENMP && rank > 0 &&
+                  core::detail::direct_view<Input> &&
+                  core::detail::direct_view<Mask> &&
+                  core::detail::direct_view<dest_t> && dest_t::is_always_unique() &&
+                  !std::is_volatile_v<typename dest_t::element_type> &&
+                  !std::is_volatile_v<typename Input::element_type> &&
+                  !std::is_volatile_v<typename Mask::element_type>) {
+        if (!std::is_constant_evaluated() && !omp_in_parallel()) {
+            if (values.empty()) return prepare();
+            const auto run = [&](const auto &src, const auto &dst, const auto &use) {
+                const auto masks = core::broadcast_to(use, src.extents());
+                const auto results = reduction_batch_view<Keep, reduced>(dst);
+                // Initialize only after staging any overlapping data and mask.
+                prepare();
+                if constexpr (Input::rank() == 2 && rank == 1 && reduced[0] == 0) {
+                    // Any scratch flag is a packed tensor in the result shape.
+                    if (src.stride(1) == 1 && results.stride(0) == 1) {
+                        return numeric_columns(op, src, masks, results,
+                                               core::to_mdspan(scratch)...);
+                    }
+                }
+                const auto reduce = [&](const auto &row, const auto &selected,
+                                        auto &...outputs) {
+                    core::detail::batch_impl_native<reduced.size(), false, true>(
+                        [&](const auto &x, const auto &enabled) {
+                            op(x, outputs..., enabled);
+                        }, row, selected);
+                };
+                core::detail::split_batch<rank>(
+                    [&]<std::size_t Rank>(std::size_t begin, std::size_t end,
+                                          const auto &...views) {
+                        core::detail::batch_range<Rank>(reduce, begin, end, views...);
+                    }, reduction_rows<reduced>(src), reduction_rows<reduced>(masks),
+                    results, reduction_batch_view<Keep, reduced>(
+                                 core::to_mdspan(scratch))...);
+            };
+            return core::detail::with_safe_ios<false, Mode, true>(
+                std::integer_sequence<bool, true, false, true>{}, run,
+                values, core::to_mdspan(out), mask);
+        }
+    }
+#endif
+    using flags = std::integer_sequence<bool, true, false,
+                                        (void(sizeof(Scratch)), false)..., true>;
+    core::detail::reduce_masked<Keep, core::Backend::NATIVE, Mode>(
+        prepare, op, axes, flags{}, values, out,
+        core::detail::scratch_output{scratch}..., mask);
 }
 
 // A floating destination can still round integer partial results. Convert

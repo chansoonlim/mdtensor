@@ -116,6 +116,10 @@ for target in "${targets[@]}"; do
                     "native/37 selected=native" "simd/37 selected=simd" \
                     "openmp/37 selected=openmp"
             done
+            # Exercise bounded sampling with a partial vector at the end.
+            expect all 257 257 --dtype=u8 "auto/257 selected=simd" \
+                "native/257 selected=native" "simd/257 selected=simd" \
+                "openmp/257 selected=openmp"
             ;;
         math/add)
             expect auto 1 100 "auto/1 selected=native" "auto/10 selected=native" \

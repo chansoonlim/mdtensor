@@ -99,6 +99,7 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
     auto result = core::resolve_reduced_output<calc_t, keepdims>(
         core::forward_output<out_t>(out), axes, core::extents<std::uint8_t>{},
         values);
+    if (empty_reduction_output(result, initial)) return result;
 
     // Only unseeded masks and all-NaN slices with integer output need a
     // readiness flag. Otherwise an identity replaces the entire flag array.
@@ -117,9 +118,10 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                 "No value for a reduction slice without initial.");
         }
     };
+    constexpr auto setup = reduction_setup(backend);
     if constexpr (preflight) {
-        auto ready = full_like<bool, backend>(result, false);
-        core::detail::reduce_masked<keepdims, backend, core::AliasMode::NO_ALIAS>(
+        auto ready = full_like<bool, setup>(result, false);
+        reduce_numeric<keepdims, backend, core::AliasMode::NO_ALIAS>(
             [] {},
             [](const auto &x, auto &seen, const auto &use) {
                 if (seen || !core::detail::where_enabled(use)) {
@@ -132,20 +134,19 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                 }
                 seen = true;
             },
-            axes, std::integer_sequence<bool, true, false, true>{}, values,
-            ready, mask);
+            axes, values, ready, mask);
         check_slices(ready);
     }
 
-    with_accumulator<calc_t, backend>(result, [&](auto &acc) {
+    with_accumulator<calc_t, setup>(result, [&](auto &acc) {
         if constexpr (!needs_flags || preflight) {
-            core::detail::reduce_masked<keepdims, backend, policy>(
+            reduce_numeric<keepdims, backend, policy>(
                 [&] {
                     if constexpr (seeded) {
-                        static_cast<void>(full<calc_t, backend, policy>(
+                        static_cast<void>(full<calc_t, setup, policy>(
                             core::to_mdspan(acc).extents(), initial, acc));
                     } else {
-                        fill<backend>(
+                        fill<setup>(
                             acc, extreme_identity<maximum, ignore_nan, calc_t>());
                     }
                 },
@@ -153,18 +154,16 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                     update_extreme<maximum, ignore_nan, calc_t>(
                         static_cast<value_t>(x), best, true, use);
                 },
-                axes, std::integer_sequence<bool, true, false, true>{}, values,
-                acc, mask);
+                axes, values, acc, mask);
         } else {
-            auto initialized = full_like<bool, backend>(acc, false);
-            core::detail::reduce_masked<keepdims, backend, policy>(
+            auto initialized = full_like<bool, setup>(acc, false);
+            reduce_numeric<keepdims, backend, policy>(
                 [] {},
                 [](const auto &x, auto &best, auto &ready, const auto &use) {
                     ready = update_extreme<maximum, ignore_nan, calc_t>(
                         static_cast<value_t>(x), best, ready, use);
                 },
-                axes, std::integer_sequence<bool, true, false, false, true>{},
-                values, acc, core::detail::scratch_output{initialized}, mask);
+                axes, values, acc, mask, initialized);
             check_slices(initialized);
         }
     });
