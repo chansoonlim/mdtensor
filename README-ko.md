@@ -1,39 +1,53 @@
-[한국어](./README-ko.md)
-| [English](./README.md)
+[English](./README.md) | [한국어](./README-ko.md) | [日本語](./README-jp.md) | [简体中文](./README-cn.md)
 
-# mdtensor — NumPy-like 문법을 지향하는 Modern C++ Tensor Library
+# mdtensor — NumPy 스타일의 C++ 텐서 라이브러리
 
-**mdtensor**는 [`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan)(C++23) 기반 view와 [`kokkos::mdarray`](https://github.com/kokkos/mdspan/blob/stable/include/experimental/mdarray) 기반 container를 중심으로 설계된 header-only Modern C++ 텐서 연산  라이브러리입니다. 목표는 Numpy와 가까운 인터페이스를 구현하되 Modern C++의 기능을 적극 활용하여 compile-time 연산 극대화, run-time 연산 최적화를 이루는 것입니다.
+**mdtensor**는 NumPy와 유사한 인터페이스를 제공하는 헤더 전용 C++20 텐서 라이브러리입니다. 외부 메모리를 참조하는 뷰에는 [mdspan](https://en.cppreference.com/w/cpp/container/mdspan)을, 데이터를 소유하는 텐서에는 [Kokkos mdarray](https://github.com/kokkos/mdspan/blob/stable/include/experimental/mdarray)를 사용합니다. 축의 개수와 각 축의 크기를 컴파일 타임에 알 수 있으면 컴파일러가 해당 형상에 맞게 연산을 최적화하고 상수식을 미리 계산할 수 있습니다.
 
-> 현재 mdtensor는 활발하게 개발 중에 있습니다. 이에 내부 프레임워크를 포함해 외부 API까지 많은 것들이 다양한 방향에서 변경될 수 있습니다. Production level보다는 std::mdspan을 사용한 고속화 테스트 repository로 판단 부탁드립니다.
+> mdtensor는 실험 단계에 있으며, 공개 API와 내부 구현은 개발 과정에서 변경될 수 있습니다.
 
 ---
 
 ## 왜 또다시 연산 라이브러리를 만드는가?
 
-NumPy는 Python 레벨의 반복문과 함수 호출 오버헤드를 줄이기 위해 vectorized operation과 broadcasting을 적극적으로 활용하도록 발전해 왔습니다. 다차원 연산을 하나의 배열 연산으로 표현하면 반복문을 라이브러리 내부로 밀어 넣을 수 있고, 메모리 접근 패턴도 더 예측 가능해져 현대 CPU에서 높은 성능을 얻기 쉽습니다. 반면 C++에서는 함수 호출 오버헤드가 상대적으로 작고, 실무에서는 행렬 중심 라이브러리가 널리 사용되어 왔기 때문에 NumPy 스타일의 일반적인 N차원 텐서 연산 라이브러리에 대한 수요가 비교적 작았습니다.
+NumPy는 벡터화 연산(vectorized operation)과 브로드캐스팅(broadcasting)을 통해 다차원 배열 연산을 간결하게 표현할 수 있도록 합니다. 이러한 방식은 Python에서 반복문을 직접 작성할 때 발생하는 오버헤드를 줄이고, 라이브러리 내부에서 최적화된 연산을 활용할 수 있다는 장점이 있습니다.
 
-C++23에 추가된 [`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan)은 C++에서도 다차원 view를 표준적인 방식으로 표현하려는 중요한 시도입니다. 또한 [`std::linalg`](https://en.cppreference.com/w/cpp/numeric/linalg)는 C++26에 추가될 예정입니다. `std::mdspan`은 rank가 compile-time에 결정되어야 한다는 제약이 있지만, zero-overhead abstraction을 목표로 설계되어 C++에서 다차원 연산을 효율적으로 표현하기에 적합합니다.
+저자는 로보틱스 알고리즘을 연구하며 Python으로 작성한 알고리즘을 C++ 또는 C로 옮겨 PC와 MCU 환경에서 고속화하는 작업을 오랫동안 수행해 왔습니다. Python에도 PyPy, Numba 등 다양한 고속화 도구가 있지만, 요구되는 연산 성능과 배포 환경의 제약으로 인해 C++에서 알고리즘을 다시 구현하고 Python에서의 계산 결과와 일치하는지 검증하는 과정을 반복해 왔습니다. 여기에 SIMD나 CPU/GPU 병렬 처리를 적용하려면 추가적인 최적화 작업이 필요했습니다.
 
-저자는 로보틱스 알고리즘을 연구하며 Python 기반 알고리즘 코드를 C++ 또는 C로 옮겨 PC와 MCU 환경에서 고속화하는 작업을 오랫동안 수행해 왔습니다. Python에도 PyPy, Numba 등 다양한 고속화 도구가 있지만, 성능과 배포 환경의 제약 때문에 결국 C++에서 알고리즘을 다시 구현하고 Python 결과와 일치시키는 과정이 반복되는 경우가 많았습니다. 여기에 SIMD, CPU/GPU 병렬화까지 적용하려면 매번 별도의 최적화 작업이 필요했습니다.
+C++23에 추가된 [`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan)은 다차원 데이터를 표준화된 방식으로 표현할 수 있는 비소유 뷰(non-owning view)입니다. std::mdspan은 축의 개수(rank)가 컴파일 타임에 결정되며, 각 축의 크기(extent) 역시 컴파일 타임에 지정할 수 있습니다. 이러한 특성은 컴파일러가 다차원 연산의 구조를 사전에 분석하고, 루프 전개(loop unrolling) 등의 최적화를 수행하는 데 유리합니다. 저자는 일부 실험을 통해 이러한 특성을 활용한 연산 최적화의 가능성을 확인했습니다.
 
-최근에는 SIMD 기반 계산을 통해 고성능 알고리즘을 microseconds 단위에서 수행하려는 연구도 활발히 진행되고 있습니다. 예를 들어 [Motions in Microseconds via Vectorized Sampling-Based Planning](https://arxiv.org/abs/2309.14545)은 vectorized computation이 로보틱스 알고리즘 성능에 미치는 가능성을 잘 보여줍니다. mdtensor는 바로 이 영역, "**C++에서 NumPy와 같은 다차원 broadcasting 연산을 최대 속도로 구현하는 것**"을 목표로 합니다.
+로보틱스 분야에서도 벡터화 연산을 활용해 알고리즘의 실행 시간을 크게 단축한 사례가 있습니다. 예를 들어 [Motions in Microseconds via Vectorized Sampling-Based Planning](https://arxiv.org/abs/2309.14545)은 순기구학 계산과 충돌 검사 등에 벡터화 연산을 적용하여 마이크로초 단위의 경로 계획이 가능함을 보여줍니다.
 
-std::mdspan은 매우 최근에 추가된 기능으로 기존 라이브러리들은 이전 버전과의 호환성을 유지하기 위해 빠른 도입은 어려울것이라 판단하고 있습니다. 또한 일부 테스트를 통해 std::mdspan을 활용한 알고리즘이 loop unrolling과 연동되어 컴파일러가 적극적으로 고속화하기 용이함을 확인했습니다. 이에 실시간 계산 속도가 중요한 로봇 프로그램에 선행 적용하기 위해 mdtensor을 신규 개발하고 있으며, 또한 mdspan의 강력한 기능을 활용한 수학 연산 라이브러리는 계속해서 나올것이라 판단하기에 numpy에 존재하는 기본 기능에 대해서 Apache License 2.0을 통해 공개합니다.
+mdtensor는 이러한 경험과 기술적 가능성을 바탕으로 NumPy와 유사한 다차원 배열 연산을 간결하게 표현하면서, C++의 컴파일 타임 계산 능력과 하드웨어 가속 기능을 적극 활용해 연산 성능을 극대화하는 것을 목표로 합니다. 특히 실시간 연산 성능이 중요한 로보틱스 알고리즘에 우선적으로 적용하기 위해 개발하고 있으며, 다양한 분야에서도 활용할 수 있도록 NumPy의 주요 기능을 구현하여 Apache License 2.0으로 공개합니다.
 
-mdtensor는 다음을 제공합니다.
+저자는 GPT Astra 6.3을 계기로 AI를 활용한 코드 개발과 최적화의 가능성이 더욱 커졌다고 판단하고 있습니다. 특히 연산 라이브러리는 각 연산의 수학적 의미와 기대 결과를 테스트로 명확히 정의할 수 있어 AI를 활용한 반복적인 구현과 검증, 최적화에 적합한 분야라고 생각합니다.
 
-- **NumPy-like API**: NumPy에서 익숙한 element-wise math, logic, manipulation, broadcasting 스타일의 API.
-- **[`std::mdspan`](https://en.cppreference.com/w/cpp/container/mdspan) 기반 view**: 외부 메모리를 소유하지 않고 참조할 수 있는 경량 다차원 view.
-- **[`kokkos::mdarray`](https://github.com/kokkos/mdspan/blob/stable/include/experimental/mdarray) 기반 container**: std::mdspan 생태계에서 함께 개발된 owning multidimensional container.
-- **`constexpr` 지향 구현**: 가능한 많은 연산을 compile-time 테스트 또는 계산에 사용할 수 있도록 설계. 현재 구현된 API는 모두 constexpr로 실행 가능.
-- **Zero-copy broadcasting/manipulation view**: 가능한 경우 eager copy 대신 stride 기반 view 변환 사용.
+이에 mdtensor는 아래의 개발 원칙을 바탕으로 AI를 활용한 개발을 적극적으로 추진하고 있습니다. 다양한 구현 전략을 탐색하고, 테스트와 벤치마크를 통해 정확성과 성능을 검증하는 과정을 반복함으로써 연산 효율을 지속적으로 개선하고자 합니다.
+
+궁극적으로는 사용자가 수학적 표현에 가까운 간결한 코드로 알고리즘을 작성하면, 라이브러리가 연산의 구조와 데이터의 특성을 분석하여 효율적인 계산 방법을 선택하고 실행하는 것을 지향합니다.
 
 ---
 
-## 빠른 예제 ([링크를 누르면 Godbolt에서 실행 가능합니다 😃](https://godbolt.org/z/bPzEoj451))
+## 개발 원칙
 
-### 1. Compile-time addition with broadcast
+번호가 낮을수록 설계상의 우선순위가 높습니다. 다만 연산의 수학적 정확성과 기존 호출의 의미는 모든 최적화 과정에서 보존해야 합니다.
+
+1. **컴파일 타임 최적화** — C++의 정적 타입, 컴파일 타임에 결정되는 형상 정보, 상수식 계산 등을 적극 활용해 성능을 최적화합니다.
+2. **하드웨어 가속** — SIMD를 비롯한 하드웨어 가속 기능과 멀티코어 및 멀티프로세스 기반의 병렬 처리를 적극 활용해 성능을 최적화합니다.
+3. **NumPy 스타일의 인터페이스** — 지원하는 연산의 인터페이스는 NumPy의 호출 방식을 우선합니다. 다만 컴파일 타임 계산에 더 유리한 방식이 있다면 C++에 적합한 별도의 인터페이스를 사용할 수 있습니다.
+4. **NumPy와의 수학적 호환성** — 지원하는 연산의 수학적 의미는 NumPy를 따릅니다. 경계조건을 제외한 일반 입력에서는 동일한 입력 타입과 대응하는 연산 옵션을 기준으로 NumPy와 일치하는 결과를 제공하며, 부동소수점 연산에는 연산별 허용 오차를 적용합니다.
+5. **경계조건 처리** — 경계조건에서는 NumPy의 알고리즘을 우선합니다. 다만 수학적으로 더 정확한 결과를 얻거나 성능을 크게 향상할 수 있다면 별도의 알고리즘을 사용할 수 있습니다.
+6. **기존 호출의 의미 보존** — 기존 호출의 의미를 변경하는 오버로드를 추가하지 않습니다.
+7. **외부 의존성 최소화** — 내부 알고리즘을 유연하게 변경하고 최적화할 수 있도록 C++ 표준 라이브러리 이외의 외부 의존성을 최소화합니다.
+8. **AI 활용과 테스트 주도 개발** — 코드 작성과 개선에 AI를 적극 활용합니다. 테스트 주도 개발(Test-Driven Development, TDD)이 가능하도록 각 연산의 경계조건에서 기대하는 동작을 테스트 코드로 명시하고 지속적으로 관리합니다. NumPy와 다른 인터페이스나 알고리즘을 채택한 경우에도 해당 동작과 기대 결과를 테스트로 명확히 정의합니다.
+9. **AI 에이전트를 위한 문서화** — 다른 AI 에이전트가 본 라이브러리의 설계 의도와 동작을 정확히 이해하고 쉽게 활용할 수 있도록 개발 원칙, API 규약, 구현 및 검증 지침을 [AGENTS.md](AGENTS.md)에 체계적으로 정리하고 최신 상태로 유지합니다.
+
+---
+
+## 빠른 예제 ([Godbolt에서 실행하기 😃](https://godbolt.org/z/bPzEoj451))
+
+### 브로드캐스팅을 적용한 컴파일 타임 덧셈
+
 ```cpp
 #include <iostream>
 
@@ -60,8 +74,9 @@ int main() {
 }
 ```
 
-Result:
-```bash
+실행 결과
+
+```text
 a extents: (3, 1, 2)
 a: [[[1, 1]], [[1, 1]], [[1, 1]]]
 
@@ -127,9 +142,11 @@ bazel run benchmarks/math/add:main
 
 ---
 
-## Contributing
+## 기여 방법
 
-이 프로젝트는 현재 적극적으로 관리되고 있으나, 신규 API 추가와 framework 수정은 저자의 필요를 중심으로 진행되고 있습니다. 새로운 API, framework 개선, backend 확장 등을 함께 개발하고 싶은 분들은 issue 또는 pull request를 편하게 생성해 주세요.
+현재는 주로 저자의 필요에 따라 API와 프레임워크를 개선하고 있습니다. 새로운 기능이나 개선 사항을 제안하려면 이슈나 풀 리퀘스트를 열어 주세요.
+
+공개 API의 동작과 검증 절차는 [AGENTS.md](AGENTS.md)를 참고하세요. NumPy와 다른 동작을 도입할 때는 설계 근거와 회귀 테스트를 함께 남겨 주세요. 성능을 개선했다면 측정에 사용한 입력 조건, 빌드 옵션, 실행 백엔드와 측정 결과를 함께 알려 주세요.
 
 ---
 
