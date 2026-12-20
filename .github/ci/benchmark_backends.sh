@@ -22,13 +22,17 @@ fi
 expect() {
     local mode=$1 lo=$2 hi=$3 output actual expected
     shift 3
-    local -a dtype_args=()
+    local -a args=()
     if [[ $1 == --dtype=* ]]; then
         local dtype=${1#*=}
-        dtype_args=("$1")
+        args+=("$1")
         shift
     fi
-    if ! output=$("$exe" "${dtype_args[@]}" --benchmark_color=false --benchmark_min_time=1x \
+    if [[ $1 == --benchmark_filter=* ]]; then
+        args+=("$1")
+        shift
+    fi
+    if ! output=$("$exe" "${args[@]}" --benchmark_color=false --benchmark_min_time=1x \
             --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
         echo "$target failed: $output" >&2
         exit 1
@@ -69,6 +73,14 @@ for target in "${targets[@]}"; do
             done
             expect all 32 32 "${regular[@]}"
             expect native 1 1 "${diagonal[@]}"
+            # The inverse corners are tiny but still normal in float.
+            expect auto 64 64 --benchmark_filter=/tridiagonal/ \
+                "auto/tridiagonal/64 kernel=lu"
+            # A fixed 16-epsilon check rejected valid double solutions here.
+            # Limit the larger orders to the dense control.
+            expect auto 127 129 --dtype=pd --benchmark_filter=/dense_control/ \
+                "auto/dense_control/127 kernel=lu" "auto/dense_control/128 kernel=lu" \
+                "auto/dense_control/129 kernel=lu"
             ;;
         linalg/matvec|linalg/vecmat) kernel=contraction ;;
         linalg/norm) kernel=pairwise ;;

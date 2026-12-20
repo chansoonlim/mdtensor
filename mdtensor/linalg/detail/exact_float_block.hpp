@@ -29,10 +29,10 @@ struct exact_float_block {
 
     // Small retries use inline storage. Larger blocks size the buffer from
     // their actual exponent spread, independently of the other blocks.
-    template <size_type N> struct buffer {
-        word local[N]{};
-        std::vector<word> extra;
-        constexpr word *get(size_type count) {
+    template <size_type N, class T = word> struct buffer {
+        T local[N]{};
+        std::vector<T> extra;
+        constexpr T *get(size_type count) {
             if (count <= N)
                 return local;
             if (count > extra.size())
@@ -55,40 +55,50 @@ struct exact_float_block {
         return (v & 0x7fffffu) | ((v & 0x7f800000u) ? 0x800000u : 0u);
     }
 
-    // Scale each row across A and all RHS columns. Each Cramer
-    // determinant uses just one RHS entry per product, so the largest
-    // excess width over all columns need only be charged once.
-    // Hadamard bounds the remaining factor by n^(n/2).
+    // Choose the binary scale of each row from A alone. A single common
+    // shift of B then makes every RHS integral in those units. A tiny
+    // RHS no longer widens the determinant by its exponent gap per row.
     static constexpr size_type bound(const word *a, size_type n,
-                                     size_type width, word *low) {
+                                     size_type width, word *low,
+                                     word &rhs_shift) {
+        // Binary32 occupies bit positions [0, 277) in units of 2^-149.
+        constexpr word span = 277;
         size_type bits = 1 + (n * std::bit_width(n - 1) + 1) / 2;
-        word excess = 0;
+        int excess = -int(span);
+        rhs_shift = 0;
         for (size_type i = 0; i < n; ++i) {
             word top = 0;
-            low[i] = 277;
+            low[i] = span;
             for (size_type j = 0; j < width; ++j) {
                 const word v = *a++, m = significand(v);
                 if (!m)
                     continue;
-                low[i] = std::min(low[i], exponent(v) + std::countr_zero(m));
+                const word first = exponent(v) + std::countr_zero(m);
                 const word end = exponent(v) + std::bit_width(m);
-                if (j < n)
+                if (j < n) {
+                    low[i] = std::min(low[i], first);
                     top = std::max(top, end);
-                else if (end > top)
-                    excess = std::max(excess, end - top);
+                } else {
+                    if (first < low[i])
+                        rhs_shift = std::max(rhs_shift, low[i] - first);
+                    excess = std::max(excess, int(end) - int(top));
+                }
             }
             if (top == 0)
                 return 0;
             bits += top - low[i];
         }
-        return bits + excess;
+        // Each Cramer determinant has one RHS column. After accounting
+        // for the row scales, Hadamard's bound needs n^(n/2) (above)
+        // and the largest shifted RHS excess just once.
+        return bits + size_type(std::max(0, excess + int(rhs_shift)));
     }
 
-    static constexpr word residue(word v, word low, word p) {
+    static constexpr word residue(word v, word low, word p, word lift) {
         word m = significand(v);
         if (!m)
             return 0;
-        const word e = exponent(v);
+        const word e = exponent(v) + lift;
         if (e < low)
             m >>= low - e;
         else {
@@ -227,18 +237,22 @@ struct exact_float_block {
     // then compare twice the remainder for ties-to-even. One extra word
     // suffices because the normalized operands differ by less than 2x.
     static constexpr bool quotient(word *x, word *d, size_type len,
-                                   bool negative, word &result) {
+                                   bool negative, word rhs_shift,
+                                   word &result) {
         const auto a = width(x, len), b = width(d, len);
         result = a && negative ? 0x80000000u : 0;
-        if (!a || b > a + 150)
+        // Undo the common RHS shift in the exponent, without rounding
+        // the scaled ratio or materializing a larger denominator.
+        if (!a || b + rhs_shift > a + 150)
             return true;
-        if (a > b + 128)
+        if (a > b + rhs_shift + 128)
             return false;
         if (a > b)
             shift(d, len, a - b);
         else
             shift(x, len, b - a);
         int e = a > b ? int(a - b) : -int(b - a);
+        e -= int(rhs_shift);
         if (compare(x, d, len) < 0) {
             shift(x, len, 1);
             --e;
@@ -305,7 +319,8 @@ struct exact_float_block {
         const auto area = n * pitch;
         const auto count = n * cols;
         auto *low = scratch.scales.get(n);
-        const auto bits = bound(input, n, pitch, low);
+        word rhs_shift;
+        const auto bits = bound(input, n, pitch, low, rhs_shift);
         if (!bits)
             return false;
         const auto stride = (bits + 31) / 32 + 2;
@@ -327,8 +342,11 @@ struct exact_float_block {
             if (!p)
                 return false;
             for (size_type i = 0; i < n; ++i) {
-                for (auto j = i * pitch; j < (i + 1) * pitch; ++j)
-                    a[j] = residue(input[j], low[i], p);
+                const auto row = i * pitch;
+                for (auto j = row; j < row + n; ++j)
+                    a[j] = residue(input[j], low[i], p, 0);
+                for (auto j = row + n; j < row + pitch; ++j)
+                    a[j] = residue(input[j], low[i], p, rhs_shift);
             }
             const word det = eliminate(a, n, pitch, p);
             if (!det) {
@@ -364,7 +382,7 @@ struct exact_float_block {
             // quotient() uses one extra word for normalization.
             v[len] = copy[len] = 0;
             std::copy_n(den, len, copy);
-            if (!quotient(v, copy, len + 1, negative, input[i]))
+            if (!quotient(v, copy, len + 1, negative, rhs_shift, input[i]))
                 return false;
         }
         return true;

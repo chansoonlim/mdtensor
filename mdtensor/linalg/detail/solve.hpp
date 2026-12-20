@@ -121,32 +121,61 @@ substitute(const auto &lu, auto &rows) {
     return lost;
 }
 
+// An independent subset in increasing pivot order has the same
+// triangular factors as the corresponding rows and columns of LU.
+template <class LU, class Index> struct component_lu {
+    using index_type = Index;
+    const LU &lu;
+    const Index *ids;
+    Index n;
+    constexpr Index extent(int) const { return n; }
+    constexpr auto operator()(Index i, Index j) const {
+        return lu(ids[i], ids[j]);
+    }
+};
+
 // Certify normal binary32 tails without recomputing an entire inverse
 // column in integer arithmetic. For the error e in a trial x, let i
 // maximize |e_i| / w_i. If every row satisfies
 //   |A_ii| w_i > |b_i - (Ax)_i| + sum_{j != i} |A_ij| w_j,
 // the triangle inequality at i gives |e_j| < w_j for all j.
-// The two substitutions only propose x and w. Check the inequalities
+// Substitution only proposes x and w. Check the inequalities
 // in the original units, independently of the quality of the factors.
-template <class LU>
+template <bool Independent = false, class LU>
 constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
                                   const auto &entry, const auto &right) {
     using index_t = typename LU::index_type;
     const index_t n = lu.extent(0);
-    for (index_t i = 0; i < n; ++i)
-        trial(i).value = right(i) / rows(i).scale;
+    // In a homogeneous equation weights proportional to |x| cannot
+    // prove the strict inequality. Use the inverse to propose them.
+    bool relative = Independent;
+    for (index_t i = 0; i < n; ++i) {
+        const auto b = right(i);
+        relative &= b != 0;
+        trial(i).value = b / rows(i).scale;
+    }
     substitute(lu, trial);
-    // For a positive inverse this gives slack proportional to |diag(A)x|
-    // even far from the diagonal. Other sign patterns may fail the check.
     const double guard = (double(n) + 2) * 0x1p-49;
     for (index_t i = 0; i < n; ++i) {
         const double x = static_cast<double>(trial(i).value);
         if (!(magnitude(x) >= 0x1p-126 && magnitude(x) < 0x1p127))
             return false;
         trial(i).bound = x;
-        trial(i).value = (entry(i, i) / rows(i).scale) * x * (16 * guard);
+        // Independent dense blocks often have mixed signs. Direct
+        // relative weights avoid cancellation in a second substitution.
+        if (relative)
+            trial(i).value = x * (16 * guard);
+        else {
+            // A smaller proposal fits more rounding intervals. The
+            // residual check below enforces the same margin either way.
+            constexpr int factor = Independent ? 4 : 16;
+            trial(i).value =
+                (entry(i, i) / rows(i).scale) * x * (factor * guard);
+        }
     }
-    substitute(lu, trial);
+    // For a positive inverse this supplies slack even far from the diagonal.
+    if (!relative)
+        substitute(lu, trial);
     for (index_t i = 0; i < n; ++i) {
         const double w = magnitude(static_cast<double>(trial(i).value));
         if (!(w >= 0x1p-200 && w < 0x1p127) ||
@@ -235,7 +264,8 @@ constexpr bool excessive_growth(const auto &lu, const auto &rows, auto peak,
 // U^T z = s, L^T y = z, choosing each sign of s to reinforce the partial
 // sum. A chain of moderate pivots can amplify errors even if no individual
 // pivot is small. The probe only requests verification, never rejects A.
-constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold) {
+constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
+                                auto &inverse_peak) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t n = lu.extent(0);
     for (index_t i = 0; i < n; ++i) {
@@ -253,6 +283,7 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold) {
             v -= lu(j, i) * rows(j).value;
         }
         const auto growth = magnitude(v) * rows(i).weight;
+        inverse_peak = std::max(inverse_peak, growth);
         if (!core::is_finite_value(growth) ||
             (growth > 1 && threshold * growth >= 1 / growth)) {
             return true;
@@ -367,6 +398,13 @@ struct small_float_system {
         // An order-four ratio can exceed even the binary64 range.
         if (magnitude(num) > 0x1p128 * magnitude(d))
             return false;
+        // Well below the first binary32 midpoint, even num/d can
+        // underflow in double. Keep the sign from the determinants.
+        if (num != 0 && magnitude(num) <= 0x1p-151 * magnitude(d)) {
+            const bool negative = (num < 0) != (d < 0);
+            value = std::bit_cast<double>(std::uint64_t{negative} << 63);
+            return true;
+        }
         const auto q = num / d;
         // Comparing the rounded quotient alone misses a true excess
         // smaller than a binary64 ulp. Test the signed difference.
@@ -440,7 +478,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         exact::buffer<128> values;
         exact::buffer<240> matrix;
         exact::workspace scratch;
-        bool connected{};
+        // Pivot indices and block lengths, shared by all RHS tiles.
+        exact::buffer<128, index_t> partition;
+        bool partitioned{};
     };
     constexpr auto reserved =
         std::same_as<Calc, float> ? sizeof(std::optional<retry_data>) : 0;
@@ -681,14 +721,16 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     }
 
     // Extra exponent range must not relax the original rank policy.
+    work_t inverse_peak{};
     const auto suspect_rank = [&] {
+        inverse_peak = 0;
         for (index_t i = 0; i < n; ++i) {
             const auto d = score(i, i);
             if (!core::is_finite_value(d) || (d < 1 && d * d <= eps * norm)) {
                 return true;
             }
         }
-        return needs_rank_check(lu, rows, eps * norm);
+        return needs_rank_check(lu, rows, eps * norm, inverse_peak);
     };
     const auto variable = [&](index_t j) {
         return columns ? (*columns)(j) : j;
@@ -739,6 +781,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             return false;
         }
     }
+    // Even a full-rank solve can lose a component larger than half a
+    // float ulp of the peak. Reuse the inverse probe to screen for
+    // amplified LU roundoff. This is a retry hint, never a rank test.
+    const auto component_cutoff = [&] {
+        if constexpr (std::same_as<Calc, float>) {
+            // The probe is already in row-equilibrated units. Avoid
+            // multiplying by the order and row sum of an unrelated block.
+            if (!sensitive) {
+                constexpr auto ratio = limits::epsilon() / float_roundoff;
+                return std::max(float_roundoff, ratio * inverse_peak);
+            }
+        }
+        return float_roundoff;
+    }();
     // U can grow much faster than the dimension of the system.
     // Use its largest pivot as additional binary headroom.
     work_t peak = 1;
@@ -987,6 +1043,23 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             },
             std::numeric_limits<double>::quiet_NaN());
     };
+    // For an ordinary LU that only tripped the inverse estimate, check
+    // one correction to the rounded column. Accumulate the residuals
+    // exactly so that cancellation cannot hide a large correction. This
+    // screen never bypasses an existing rank, range or tiny-tail check.
+    const auto small_correction = [&](col_t col) {
+        auto &delta = workspace();
+        const auto value = [&](index_t j) { return rows(j).value; };
+        for (index_t i = 0; i < n; ++i)
+            delta(i).value = exact_residual(i, col, value) / rows(i).scale;
+        substitute(lu, delta);
+        for (index_t i = 0; i < n; ++i) {
+            const auto allowance = float_roundoff * magnitude(value(i));
+            if (!(magnitude(delta(i).value) <= allowance))
+                return false;
+        }
+        return true;
+    };
     constexpr int cap = small_float_system::capacity;
     const auto small_block = [&](col_t col, int size, const index_t *ids) {
         small_float_system system{};
@@ -1031,23 +1104,54 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             return widen_float_result(std::bit_cast<float>(v[c * order + i]));
         };
         auto &trial = workspace();
+        // Discover independent pivot pairs once, only on a retry. A
+        // sorted list lets each block use the original triangular factors
+        // without copying them or assuming contiguous input rows.
+        auto *members = batch.partition.get(2 * order);
+        auto *lengths = members + order;
+        for (index_t i = 0; i < n; ++i)
+            trial(i) = {inactive, 0};
+        if (!batch.partitioned) {
+            index_t end = 0;
+            for (index_t i = 0; i < n; ++i) {
+                if (trial(i).bound != 0)
+                    continue;
+                const index_t start = end;
+                members[end++] = i;
+                trial(i).bound = 1;
+                for (index_t k = start; k < end; ++k) {
+                    const index_t u = members[k];
+                    for (index_t j = 0; j < n; ++j) {
+                        if (trial(j).bound == 0 && (coefficient(u, j) != 0 ||
+                                                    coefficient(j, u) != 0)) {
+                            members[end++] = j;
+                            trial(j).bound = 1;
+                        }
+                    }
+                }
+                lengths[start] = end - start;
+                if (end == n && start == 0) {
+                    for (index_t j = 0; j < n; ++j)
+                        members[j] = j;
+                } else {
+                    std::sort(members + start, members + end);
+                }
+            }
+            batch.partitioned = true;
+        }
         // Original binary32 coefficients in pivot order. The right-hand
         // sides may have different exponents and need not be adjacent.
-        const auto exact_block = [&](std::size_t size, const auto &cols,
-                                     std::size_t width) {
+        const auto exact_block = [&](const index_t *ids, std::size_t size,
+                                     const auto &cols, std::size_t width) {
             if (size > std::numeric_limits<std::size_t>::max() / (size + width))
                 return false;
             auto *data = batch.matrix.get(size * (size + width));
             std::size_t k = 0;
-            for (index_t i = 0; i < n; ++i) {
-                if (trial(i).value == inactive)
-                    continue;
-                const auto r = rows(i).source;
-                for (index_t j = 0; j < n; ++j) {
-                    if (trial(j).value != inactive)
-                        data[k++] = std::bit_cast<std::uint32_t>(
-                            to_float(a(r, variable(j))));
-                }
+            for (std::size_t i = 0; i < size; ++i) {
+                const auto r = rows(ids[i]).source;
+                for (std::size_t j = 0; j < size; ++j)
+                    data[k++] = std::bit_cast<std::uint32_t>(
+                        to_float(a(r, variable(ids[j]))));
                 for (std::size_t h = 0; h < width; ++h) {
                     const auto col = batch.columns[cols[h]];
                     data[k++] =
@@ -1057,47 +1161,16 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             if (!exact::solve(data, size, width, batch.scratch))
                 return false;
             k = 0;
-            for (index_t i = 0; i < n; ++i) {
-                if (trial(i).value != inactive)
-                    for (std::size_t h = 0; h < width; ++h)
-                        v[cols[h] * order + i] = data[k++];
-            }
+            for (std::size_t i = 0; i < size; ++i)
+                for (std::size_t h = 0; h < width; ++h)
+                    v[cols[h] * order + ids[i]] = data[k++];
             return true;
         };
-        // 0 unseen, 1 pending, 2 visited. Each pair of pivot row and
-        // variable belongs to the same independent component.
-        for (index_t i = 0; i < n; ++i)
-            trial(i) = {inactive, 0};
-        for (index_t i = 0; i < n; ++i) {
-            if (trial(i).bound != 0)
-                continue;
-            index_t ids[cap]{};
-            std::size_t size = 0;
-            if (batch.connected) {
-                for (index_t j = 0; j < n; ++j)
-                    trial(j) = {0, 2};
-                size = order;
-            } else {
-                trial(i).bound = 1;
-            }
-            while (size != order) {
-                index_t u = 0;
-                while (u < n && trial(u).bound != 1)
-                    ++u;
-                if (u == n)
-                    break;
-                trial(u) = {0, 2};
-                if (size < cap)
-                    ids[size] = u;
-                ++size;
-                for (index_t j = 0; j < n; ++j) {
-                    if (trial(j).bound == 0 &&
-                        (coefficient(u, j) != 0 || coefficient(j, u) != 0)) {
-                        trial(j).bound = 1;
-                    }
-                }
-            }
-            batch.connected = size == order;
+        for (index_t start = 0; start < n; start += lengths[start]) {
+            const index_t size = lengths[start];
+            const auto *ids = members + start;
+            for (index_t j = 0; j < size; ++j)
+                trial(ids[j]) = {};
             std::size_t cols[tile]{}, width = 0;
             for (std::size_t c = 0; c < pending; ++c) {
                 const auto col = batch.columns[c];
@@ -1109,17 +1182,41 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         return value(c, j);
                     };
                     index_t j = 0;
-                    while (j < n && (trial(j).value == inactive ||
-                                     exact_residual(j, col, candidate) == 0))
+                    while (j < size &&
+                           exact_residual(ids[j], col, candidate) == 0)
                         ++j;
-                    if (j == n)
+                    if (j == size)
                         continue;
-                    // Keep the linear-storage shortcut for singleton chains.
-                    if (singletons != 0) {
-                        for (index_t k = 0; k < n; ++k)
-                            if (trial(k).value != inactive)
-                                trial(k) = {};
+                    // A sensitive neighbour does not imply this block
+                    // needs exact elimination. Check its own rounding
+                    // intervals against the original equations first.
+                    if (size < n) {
+                        const auto local = [&](index_t k) -> auto & {
+                            return rows(ids[k]);
+                        };
+                        auto work = [&](index_t k) -> auto & {
+                            return trial(ids[k]);
+                        };
+                        if (certify_float_tail<true>(
+                                component_lu{lu, ids, size}, local, work,
+                                [&](index_t r, index_t k) {
+                                    return input(
+                                        a(local(r).source, variable(ids[k])));
+                                },
+                                [&](index_t r) {
+                                    return input(rhs(local(r).source, col));
+                                })) {
+                            for (index_t k = 0; k < size; ++k)
+                                v[c * order + ids[k]] =
+                                    std::bit_cast<std::uint32_t>(
+                                        store_float_result(work(k).bound));
+                            continue;
+                        }
                     }
+                    // Keep the linear-storage shortcut for singleton chains.
+                    if (singletons != 0 || size < n)
+                        for (index_t k = 0; k < size; ++k)
+                            trial(ids[k]) = {};
                     const auto ok = scaled_chain(col, trial);
                     if (!ok) {
                         cols[width++] = c;
@@ -1128,17 +1225,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     if (!*ok)
                         return false;
                 }
-                for (index_t j = 0; j < n; ++j) {
-                    if (trial(j).value != inactive)
-                        v[c * order + j] = std::bit_cast<std::uint32_t>(
-                            store_float_result(rows(j).value));
-                }
+                for (index_t j = 0; j < size; ++j)
+                    v[c * order + ids[j]] = std::bit_cast<std::uint32_t>(
+                        store_float_result(rows(ids[j]).value));
             }
-            if (width && !exact_block(size, cols, width))
+            if (width && !exact_block(ids, size, cols, width))
                 return false;
-            for (index_t j = 0; j < n; ++j)
-                if (trial(j).value != inactive)
-                    trial(j) = {inactive, 2};
+            for (index_t j = 0; j < size; ++j)
+                trial(ids[j]).value = inactive;
         }
         for (std::size_t c = 0; c < pending; ++c)
             for (index_t i = 0; i < n; ++i)
@@ -1602,13 +1696,18 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             if constexpr (check) {
                 if constexpr (std::same_as<Calc, float>) {
-                    lost = largest != 0 && smallest <= float_roundoff * largest;
+                    const T cutoff = component_cutoff * largest;
+                    lost = largest != 0 && smallest <= cutoff;
                     constexpr auto top = std::numeric_limits<Calc>::max();
                     if (lost && proportional_rhs(col))
                         return true;
-                    if (lost && n > cap && !sensitive && !tiny && !growth &&
-                        !boundary && !mixed && smallest > 0 &&
-                        largest < top / 2) {
+                    const bool normal = lost && n > cap && !sensitive &&
+                                        !tiny && !growth && !boundary &&
+                                        smallest > 0 && largest < top / 2;
+                    if (normal && smallest > float_roundoff * largest &&
+                        small_correction(col))
+                        return true;
+                    if (normal && !mixed) {
                         auto &trial = workspace();
                         if (certify_float_tail(
                                 lu, rows, trial,
@@ -1634,7 +1733,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         for (index_t i = 0; i < n; ++i) {
                             const auto v = magnitude(rows(i).value);
                             if (v != 0) {
-                                if (v <= float_roundoff * largest)
+                                if (v <= cutoff)
                                     return true;
                                 continue;
                             }

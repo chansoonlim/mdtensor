@@ -816,10 +816,11 @@ TEST(Solve, MixedScalesRefineThroughZero) {
 TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
     // The first two rows force x0+x1=0 and x2=1. The third then gives
     // x0=-t/g. Extra rows are independent or coupled through x0+x1.
-    constexpr float u = 0x1p-23f, p = 1 + u;
-    const auto check = [&](int n, float q, float h, float g, float t) {
+    const auto check = [](int n, float p, float d, float q, float h, float g,
+                          float t) {
         SCOPED_TRACE(n);
         SCOPED_TRACE(t);
+        SCOPED_TRACE(q - d);
         std::array<int, 3> c{0, 1, 2};
         do {
             SCOPED_TRACE(::testing::PrintToString(c));
@@ -827,7 +828,7 @@ TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
             md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
             a(0, c[0]) = a(0, c[1]) = 1;
             a(0, c[2]) = p;
-            a(1, c[0]) = a(1, c[1]) = q - u;
+            a(1, c[0]) = a(1, c[1]) = d;
             a(1, c[2]) = q;
             a(2, c[0]) = h + g;
             a(2, c[1]) = h;
@@ -848,12 +849,148 @@ TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
                 EXPECT_EQ(x(i), t / 8);
         } while (std::next_permutation(c.begin(), c.end()));
     };
+    constexpr float u = 0x1p-23f, p = 1 + u, d = 1 + 100000 * u;
     for (int n : {3, 6, 12}) {
+        // Subtract d times row 0 from row 1. Even when the rank check
+        // passes and 1 exceeds the relative cutoff, (q-d)x2 = q-d.
+        for (float t : {0x1p22f, 0x1p24f, -0x1p25f}) {
+            check(n, 1, d, d + 2 * u, 1, 2, t);
+            check(n, 1, d, d + 128 * u, 1, 2, t);
+        }
         // x2 can stay above the relative cutoff even after refinement.
-        check(n, p + 6 * u, 2, 3, 0x1p25f);
+        check(n, p, p + 5 * u, p + 6 * u, 2, 3, 0x1p25f);
         // The initial estimate hides the small component at larger scales.
         for (float t : {0x1p64f, 0x1p96f, -0x1p126f})
-            check(n, p + 100000 * u, 1, 5, t);
+            check(n, p, d, d + u, 1, 5, t);
+    }
+}
+
+TEST(Solve, SensitiveFloatBlockWithPermutedRows) {
+    // Exact elimination of the independent cycle would exhaust the
+    // constant evaluation budget. Its tiny terms cancel for x_i = 1/3.
+    static_assert([] {
+        constexpr int m = 12;
+        constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
+        Fixed<float, m + 2, m + 2> a{};
+        Fixed<float, m + 2> b{};
+        a(0, 0) = a(0, 1) = a(1, 0) = 1;
+        a(1, 1) = 1 - h;
+        b(1) = h;
+        for (int i = 0; i < m; ++i) {
+            a(i + 2, i + 2) = 3 * d;
+            a(i + 2, (i + 1) % m + 2) = t;
+            a(i + 2, (i + 2) % m + 2) = -t;
+            b(i + 2) = d;
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        if (!ok || x(0) != 1 || x(1) != -1)
+            return false;
+        for (int i = 2; i < m + 2; ++i)
+            if (x(i) != 1.f / 3)
+                return false;
+        return true;
+    }());
+
+    // Interleave a sensitive 3x3 system and the independent, diagonally
+    // dominant 3(mI+J), where J is all ones. Vary their scales separately.
+    constexpr int m = 8, n = m + 3, k = 9;
+    std::array<float, n * n> matrix{};
+    std::array<float, n * k> values{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    md::mdspan<float, md::dims<2>> b(values.data(), n, k);
+    const auto row = [](int i) { return (3 * i + 1) % n; };
+    const auto col = [](int i) { return (5 * i + 2) % n; };
+    constexpr float u = 0x1p-23f, p = 1 + u, q = p + 6 * u;
+    constexpr float block[3][3]{{1, 1, p}, {q - u, q - u, q}, {3, 1, 0}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            a(row(i), col(j)) = block[i][j];
+    for (int i = 0; i < m; ++i)
+        for (int j = 0; j < m; ++j)
+            a(row(i + 3), col(j + 3)) = 3 * (i == j ? m + 1 : 1);
+
+    constexpr float scale[]{1.f, 0x1p-100f, -0x1p80f};
+    for (int c = 0; c < k; ++c) {
+        const float s = scale[c % 3];
+        b(row(0), c) = p * s;
+        b(row(1), c) = q * s;
+        b(row(2), c) = -0x1p24f * s;
+        // One positive component and m-1 negative ones sum to (2-m)/3.
+        for (int i = 0; i < m; ++i)
+            b(row(i + 3), c) = (2 - m + (i == c % m ? m : -m)) * scale[c / 3];
+    }
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    for (int c = 0; c < k; ++c) {
+        SCOPED_TRACE(c);
+        const float s = scale[c % 3];
+        EXPECT_EQ(x(col(0), c), -0x1p23f * s);
+        EXPECT_EQ(x(col(1), c), 0x1p23f * s);
+        EXPECT_EQ(x(col(2), c), s);
+        for (int i = 0; i < m; ++i)
+            EXPECT_EQ(x(col(i + 3), c), scale[c / 3] / (i == c % m ? 3 : -3));
+    }
+}
+
+TEST(Solve, ScaledFloatMatrixRhs) {
+    // A = 3(4I-P) for a cyclic shift P. Scaling only the last RHS by
+    // 2^-100 must still fit the compiler's constant evaluation budget.
+    static_assert([] {
+        constexpr int n = 16, k = 8;
+        Fixed<float, n, n> a{};
+        Fixed<float, n, k> b{};
+        const auto w = [](int i, int c) {
+            const int v = i == c ? 0 : 1 + (i + 3 * c) % 7;
+            return v * (c == k - 1 ? 0x1p-100f : 1.f);
+        };
+        for (int i = 0; i < n; ++i) {
+            a(i, i) = 12;
+            a(i, (i + 1) % n) = -3;
+            for (int c = 0; c < k; ++c)
+                b(i, c) = 4 * w(i, c) - w((i + 1) % n, c);
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        if (!ok)
+            return false;
+        for (int i = 0; i < n; ++i)
+            for (int c = 0; c < k; ++c)
+                if (x(i, c) != w(i, c) / 3)
+                    return false;
+        return true;
+    }());
+
+    // Exercise both sides of the eight-column tile boundary. The
+    // solution is s/3 except at the omitted component. The last
+    // scale gives a negative subnormal, even with DAZ/FTZ enabled.
+    constexpr int n = 6;
+    constexpr float scale[]{0x1p100f, -1.f, 0x1p-100f, -0x1p-126f};
+    std::array<float, n * n> matrix{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    for (int i = 0; i < n; ++i) {
+        a(i, i) = 12;
+        a(i, (i + 1) % n) = -3;
+    }
+    for (int k : {7, 8, 9, 17}) {
+        SCOPED_TRACE(k);
+        std::array<float, n * 17> values{};
+        md::mdspan<float, md::dims<2>> b(values.data(), n, k);
+        for (int c = 0; c < k; ++c)
+            for (int i = 0; i < n; ++i)
+                b(i, c) =
+                    scale[c % 4] * (4 * (i != c % n) - ((i + 1) % n != c % n));
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        for (int c = 0; c < k; ++c) {
+            const auto bits =
+                c % 4 == 3 ? 0x802aaaabu
+                           : std::bit_cast<std::uint32_t>(scale[c % 4] / 3);
+            for (int i = 0; i < n; ++i) {
+                if (i == c % n)
+                    EXPECT_EQ(x(i, c), 0.f);
+                else
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(x(i, c)), bits);
+            }
+        }
     }
 }
 
@@ -979,6 +1116,17 @@ TEST(Solve, FloatMixedScaleMidpoint) {
         ASSERT_TRUE(ok);
         EXPECT_EQ(x(0), d > 0 ? 1.f + 0x1p-23f : 1.f);
     }
+}
+
+TEST(Solve, FloatUnderflowPreservesSignBeforeDivision) {
+    // x0 = -2^-1081 / (1 + 2^-1104). Even binary64 rounds it to -0.
+    constexpr float d = 0x1p127f, t = 0x1p-149f;
+    const Fixed<float, 4, 4> a{
+        {d, -t, 0, 0, 0, d, -t, 0, 0, 0, d, -t, t, 0, 0, d}};
+    const Fixed<float, 4> b{{0, 0, 0, -0x1p-126f}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(std::bit_cast<std::uint32_t>(x(0)), 0x80000000u);
 }
 
 TEST(Solve, FloatCycleStraddlesSubnormalMidpoints) {
