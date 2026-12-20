@@ -67,7 +67,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         --test_env=OMP_NUM_THREADS=4 \
         //tests/common:main //tests/core/shape_range:main \
         //tests/creation/{arange,eye,linspace}:main \
-        //tests/linalg/{cholesky,contracts,inv,solve}:main \
+        //tests/linalg/{cholesky,contracts,inv,solve}:main //tests/linalg/solve:retries \
         //tests/math/reduction_contract:main
 fi
 

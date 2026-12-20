@@ -133,6 +133,9 @@ struct exact_float_block {
     // determinant (including row swaps), and solve the augmented system.
     static constexpr word eliminate(word *a, size_type n, size_type stride,
                                     word p) {
+#ifdef MDTENSOR_TEST_SOLVE_COUNT
+        MDTENSOR_TEST_SOLVE_COUNT(primes);
+#endif
         word det = 1;
         for (size_type i = 0; i < n; ++i) {
             auto *row = a + i * stride;

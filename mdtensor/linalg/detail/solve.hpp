@@ -18,7 +18,7 @@
 #include <type_traits>
 
 #include "../../core/base/checked_cast.hpp"
-#include "../../math/sqrt.hpp"
+#include "../../math/detail/scalar_sqrt.hpp"
 #include "contract.hpp"
 #include "exact_float_block.hpp"
 #include "factorization.hpp"
@@ -140,6 +140,8 @@ template <class LU, class Index> struct component_lu {
 // maximize |e_i| / w_i. If every row satisfies
 //   |A_ii| w_i > |b_i - (Ax)_i| + sum_{j != i} |A_ij| w_j,
 // the triangle inequality at i gives |e_j| < w_j for all j.
+// In an independent block any bijection from rows to dominant
+// columns is equivalent to relabelling the rows in this proof.
 // Substitution only proposes x and w. Check the inequalities
 // in the original units, independently of the quality of the factors.
 template <bool Independent = false, class LU>
@@ -190,20 +192,31 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
         // residuals, both magnitude sums and the final comparison.
         for (index_t i = 0; i < n; ++i) {
             double r = right(i), scale = magnitude(r), off = 0, diag = 0;
+            index_t col = i;
             for (index_t j = 0; j < n; ++j) {
                 const double a = entry(i, j);
                 const double term = a * static_cast<double>(trial(j).bound);
                 r -= term;
                 scale += magnitude(term);
                 const double v =
-                    magnitude(a) * static_cast<double>(trial(j).value);
-                if (j == i)
+                    magnitude(a * static_cast<double>(trial(j).value));
+                if (Independent ? v > diag : j == i) {
+                    off += diag;
                     diag = v;
-                else
+                    col = j;
+                } else {
                     off += v;
+                }
             }
             if (!(diag > off + magnitude(r) + guard * (scale + off + diag)))
                 return false;
+            if constexpr (Independent) {
+                // Mark dominant columns in place. Every column must
+                // dominate a different row, irrespective of pivot order.
+                if (trial(col).value < 0)
+                    return false;
+                trial(col).value = -trial(col).value;
+            }
         }
         return true;
     };
@@ -242,15 +255,54 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
         double scale = std::numeric_limits<double>::max();
         for (index_t i = 0; i < n; ++i) {
             const double diag = magnitude(static_cast<double>(entry(i, i)));
-            if (diag == 0)
-                return false;
-            const double root = mdtensor::sqrt(diag);
+            if (diag == 0) {
+                scale = 0;
+                break;
+            }
+            const double root = mdtensor::ufunc::detail::scalar_sqrt(diag);
             const double x = magnitude(static_cast<double>(trial(i).bound));
             trial(i).value = 1 / root;
             scale = std::min(scale, (float_midpoint_gap(x) / 4) * root);
         }
         for (index_t i = 0; i < n; ++i)
             trial(i).value *= scale;
+        if (verify())
+            return true;
+        // Use each column's largest share of an absolute row sum.
+        // This is independent of row scaling and pivot order. A
+        // Jacobi step with slack for the guard expands the common
+        // radius where off-diagonal mass would consume it.
+        for (index_t j = 0; j < n; ++j)
+            trial(j).value = 0;
+        for (index_t i = 0; i < n; ++i) {
+            double mass = 0;
+            for (index_t j = 0; j < n; ++j)
+                mass += magnitude(static_cast<double>(entry(i, j)));
+            if (mass == 0)
+                return false;
+            for (index_t j = 0; j < n; ++j) {
+                const double v = magnitude(static_cast<double>(entry(i, j)));
+                const double share = v / mass;
+                if (share > trial(j).value)
+                    trial(j).value = share;
+            }
+        }
+        for (index_t i = 0; i < n; ++i) {
+            const double share = static_cast<double>(trial(i).value);
+            if (share == 0)
+                return false;
+            const double ratio = (1 - share) / share;
+            const auto x = magnitude(static_cast<double>(trial(i).bound));
+            trial(i).value = ratio;
+            if (ratio > 1)
+                radius = std::min(radius, (float_midpoint_gap(x) / 4) / ratio);
+        }
+        for (index_t i = 0; i < n; ++i) {
+            const auto x = magnitude(static_cast<double>(trial(i).bound));
+            const double ratio = static_cast<double>(trial(i).value);
+            trial(i).value =
+                std::max(radius, ratio * (radius + 16 * guard * x));
+        }
     }
     return verify();
 }
@@ -323,18 +375,29 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
                                 auto growth_peak, auto &inverse_peak) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const index_t n = lu.extent(0);
-    for (index_t i = 0; i < n; ++i) {
-        auto &v = rows(i).value;
-        v = 0;
-        for (index_t j = 0; j < i; ++j) {
-            v -= lu(j, i) * rows(j).value;
-        }
-        v = (v + (v < 0 ? -1 : 1)) / lu(i, i);
-    }
     constexpr double unit = std::numeric_limits<float>::epsilon() / 2;
     constexpr double full = unit / std::numeric_limits<double>::epsilon();
     constexpr double floor = full * unit;
-    double bound = 0;
+    double upper = 0, lower = 0;
+    for (index_t i = 0; i < n; ++i) {
+        auto &v = rows(i).value;
+        v = 0;
+        double column = 0;
+        for (index_t j = 0; j < i; ++j) {
+            const auto u = lu(j, i);
+            v -= u * rows(j).value;
+            if constexpr (ScreenFloat)
+                column += magnitude(u);
+        }
+        const auto pivot = lu(i, i);
+        v = (v + (v < 0 ? -1 : 1)) / pivot;
+        if constexpr (ScreenFloat) {
+            // Bound every U^T substitution with |rhs| <= 1, even
+            // when the first signs cancel in the pending sums.
+            if (upper < floor)
+                upper = std::max(upper, (1 + column * upper) / magnitude(pivot));
+        }
+    }
     for (index_t k = n; k > 0; --k) {
         const index_t i = k - 1;
         auto &v = rows(i).value;
@@ -351,8 +414,8 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
             // inequality as we go. Float row scales fit in double, so
             // all weights are one. Stop growing the bound once it can
             // no longer rule out a change to the component cutoff.
-            if (bound < floor)
-                bound = std::max(bound, magnitude(z) + column * bound);
+            if (lower < floor)
+                lower = std::max(lower, magnitude(z) + column * lower);
             // L^T can cancel a large intermediate from U^T. Keep that
             // warning for component screening only, never for rank.
             inverse_peak =
@@ -366,37 +429,41 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
         }
     }
     if constexpr (ScreenFloat) {
-        // The first direction can miss large amplification in L even
-        // when no entry of y is small. Probe L^T once per factorization
-        // using the same scratch. Stop when every component is flagged.
-        // Allow a factor of two for rounding in the bound.
-        if (inverse_peak >= full || 2 * bound * growth_peak <= floor)
-            return false;
-        for (index_t i = 0; i < n; ++i)
-            rows(i).value = 0;
-        for (index_t k = n; k > 0; --k) {
-            const index_t i = k - 1;
-            auto &v = rows(i).value;
-            // Equal signs can cancel on opposing rows. Choose the sign
-            // of the reciprocal pivot that maximizes v_new^2 plus the
-            // squared norm of the remaining sums after the update.
-            double norm = 1, dot = 0;
-            for (index_t j = 0; j < i; ++j) {
-                const auto l = lu(i, j);
-                norm += l * l;
-                dot += l * rows(j).value;
+        // Probe the factors independently for component accuracy only.
+        // Reuse the row scratch. Allow a factor of two for rounding in
+        // the bounds and stop once every component is already flagged.
+        const auto probe = [&]<bool Upper>(double bound) {
+            if (inverse_peak >= full || 2 * bound * growth_peak <= floor)
+                return;
+            for (index_t i = 0; i < n; ++i)
+                rows(i).value = 0;
+            for (index_t k = 0; k < n; ++k) {
+                const index_t i = Upper ? k : n - 1 - k;
+                const index_t first = Upper ? i + 1 : 0, end = Upper ? n : i;
+                auto &v = rows(i).value;
+                if constexpr (Upper)
+                    v /= lu(i, i);
+                // Choose the sign that maximizes the squared norm of
+                // this value and the remaining sums after the update.
+                double norm = 1, dot = 0;
+                for (index_t j = first; j < end; ++j) {
+                    const auto a = lu(i, j);
+                    norm += a * a;
+                    dot += a * rows(j).value;
+                }
+                // Vary the magnitudes too. A shared column can favor
+                // the same sign for otherwise opposing rows.
+                const double taper = 1 + static_cast<double>(i) / n;
+                v += (norm * v < dot ? -1 : 1) / (taper * magnitude(lu(i, i)));
+                inverse_peak = std::max(inverse_peak, magnitude(v));
+                if (inverse_peak >= full)
+                    return;
+                for (index_t j = first; j < end; ++j)
+                    rows(j).value -= lu(i, j) * v;
             }
-            // Taper magnitudes from 1 towards 1/2. A shared column
-            // may favor the same sign for otherwise opposing rows.
-            const double taper = 1 + static_cast<double>(i) / n;
-            v += (norm * v < dot ? -1 : 1) / (taper * magnitude(lu(i, i)));
-            inverse_peak =
-                std::max(inverse_peak, magnitude(v) * rows(i).weight);
-            if (inverse_peak >= full)
-                break;
-            for (index_t j = 0; j < i; ++j)
-                rows(j).value -= lu(i, j) * v;
-        }
+        };
+        probe.template operator()<true>(upper);
+        probe.template operator()<false>(lower);
     }
     return false;
 }
@@ -597,13 +664,19 @@ struct float_solve_retry {
 };
 
 // Both factors must already be rounded to binary32. Their product is
-// exact in binary64. Any lost addend requires the full residual check.
+// exact in binary64. Account for lost terms only while their sum is
+// exact too. Opposite tails can cancel even in a nonzero residual.
 template <class Index>
 constexpr std::optional<double>
 float_residual_if_exact(Index n, double rhs, const auto &term) {
-    for (Index j = 0; j < n; ++j)
-        if (add_float_product(rhs, -term(j)) != 0)
+    double lost = 0;
+    for (Index j = 0; j < n; ++j) {
+        const double tail = add_float_product(rhs, -term(j));
+        if (tail != 0 && add_float_product(lost, tail) != 0)
             return std::nullopt;
+    }
+    if (lost != 0)
+        return std::nullopt;
     return rhs;
 }
 
@@ -1175,6 +1248,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         return true;
     };
     const auto exact_residual = [&](index_t i, col_t col, const auto &value) {
+#ifdef MDTENSOR_TEST_SOLVE_COUNT
+        MDTENSOR_TEST_SOLVE_COUNT(residuals);
+#endif
         const auto src = rows(i).source;
         const auto length = static_cast<std::size_t>(n);
         return retry_product<double>(
@@ -1204,6 +1280,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // require a second scan of the original equations.
     const auto small_correction = [&](col_t col, bool require_exact,
                                       index_t first, double residual) {
+#ifdef MDTENSOR_TEST_SOLVE_COUNT
+        MDTENSOR_TEST_SOLVE_COUNT(corrections);
+#endif
         auto &delta = workspace();
         const auto value = [&](index_t j) { return rows(j).value; };
         for (index_t i = 0; i < first; ++i)
@@ -1274,6 +1353,10 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     };
     std::optional<retry_data> retry;
     std::size_t pending = 0;
+    // A tile can contain both full retries and columns where only a
+    // disconnected block with mixed coefficients needs another solve.
+    unsigned mixed_only = 0;
+    static_assert(tile <= std::numeric_limits<unsigned>::digits);
     const auto order = static_cast<std::size_t>(n);
     const auto solve_blocks = [&](col_t col) {
         if (n <= cap) {
@@ -1291,21 +1374,19 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         retry->columns[pending++] = col;
         return true;
     };
-    const auto flush = [&]() {
+    const auto partition = [&] {
+        if (!retry)
+            retry.emplace();
         auto &batch = *retry;
-        auto *v = batch.values.get(order * std::min<std::size_t>(count, tile));
-        const auto value = [&](std::size_t c, index_t i) {
-            return widen_float_result(std::bit_cast<float>(v[c * order + i]));
-        };
-        auto &trial = workspace();
         // Discover independent pivot pairs once, only on a retry. A
         // sorted list lets each block use the original triangular factors
         // without copying them or assuming contiguous input rows.
         auto *members = batch.partition.get(2 * order);
         auto *lengths = members + order;
-        for (index_t i = 0; i < n; ++i)
-            trial(i) = {inactive, 0};
         if (!batch.partitioned) {
+            auto &trial = workspace();
+            for (index_t i = 0; i < n; ++i)
+                trial(i).bound = 0;
             index_t end = 0;
             for (index_t i = 0; i < n; ++i) {
                 if (trial(i).bound != 0)
@@ -1324,6 +1405,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     }
                 }
                 lengths[start] = end - start;
+                if (end - start > 1)
+                    lengths[start + 1] = 0;
                 if (end == n && start == 0) {
                     for (index_t j = 0; j < n; ++j)
                         members[j] = j;
@@ -1333,6 +1416,107 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             batch.partitioned = true;
         }
+        return members;
+    };
+    // Bound both transposed substitutions with a unit RHS in absolute
+    // value. This also bounds the independent probes for U and L regardless
+    // of the signs selected in another block. Allow twofold headroom.
+    const auto amplified = [&](const index_t *ids, index_t size) {
+        auto &trial = workspace();
+        constexpr auto floor =
+            float_roundoff * float_roundoff / limits::epsilon();
+        const auto limit = floor / (2 * growth_peak);
+        for (index_t i = 0; i < size; ++i) {
+            auto &v = trial(i).value;
+            v = 1;
+            for (index_t j = 0; j < i; ++j)
+                v += magnitude(lu(ids[j], ids[i])) * trial(j).value;
+            v /= magnitude(lu(ids[i], ids[i]));
+            if (v > limit)
+                return true;
+        }
+        for (index_t k = size; k > 0; --k) {
+            auto &v = trial(k - 1).value;
+            for (index_t j = k; j < size; ++j)
+                v += magnitude(lu(ids[j], ids[k - 1])) * trial(j).value;
+            if (v > limit)
+                return true;
+        }
+        return false;
+    };
+    // Use the second length slot in non-singleton blocks for flags
+    // shared by all columns and tiles. Mixing depends on A alone.
+    // Checking it during a flush must not touch the active trial rows.
+    enum : index_t { uniform = 1, spread = 2, bounded = 4, high = 8 };
+    const auto block_mixed = [&](index_t &flags, const index_t *ids,
+                                 index_t size) {
+        if (flags & (uniform | spread))
+            return bool(flags & spread);
+        for (index_t i = 0; i < size; ++i) {
+            work_t lo = limits::max(), hi = 0;
+            for (index_t j = 0; j < size; ++j) {
+                const work_t mag =
+                    magnitude(input(a(rows(ids[i]).source, variable(ids[j]))));
+                if (mag == 0)
+                    continue;
+                lo = std::min(lo, mag);
+                hi = std::max(hi, mag);
+            }
+            if (lo <= float_roundoff * hi) {
+                flags |= spread;
+                return true;
+            }
+        }
+        flags |= uniform;
+        return false;
+    };
+    // Once the zero rows are proven closed, localize the remaining
+    // warnings. Do not let a disconnected homogeneous block force a
+    // correction of the other components.
+    const auto active_components = [&](col_t col, bool mixed, bool warned,
+                                       work_t cutoff) {
+        if (n <= cap || growth)
+            return false;
+        auto *members = partition();
+        auto *lengths = members + order;
+        if (lengths[0] == n)
+            return false;
+        for (index_t start = 0; start < n; start += lengths[start]) {
+            const index_t size = lengths[start];
+            if (size == 1)
+                continue;
+            const auto *ids = members + start;
+            bool active = false, risk = false;
+            for (index_t k = 0; k < size; ++k) {
+                const auto mag = magnitude(rows(ids[k]).value);
+                active |= mag != 0;
+                risk |= mag != 0 && mag <= cutoff;
+            }
+            if (!active)
+                continue;
+            auto &flags = lengths[start + 1];
+            if (warned && risk && !(flags & (bounded | high)))
+                flags |= amplified(ids, size) ? high : bounded;
+            if ((mixed && block_mixed(flags, ids, size)) ||
+                (warned && risk && (flags & high))) {
+                for (index_t k = 0; k < size; ++k)
+                    if (rounded_residual(ids[k], col) != 0)
+                        return false;
+            }
+        }
+        return true;
+    };
+    const auto flush = [&]() {
+        auto &batch = *retry;
+        auto *v = batch.values.get(order * std::min<std::size_t>(count, tile));
+        const auto value = [&](std::size_t c, index_t i) {
+            return widen_float_result(std::bit_cast<float>(v[c * order + i]));
+        };
+        auto &trial = workspace();
+        auto *members = partition();
+        auto *lengths = members + order;
+        for (index_t i = 0; i < n; ++i)
+            trial(i) = {inactive, 0};
         // Original binary32 coefficients in pivot order. The right-hand
         // sides may have different exponents and need not be adjacent.
         const auto exact_block = [&](const index_t *ids, std::size_t size,
@@ -1365,8 +1549,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             const auto *ids = members + start;
             for (index_t j = 0; j < size; ++j)
                 trial(ids[j]) = {};
+            const bool independent =
+                mixed_only && size > 1 &&
+                !block_mixed(lengths[start + 1], ids, size);
             std::size_t cols[tile]{}, width = 0;
             for (std::size_t c = 0; c < pending; ++c) {
+                if (independent && (mixed_only & (1u << c)))
+                    continue;
                 const auto col = batch.columns[c];
                 if (size <= cap) {
                     if (!small_block(col, static_cast<int>(size), ids))
@@ -1432,6 +1621,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             for (index_t i = 0; i < n; ++i)
                 store(variable(i), batch.columns[c], value(c, i));
         pending = 0;
+        mixed_only = 0;
         return true;
     };
     const auto tol = (2.L * n + 1) * std::numeric_limits<Calc>::epsilon();
@@ -1571,7 +1761,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 return;
         }
     };
-    const auto verify = [&](col_t col, long double shrink) {
+    const auto verify = [&](col_t col, long double shrink,
+                            bool allow_correction = true) {
         const auto residual = [&](index_t i) {
             const long double b = input(rhs(rows(i).source, col));
             const long double scale = rows(i).scale;
@@ -1641,6 +1832,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             if (acceptable(i, r)) {
                 continue;
             }
+            if (!allow_correction)
+                return false;
             // A correction can move an error to a formerly exact row.
             // Recompute every denominator at the current solution. Only
             // correct unresolved rows, so an unavoidable rounding error
@@ -1967,8 +2160,22 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                             }
                             mixed_zeros += lo <= float_roundoff * hi;
                         }
-                        if (mixed_zeros != mixed_rows)
+                        const bool active_mixed = mixed_zeros != mixed_rows;
+                        if ((active_mixed || needs_correction) &&
+                            active_components(col, active_mixed, needs_correction,
+                                              cutoff))
+                            needs_correction = false;
+                        else if (active_mixed) {
+                            // A mixed block may have a non-representable
+                            // solution. Preserve its full retry. Reuse the
+                            // other blocks only if no other warning applies
+                            // and the original column passes verification
+                            // without any changes to its values.
+                            if (!needs_correction && !growth && n > cap &&
+                                verify(col, factor, false))
+                                mixed_only |= 1u << pending;
                             return true;
+                        }
                         mixed = false;
                         // Every zero is structural. As for a normal
                         // column, retain verify() after complete pivoting.

@@ -64,6 +64,17 @@ namespace {
 template <typename T, std::size_t... N>
 using Fixed = md::tensor<T, md::extents<std::size_t, N...>>;
 
+TEST(Solve, LongDoubleStaticSystem) {
+    // Float-only screening must not narrow a wider calculation type.
+    constexpr Fixed<long double, 2, 2> a{{1, 1, 1, 2}};
+    constexpr Fixed<long double, 2> b{{3, 5}};
+    constexpr auto result = md::linalg::solve(a, b);
+    static_assert(std::same_as<typename decltype(result.first)::value_type,
+                               long double>);
+    static_assert(result.second && result.first(0) == 1 &&
+                  result.first(1) == 2);
+}
+
 TEST(Solve, FloatRetryPreservesStaticWorkspace) {
     using md::linalg::detail::float_solve_retry;
     using md::linalg::detail::solve_workspace_extents;
@@ -869,7 +880,7 @@ TEST(Solve, MixedCoefficientsInZeroBlock) {
     // Modular elimination of the Hadamard block would exceed the
     // constant evaluation budget.
     static_assert([] {
-        constexpr int m = 32, n = m + 2, k = 2;
+        constexpr int m = 32, n = m + 3, k = 2;
         constexpr float d = 0x1.fffffep+1f;
         Fixed<float, n, n> a{};
         Fixed<float, n, k> b{};
@@ -881,11 +892,15 @@ TEST(Solve, MixedCoefficientsInZeroBlock) {
                     b(i, j) = (i == 0 ? m : 0) - 2 * h;
             }
         }
-        a(m, m) = a(m + 1, m + 1) = 1;
+        a(m, m) = a(m + 1, m + 1) = a(m + 2, m + 2) = 1;
         a(m, m + 1) = -0x1p-24f;
+        // The second RHS activates the mixed pair. Its solution is
+        // exactly (1, 1). The last, independent equation stays zero.
+        b(m, 1) = 1 - 0x1p-24f;
+        b(m + 1, 1) = 1;
         const auto [x, ok] = md::linalg::solve(a, b);
         for (int j = 0; j < k; ++j) {
-            if (x(m, j) != 0 || x(m + 1, j) != 0)
+            if (x(m, j) != j || x(m + 1, j) != j || x(m + 2, j) != 0)
                 return false;
             for (int i = 0; i < m; ++i)
                 if (x(i, j) != (i == j ? -1.f : 1.f) / d)
@@ -907,6 +922,19 @@ TEST(Solve, ExactFloatRowsAvoidCorrection) {
     static_assert(!exact(0x1p-298));
     volatile double tiny = 0x1p-298;
     EXPECT_FALSE(exact(tiny));
+
+    // Lost terms may cancel exactly. Even if the main sum is zero,
+    // never drop a second loss in the accumulation of the tails.
+    constexpr auto check = [](double middle, double last) {
+        const double terms[] = {0x1p-60, middle, last, 1.};
+        return float_residual_if_exact(
+            4, 1., [&](int j) { return terms[j]; });
+    };
+    static_assert(check(0., -0x1p-60) == 0);
+    static_assert(!check(0x1p-298, -0x1p-60));
+    static_assert(!check(0., -0x1p-61));
+    EXPECT_EQ(check(0., -0x1p-60), 0.);
+    EXPECT_FALSE(check(tiny, -0x1p-60));
 
     // H^T H = 64 I. One small entry per column trips the LU warning,
     // but every row of every column can be certified before refinement.
@@ -1093,6 +1121,48 @@ TEST(Solve, FloatInverseProbeCancellation) {
         chain(40, 35.f / 32, -29.f / 32, 0, t, false, true);
     }
     chain(28, 73.f / 64, -59.f / 64, 7.f / 512, 0x1p-17f, true);
+}
+
+TEST(Solve, OpposingFloatColumns) {
+    // A unit upper triangular chain doubles a difference at each step.
+    // The equal-sign U^T probe cancels in every pair and L is identity.
+    // Although d*u contains 2^-54, the two products cancel in the exact
+    // RHS. Build that RHS analytically so the test is independent of FMA.
+    constexpr int pairs = 34, m = 2 * pairs, n = m + 4;
+    constexpr float u = 1.f + 0x1p-23f, d = u / 256;
+    for (int shift : {0, 5, 23}) {
+        SCOPED_TRACE(shift);
+        const auto row = [=](int i) { return (i + shift) % n; };
+        const auto col = [=](int i) { return (i + 2 * shift) % n; };
+        std::array<float, n * n> matrix{};
+        std::array<float, n> values{}, expected{};
+        md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+        md::mdspan<float, md::dims<1>> b(values.data(), n);
+        for (int i = 0; i < n; ++i)
+            a(row(i), col(i)) = 1;
+        for (int j = 0; j < 4; ++j)
+            b(row(m + j)) = expected[col(m + j)] = j % 2 ? u : 1;
+        for (int i = m - 1; i >= 0; --i) {
+            const float s = i % 2 ? -1.f : 1.f;
+            auto &v = expected[col(i)];
+            v = s * (i < 2 ? 0x1p-22f : i < m - 2 ? .25f : 0x1p-20f);
+            if (i < m - 2) {
+                const int j = i - i % 2 + 2;
+                a(row(i), col(j)) = -s;
+                a(row(i), col(j + 1)) = s;
+                b(row(i)) = v - 2 * s * expected[col(j)];
+            } else {
+                a(row(i), col(m)) = a(row(i), col(m + 2)) = s / 2;
+                a(row(i), col(m + 1)) = -s * d;
+                a(row(i), col(m + 3)) = s * d;
+                b(row(i)) = v + s;
+            }
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n; ++i)
+            EXPECT_EQ(x(i), expected[i]);
+    }
 }
 
 TEST(Solve, OpposingFloatRows) {
@@ -1319,10 +1389,9 @@ TEST(Solve, BalancedFloatBlock) {
     // Keep the independent block's solution at 1/3 even when its first
     // coordinate is scaled on both sides. Relative and absolute radii
     // then coincide, and exact elimination exceeds the constexpr budget.
-    static_assert([] {
+    constexpr auto check = [](float r, float scale, int drop = 0) {
         constexpr int m = 12;
         constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
-        constexpr float r = 0.75f;
         Fixed<float, m + 2, m + 2> a{};
         Fixed<float, m + 2> b{};
         a(0, 0) = a(0, 1) = a(1, 0) = 1;
@@ -1344,6 +1413,12 @@ TEST(Solve, BalancedFloatBlock) {
             a(i, 2) *= r;
             a(2, i) *= r;
         }
+        // Changing a diagonal preserves x = 1/3 after adjusting b.
+        // Rescaling the complete equation must also preserve the result.
+        a(2, 2) -= 3 * drop * d;
+        for (int i = 2; i < m + 2; ++i)
+            a(2, i) *= scale;
+        b(2) = (b(2) - drop * d) * scale;
         const auto [x, ok] = md::linalg::solve(a, b);
         if (!ok || x(0) != 1 || x(1) != -1)
             return false;
@@ -1351,7 +1426,10 @@ TEST(Solve, BalancedFloatBlock) {
             if (x(i) != 1.f / 3)
                 return false;
         return true;
-    }());
+    };
+    static_assert(check(0.75f, 1.f));
+    static_assert(check(0.75f, 2.f));
+    static_assert(check(1.f, 1.f, 2));
 }
 
 TEST(Solve, ScaledFloatMatrixRhs) {
