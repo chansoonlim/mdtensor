@@ -864,6 +864,82 @@ TEST(Solve, GrowthWithIndependentZeroRows) {
     }
 }
 
+TEST(Solve, MixedCoefficientsInZeroBlock) {
+    // The homogeneous pair is independent of dH x = H q (x = q/d).
+    // Modular elimination of the Hadamard block would exceed the
+    // constant evaluation budget.
+    static_assert([] {
+        constexpr int m = 32, n = m + 2, k = 2;
+        constexpr float d = 0x1.fffffep+1f;
+        Fixed<float, n, n> a{};
+        Fixed<float, n, k> b{};
+        for (unsigned i = 0; i < m; ++i) {
+            for (unsigned j = 0; j < m; ++j) {
+                const int h = std::popcount(i & j) % 2 ? -1 : 1;
+                a(i, j) = d * h;
+                if (j < k)
+                    b(i, j) = (i == 0 ? m : 0) - 2 * h;
+            }
+        }
+        a(m, m) = a(m + 1, m + 1) = 1;
+        a(m, m + 1) = -0x1p-24f;
+        const auto [x, ok] = md::linalg::solve(a, b);
+        for (int j = 0; j < k; ++j) {
+            if (x(m, j) != 0 || x(m + 1, j) != 0)
+                return false;
+            for (int i = 0; i < m; ++i)
+                if (x(i, j) != (i == j ? -1.f : 1.f) / d)
+                    return false;
+        }
+        return ok;
+    }());
+}
+
+TEST(Solve, ExactFloatRowsAvoidCorrection) {
+    // A rounded zero residual is not enough. The tiny product disappears
+    // before the unit terms cancel even when accumulating in binary64.
+    using md::linalg::detail::float_residual_if_exact;
+    constexpr auto exact = [](double t) {
+        return float_residual_if_exact(
+            2, 1., [=](int j) { return j ? 1. : t; });
+    };
+    static_assert(exact(0.) == 0 && exact(.5) == -.5);
+    static_assert(!exact(0x1p-298));
+    volatile double tiny = 0x1p-298;
+    EXPECT_FALSE(exact(tiny));
+
+    // H^T H = 64 I. One small entry per column trips the LU warning,
+    // but every row of every column can be certified before refinement.
+    constexpr unsigned n = 64;
+    std::array<float, n * n> matrix{}, values{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    md::mdspan<float, md::dims<2>> b(values.data(), n, n);
+    const auto expected = [](unsigned j, unsigned c) {
+        if (j == c)
+            return 0x1p-19f;
+        return std::popcount(j & (j >> 1) & 0x15u) % 2 ? -1.f : 1.f;
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        for (unsigned j = 0; j < n; ++j)
+            a(i, j) = std::popcount(i & j) % 2 ? -1.f : 1.f;
+        for (unsigned c = 0; c < n; ++c) {
+            const auto term = [&](unsigned j) {
+                return double(a(i, j)) * expected(j, c);
+            };
+            double sum = 0;
+            for (unsigned j = 0; j < n; ++j)
+                sum += term(j);
+            b(i, c) = static_cast<float>(sum);
+            ASSERT_EQ(float_residual_if_exact(n, b(i, c), term), 0);
+        }
+    }
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    for (unsigned j = 0; j < n; ++j)
+        for (unsigned c = 0; c < n; ++c)
+            EXPECT_EQ(x(j, c), expected(j, c));
+}
+
 TEST(Solve, MixedScalesRefineThroughZero) {
     // Exact x = (t, t/2, 1-t/2, 1-t/2, 1, 0). A correction to zero
     // can be 100% of an already tiny component. It must not cause the
@@ -960,7 +1036,7 @@ TEST(Solve, FloatInverseProbeCancellation) {
     // the small component here can change its sign. All RHS entries
     // are exact, since the first m-1 components sum to zero.
     const auto chain = [](int m, float diag, float lower, float e, float t,
-                          bool permute) {
+                          bool permute, bool nonzero_probe = false) {
         constexpr int capacity = 42;
         const int n = m + 2;
         std::array<float, capacity * capacity> matrix{};
@@ -979,6 +1055,21 @@ TEST(Solve, FloatInverseProbeCancellation) {
         a(m, m + 1) = a(m + 1, m) = -.5f;
         a(m, m) = 1 + e;
         a(m + 1, m + 1) = 1 - e;
+        if (nonzero_probe) {
+            // Choose the last two rows so A^T y = 1 with y[m:m+2] = 2.
+            // No entry of y is small, but L still amplifies roundoff.
+            constexpr float first[] = {-.25f, .5f, -1.f};
+            expected[m] = expected[m + 1] = 1.f / 128;
+            for (int j = 0; j < m; ++j) {
+                float rem = 1;
+                for (int i = j; i < m; ++i) {
+                    const bool neg = i == m - 1 || i % 4 < 2;
+                    const float y = i < 3 ? first[i] : (neg ? -.25f : .25f);
+                    rem -= a(i, j) * y;
+                }
+                a(m, j) = a(m + 1, j) = rem / 4;
+            }
+        }
         if (permute) {
             for (int i = 0; i < n; ++i)
                 std::swap(a(i, 0), a(i, 1));
@@ -999,8 +1090,60 @@ TEST(Solve, FloatInverseProbeCancellation) {
     for (float t : {-0x1p-22f, 0x1p-22f}) {
         chain(40, 35.f / 32, -29.f / 32, 0, t, false);
         chain(40, 35.f / 32, -29.f / 32, 0x1p-14f, t, false);
+        chain(40, 35.f / 32, -29.f / 32, 0, t, false, true);
     }
     chain(28, 73.f / 64, -59.f / 64, 7.f / 512, 0x1p-17f, true);
+}
+
+TEST(Solve, OpposingFloatRows) {
+    // Each pair has opposite updates in previous columns. A probe
+    // with equal entries in every pair misses their amplification.
+    // The second system adds a shared column which favors equal signs.
+    const auto check = [](int pairs, int offset, float t) {
+        constexpr int cap = 111;
+        const int m = 2 * pairs + offset, n = m + 2;
+        std::array<float, cap * cap> matrix{};
+        std::array<float, cap> values{}, expected{};
+        md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+        md::mdspan<float, md::dims<1>> b(values.data(), n);
+        a(0, 0) = 35.f / 32;
+        expected[0] = 1;
+        for (int i = 0; i < pairs; ++i) {
+            const float sign = i % 2 ? 1.f : -1.f;
+            const float v = i == 0 ? 1.f + offset : i < 3 ? -.5f : sign;
+            const int first = offset + 2 * i;
+            for (int p = 0; p < 2; ++p) {
+                const int r = first + p;
+                a(r, r) = 35.f / 32;
+                if (offset)
+                    a(r, 0) = 25.f / 32;
+                const int start = offset ? std::max(1, first - 2) : 0;
+                for (int j = start; j < first; ++j)
+                    a(r, j) = (r + j) % 2 ? 29.f / 32 : -29.f / 32;
+                expected[r] = p ? -v : v;
+            }
+        }
+        for (int j = 0; j < m; ++j)
+            a(m, j) = a(m + 1, j) = .25f;
+        a(m, m) = a(m + 1, m + 1) = 1;
+        a(m, m + 1) = a(m + 1, m) = -.5f;
+        expected[m] = expected[m + 1] = 1;
+        expected[m - 2] = -t;
+        expected[m - 1] = t;
+        for (int i = 0; i < n; ++i) {
+            double sum = 0;
+            for (int j = 0; j < n; ++j)
+                sum += double(a(i, j)) * expected[j];
+            b(i) = static_cast<float>(sum);
+            ASSERT_EQ(b(i), sum);
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n; ++i)
+            EXPECT_EQ(x(i), expected[i]);
+    };
+    check(26, 0, 0x1p-22f);
+    check(54, 1, 0x1p-16f);
 }
 
 TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
@@ -1170,6 +1313,45 @@ TEST(Solve, DiagonallyDominantFloatBlock) {
     // The first row loses strict diagonal dominance after scaling.
     static_assert(check(0.75f));
     static_assert(check(0.75f, true));
+}
+
+TEST(Solve, BalancedFloatBlock) {
+    // Keep the independent block's solution at 1/3 even when its first
+    // coordinate is scaled on both sides. Relative and absolute radii
+    // then coincide, and exact elimination exceeds the constexpr budget.
+    static_assert([] {
+        constexpr int m = 12;
+        constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
+        constexpr float r = 0.75f;
+        Fixed<float, m + 2, m + 2> a{};
+        Fixed<float, m + 2> b{};
+        a(0, 0) = a(0, 1) = a(1, 0) = 1;
+        a(1, 1) = 1 - h;
+        b(1) = h;
+        for (int i = 0; i < m; ++i) {
+            for (int j = 0; j < m; ++j)
+                a(i + 2, j + 2) = 3 * d;
+            a(i + 2, i + 2) = (i < 2 ? 36 : 30) * d;
+            b(i + 2) = (i == 0 ? r * (12 * r + 11)
+                               : i == 1 ? 22 + r : 18 + r) * d;
+        }
+        // Opposite perturbations cancel in each row.
+        for (int i = 2; i < m; ++i) {
+            const int j = 2 + (i - 1) % (m - 2);
+            a(i + 2, j + 2) = a(j + 2, i + 2) = i % 2 ? t : -t;
+        }
+        for (int i = 2; i < m + 2; ++i) {
+            a(i, 2) *= r;
+            a(2, i) *= r;
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        if (!ok || x(0) != 1 || x(1) != -1)
+            return false;
+        for (int i = 2; i < m + 2; ++i)
+            if (x(i) != 1.f / 3)
+                return false;
+        return true;
+    }());
 }
 
 TEST(Solve, ScaledFloatMatrixRhs) {

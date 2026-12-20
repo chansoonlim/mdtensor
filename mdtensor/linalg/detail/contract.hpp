@@ -231,6 +231,33 @@ template <class Wide> constexpr bool same_float_rounding(Wide sum, Wide error) {
     return float_midpoint_gap(mag) > 2 * error;
 }
 
+// TwoSum for widened binary32 products. Every nonzero term or tail
+// is at least 2^-298 and remains normal in binary64.
+constexpr double add_float_product(double &sum, double term) {
+#if defined(__clang__)
+#pragma clang fp reassociate(off)
+#endif
+    const auto rounded = [](double a) {
+#if defined(REAL_GCC) && REAL_GCC >= 12 && defined(__ASSOCIATIVE_MATH__)
+        return __builtin_assoc_barrier(a);
+#elif (defined(__FAST_MATH__) && !defined(__clang__)) || defined(_M_FP_FAST)
+        if (!std::is_constant_evaluated()) {
+            const volatile double value = a;
+            return value;
+        }
+        return a;
+#else
+        return a;
+#endif
+    };
+    const double next = rounded(sum + term);
+    const double delta = rounded(next - sum);
+    const double tail = rounded(rounded(sum - rounded(next - delta)) +
+                                rounded(term - delta));
+    sum = next;
+    return tail;
+}
+
 // A finite binary32 product is exact in binary64. Use TwoSum to bound
 // the actual lost addends before paying for integer accumulation.
 template <class Index>
@@ -238,25 +265,14 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
 #if defined(__clang__)
 #pragma clang fp reassociate(off)
 #endif
-    const auto rounded = [](double a) {
-#if defined(REAL_GCC) && REAL_GCC >= 12 && defined(__ASSOCIATIVE_MATH__)
-        return __builtin_assoc_barrier(a);
-#else
-        return a;
-#endif
-    };
     double sum{}, lost{}, correction{};
     for (Index i = 0; i < n; ++i) {
         const double a = static_cast<float>(x(i));
         const double b = static_cast<float>(y(i));
         const double term = a * b;
-        const double next = rounded(sum + term);
-        const double delta = rounded(next - sum);
-        const double tail = rounded(rounded(sum - rounded(next - delta)) +
-                                    rounded(term - delta));
+        const double tail = add_float_product(sum, term);
         lost += tail < 0 ? -tail : tail;
         correction += tail;
-        sum = next;
     }
     // Even the smallest nonzero residual is a multiple of 2^-298.
     // For n*eps < 1/4 twice the rounded absolute sum bounds the loss.
