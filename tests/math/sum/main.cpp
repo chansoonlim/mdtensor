@@ -407,6 +407,31 @@ TEST(SumRows, StagesOverlappingInputMaskAndBroadcastInitial) {
     EXPECT_MD_EQ(out, (Fixed<int, 3>{{5, 10, 5}}));
 }
 
+TEST(SumRows, FloatingBatchesPreserveSlices) {
+    constexpr Fixed<float, 1, 2, 2, 2> a{{1, 2, 3, 4, 5, 6, 7, 8}};
+    constexpr auto sums = md::sum<float, true, row_backend>(a, md::axes<1, 3>{});
+    STATIC_ASSERT_MD_EQ(sums, (Fixed<float, 1, 1, 2, 1>{{14, 22}}));
+
+    // The final row supplies a broadcast mask and a seed. Its first eight
+    // elements also receive the outputs. Keep the native pairwise order
+    // across cancellation and the 128-element block boundary.
+    auto x = md::ones<float>(md::dims<3>{1, 8, 257});
+    for (int i = 0; i < 7; ++i) {
+        x(0, i, 8) = 1e20f;
+        x(0, i, 9) = -1e20f;
+        x(0, i, 10) = static_cast<float>(i);
+    }
+    x(0, 7, 7) = 0;
+    x(0, 7, 139) = 0;
+    auto out = md::submdspan(x, md::full_extent, 7, md::slice<0, 8>{});
+    const auto mask = md::submdspan(x, 0, 7, md::full_extent);
+    const auto seed = md::submdspan(mask, md::slice<0, 1>{});
+    const auto ref = md::sum<float, false, md::Backend::NATIVE>(
+        x, last, std::nullopt, seed, mask);
+    static_cast<void>(md::sum<float, false, row_backend>(x, last, out, seed, mask));
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(out(0, i), ref(0, i));
+}
+
 TEST(SumRows, StridedInputAndEmptyReduction) {
     Fixed<int, 2, 4> x{{-1, 99, 2, 99, 3, 99, 4, 99}};
     using View = md::mdspan<int, md::extents<std::size_t, 2, 2>,

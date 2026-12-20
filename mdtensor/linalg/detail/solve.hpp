@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 
@@ -348,6 +349,27 @@ constexpr float rounded_float(float value) {
     return rounded;
 }
 
+// A power-of-two equilibrated binary32 entry is still an integer times
+// this unit, even if the entry itself is outside the binary32 range.
+constexpr double float_row_unit(double x) {
+    return row_scale(magnitude(x)) * 0x1p-23;
+}
+
+constexpr std::int32_t odd_significand(double x) {
+    if (x == 0) return 0;
+    const auto m = static_cast<std::uint32_t>(magnitude(x) / float_row_unit(x));
+    return static_cast<std::int32_t>(m >> std::countr_zero(m));
+}
+
+// Divide only by an exact factor of this significand. Integer division
+// keeps reciprocal multiplication under fast-math from changing a row.
+constexpr double primitive_entry(double x, std::int32_t divisor) {
+    if (divisor <= 1 || x == 0) return x;
+    const double unit = float_row_unit(x);
+    const auto m = static_cast<std::int32_t>(x / unit);
+    return (m / divisor) * unit;
+}
+
 // For a coupled endpoint k, seek a linear combination of the equations
 // that eliminates every variable except k. Solve U^T y = Ukk e_k and
 // L^T w = y in the existing workspace. The scale is immaterial.
@@ -375,6 +397,34 @@ constexpr std::optional<bool> coupled_float_endpoint(
     }
     if (peak == 0 || peak > std::numeric_limits<double>::max())
         return std::nullopt;
+    // A coefficient row may have a factor g that does not divide b.
+    // Clear the remaining denominators b/g only for participating rows.
+    // Unrelated blocks must not consume the two-chunk precision budget.
+    constexpr std::uint64_t base = std::uint64_t{1} << 27;
+    const auto factor = [&](Index i) {
+        return static_cast<std::int32_t>(magnitude(tmp(i).bound));
+    };
+    std::uint64_t common = 1;
+    bool shared_only = false;
+    for (Index i = 0; i < n; ++i) {
+        const auto g = factor(i);
+        if (g <= 1 || tmp(i).value == 0) continue;
+        const auto q = g / std::gcd(g, odd_significand(rhs(i)));
+        const auto extra = q / std::gcd(common, q);
+        if (extra > (base * base - 1) / common) {
+            // Retain only factors shared by the entire augmented row.
+            shared_only = true;
+            common = 1;
+            break;
+        }
+        common *= extra;
+    }
+    const auto divisor = [&](Index i) -> std::int32_t {
+        const auto g = factor(i);
+        if (g <= 1 || tmp(i).value == 0) return 1;
+        return shared_only ? std::gcd(g, odd_significand(rhs(i))) : g;
+    };
+
     // Approximate the corresponding adjugate row. Cancel the common
     // denominator with the other active pivots, ignoring powers of two
     // and disconnected blocks. A rounded proposal only counts if the
@@ -382,33 +432,58 @@ constexpr std::optional<bool> coupled_float_endpoint(
     // binary row scales even the lowest product bit is normal in double.
     long double scale = 1;
     for (Index i = 0; i < n; ++i) {
-        if (i == k || tmp(i).value == 0) continue;
-        const double p = magnitude(lu(i, i));
-        scale *= p / row_scale(p);
-        if (scale >= 2) scale *= .5;
+        if (tmp(i).value == 0) continue;
+        if (i != k) {
+            const double p = magnitude(lu(i, i));
+            scale *= p / row_scale(p);
+            if (scale >= 2) scale *= .5;
+        }
+        // For A' = D^-1 A the adjugate row is proportional to w D.
+        // Remove the common product of row factors before narrowing.
+        const double g = divisor(i);
+        if (g > 1) {
+            scale /= g / row_scale(g);
+            if (scale < 1) scale *= 2;
+        }
     }
     scale /= row_scale(static_cast<double>(peak));
     for (Index i = 0; i < n; ++i) {
-        tmp(i).value = rounded_float(static_cast<float>(tmp(i).value * scale));
+        const auto w = (tmp(i).value * scale) * divisor(i);
+        tmp(i).value = rounded_float(static_cast<float>(w));
     }
     const auto weight = [&](Index i) { return static_cast<double>(tmp(i).value); };
     double d{};
     for (Index j = 0; j < n; ++j) {
         const double dot = retry_product<double>(
-            n, weight, [&](Index i) { return coefficient(i, j); }, 0.);
+            n, weight, [&](Index i) {
+                return primitive_entry(coefficient(i, j), divisor(i));
+            }, 0.);
         if (j == k) d = dot;
         else if (dot != 0) return std::nullopt;
     }
     if (d == 0) return std::nullopt;
-    // Subtract the endpoint inside the same exact accumulation. Each
-    // product of two binary32 values fits in a binary64 significand.
+    // Clear the RHS denominators in the comparison, never in the input.
+    // Multiply a binary32 weight by at most 27 integer bits at a time.
+    // Both operands of each exact product then fit in binary64.
     const auto exceeds = [&](double limit) {
+        const auto length = 2 * static_cast<std::size_t>(n);
         const double diff = retry_product<double>(
-            2 * static_cast<std::size_t>(n),
-            [&](auto p) { return weight(p / 2); },
+            common < base ? length : 2 * length,
+            [&](auto p) {
+                const Index i = (p % length) / 2;
+                auto m = common;
+                if (common != 1 && p % 2 == 0) {
+                    const auto g = divisor(i);
+                    if (g > 1) m /= g / std::gcd(g, odd_significand(rhs(i)));
+                }
+                return weight(i) * (p < length ? m % base : m - m % base);
+            },
             [&](auto p) -> double {
-                const Index i = p / 2;
-                return p % 2 ? -limit * coefficient(i, k) : rhs(i);
+                const Index i = (p % length) / 2;
+                const auto g = divisor(i);
+                if (p % 2) return -limit * primitive_entry(coefficient(i, k), g);
+                const double b = rhs(i);
+                return g == 1 ? b : primitive_entry(b, std::gcd(g, odd_significand(b)));
             }, 0.);
         // diff / d is the signed distance from the chosen endpoint.
         return diff != 0 && ((diff < 0) != (d < 0)) == (limit < 0);
@@ -996,19 +1071,38 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 return false;
             }
         }
-        bool complete = true;
-        for (index_t k = 0; k < n; ++k) {
-            constexpr double top = std::numeric_limits<float>::max();
-            if (marks(k).bound || magnitude(rows(k).value) != top) continue;
-            const auto ok = coupled_float_endpoint(
-                lu, marks, k, coefficient, [&](index_t i) {
-                    return static_cast<Calc>(rhs(rows(i).source, col)) / rows(i).scale;
-                });
-            if (!ok) complete = false;
-            else if (!*ok) return false;
+        const auto b = [&](index_t i) {
+            return static_cast<Calc>(rhs(rows(i).source, col)) / rows(i).scale;
+        };
+        const auto check = [&]() -> std::optional<bool> {
+            bool complete = true;
+            for (index_t k = 0; k < n; ++k) {
+                constexpr double top = std::numeric_limits<float>::max();
+                if (marks(k).bound > 0 || magnitude(rows(k).value) != top) continue;
+                const auto ok = coupled_float_endpoint(lu, marks, k, coefficient, b);
+                if (!ok) complete = false;
+                else if (!*ok) return false;
+                else if (marks(k).bound == 0) marks(k).bound = 1;
+            }
+            if (!complete) return std::nullopt;
+            return true;
+        };
+        if (const auto ok = check()) return ok;
+
+        // Repeated row factors can push the adjugate past 24 bits even
+        // when a much smaller exact certificate exists. Only on failure,
+        // divide each row by its common odd factor. Keep the resolved
+        // flag in the sign of the divisor in the existing scratch space.
+        bool changed = false;
+        for (index_t i = 0; i < n; ++i) {
+            std::int32_t g = 0;
+            for (index_t j = 0; j < n && g != 1; ++j) {
+                g = std::gcd(g, odd_significand(coefficient(i, j)));
+            }
+            changed |= g > 1;
+            marks(i).bound = marks(i).bound > 0 ? g : -g;
         }
-        if (!complete) return std::nullopt;
-        return true;
+        return changed ? check() : std::nullopt;
     };
     // Follow dependencies of a tentative float endpoint in pivot order.
     // The selected equations use only the selected variables, with one row
@@ -1119,11 +1213,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         const auto d = magnitude(trial(j).value);
                         if (d == 0) continue;
                         // A component converging to zero may be entirely
-                        // cancellation noise. Scale against the incumbent
-                        // and the local back-substitution terms. Using
-                        // a column-wide floor hides independent blocks.
-                        auto base = std::max<long double>(
-                            magnitude(trial(j).bound), magnitude(rows(j).value));
+                        // cancellation noise. Near an endpoint the first
+                        // iterate can be orders of magnitude too large.
+                        // Using it to scale later corrections makes a
+                        // still inaccurate trial look fully converged.
+                        auto base = magnitude(trial(j).bound);
+                        if (!endpoint) {
+                            base = std::max<long double>(base, magnitude(rows(j).value));
+                        }
                         if (d > 0x1p-26 * base) {
                             long double local{};
                             for (index_t k = j + 1; k < n; ++k) {

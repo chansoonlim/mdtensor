@@ -591,6 +591,94 @@ TEST(Solve, FloatEndpointInCoupledCycles) {
     } while (std::next_permutation(rows.begin(), rows.end()));
 }
 
+TEST(Solve, FloatEndpointAfterScalingTwoEquations) {
+    // Scaling rows 1 and 3 by p preserves the solution, but p*p needs
+    // 25 significant bits. With x4+c*x0=b4, elimination gives
+    // (1+c)*x0 = 2*top - b1/p + b4 before mirroring the RHS.
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr float p = 1 + 0x1p-12f;
+    for (int shift = 0; shift < 5; ++shift) {
+        SCOPED_TRACE(shift);
+        const auto row = [=](int i) { return (i + shift) % 5; };
+        const auto col = [=](int j) { return (j + 2 * shift) % 5; };
+        Fixed<float, 5, 5> a{};
+        for (int i = 0; i < 4; ++i) {
+            a(row(i), col(i)) = a(row(i), col(i + 1)) = i % 2 ? p : 1;
+        }
+        a(row(4), col(4)) = 1;
+        const auto check = [&](float c, float b1, float b4, bool valid,
+                               float x1 = 0, float x2 = 0) {
+            a(row(4), col(0)) = c;
+            for (float sign : {-1.f, 1.f}) {
+                Fixed<float, 5> b{};
+                b(row(0)) = b(row(2)) = sign * top;
+                b(row(1)) = sign * b1;
+                b(row(4)) = sign * b4;
+                const auto [x, ok] = md::linalg::solve(a, b);
+                ASSERT_EQ(bool(ok), valid)
+                    << "c=" << c << " b1=" << b1 << " sign=" << sign;
+                if (!ok) continue;
+                const float ref[]{top, x1, x2, top, -top};
+                for (int i = 0; i < 5; ++i) EXPECT_EQ(x(col(i)), sign * ref[i]);
+            }
+        };
+        // x0 differs from top by 0 or ±1/2 for c=1 and 0 or ±2/5 for c=1.5.
+        check(1, 0, 0, true);
+        check(1, 0, 1, false);
+        check(1, p, 0, true, .5f, .5f);
+        check(1.5f, 0, top / 2, true);
+        check(1.5f, -p, top / 2, false);
+        check(1.5f, p, top / 2, true, .4f, .6f);
+    }
+}
+
+TEST(Solve, FloatEndpointWithIndependentDenominators) {
+    // Rows 1 and 3 have unscaled RHS values. Their reduced denominators
+    // need more than 27 bits together. Two independent equations must
+    // not consume the denominator budget of the coupled component.
+    constexpr float f = std::numeric_limits<float>::max();
+    constexpr float p = 1 + 0x1p-15f;
+    constexpr Fixed<float, 7> b{{f, 1, f, -1, 0, 1, 1}};
+    for (float q : {1 + 0x1p-16f, p, 1 + 0x1p-14f}) {
+        Fixed<float, 7, 7> a{};
+        for (int i = 0; i < 5; ++i) {
+            a(i, i) = a(i, (i + 1) % 5) = i == 1 ? p : i == 3 ? q : 1.f;
+        }
+        a(5, 5) = 0x1.fffff6p0f;
+        a(6, 6) = 0x1.fffffap0f;
+        const auto [x, valid] = md::linalg::solve(a, b);
+        // x0 = F + (1/q - 1/p)/2.
+        ASSERT_EQ(bool(valid), p <= q);
+        if (valid) {
+            EXPECT_EQ(x(0), f);
+            EXPECT_NEAR(x(1), (q - p) / (2. * p * q),
+                        std::numeric_limits<float>::epsilon());
+        }
+    }
+}
+
+TEST(Solve, FloatEndpointKeepsSmallComponentsAfterRefinement) {
+    // Exact x = (1, 1 - F/2, -F/2, F/2, F/2, -F, 0).
+    // A small correction can look negligible relative to a huge
+    // earlier iterate, leaving the first and last components wrong.
+    constexpr float f = std::numeric_limits<float>::max();
+    const Fixed<float, 7, 7> a{{
+         0,   3,  -8,  -5,  0,   0,   0,
+         0,   0,   0,   0,  0,  -1,  -1,
+        29,   0,   0,   0,  0,   0, -29,
+         0,  20, -55, -35,  0,   0,   0,
+         0,   0,   0,   0,  1, .5f,   0,
+         0,   0,   0,   1, -1,   0,   0,
+         1,  -1,   0,   0,  0,   0,   0,
+    }};
+    const Fixed<float, 7> b{{3, f, 29, 20, 0, 0, f/2}};
+    const auto [x, valid] = md::linalg::solve(a, b);
+    ASSERT_TRUE(valid);
+    EXPECT_NEAR(x(0), 1.f, std::numeric_limits<float>::epsilon());
+    EXPECT_NEAR(x(6), 0.f, std::numeric_limits<float>::epsilon());
+    EXPECT_EQ(x(5), -f);
+}
+
 TEST(Solve, FloatEndpointInsideLargerSystems) {
     constexpr float top = std::numeric_limits<float>::max();
     for (float d : {0x1p-54f, -0x1p-54f}) {

@@ -314,24 +314,44 @@ template <core::Backend backend, std::size_t brank>
 
 #endif
 
-template <core::Backend backend, std::size_t brank, bool integer_rows>
-constexpr void sum_batch(auto &&op, const auto &src, const auto &...rest) {
+template <typename View>
+concept direct_sum_operand = core::detail::direct_view<View> &&
+                             !std::is_volatile_v<typename View::element_type>;
+
+template <core::Backend backend, std::size_t brank, bool integer_rows,
+          typename Src, typename Dest, typename... Rest>
+constexpr void sum_batch(auto &&op, const Src &src, const Dest &dest,
+                         const Rest &...rest) {
 #ifdef MDTENSOR_USE_OPENMP
-    if constexpr (integer_rows && brank > 0 &&
-                  (backend == core::Backend::AUTO ||
-                   backend == core::Backend::OPENMP)) {
-        if (!std::is_constant_evaluated() &&
-            parallel_sum_rows<backend, brank>(src)) {
+    // Split only independent rows after staging. Each worker runs the
+    // original sum_row, including its mask and pairwise accumulation order.
+    constexpr bool direct =
+        direct_sum_operand<Src> && direct_sum_operand<Dest> &&
+        Dest::is_always_unique() && (direct_sum_operand<Rest> && ...);
+    if constexpr (brank > 0 &&
+                  ((backend == core::Backend::AUTO && integer_rows) ||
+                   (backend == core::Backend::OPENMP && (integer_rows || direct)))) {
+        const auto parallel = [&] {
+            if constexpr (integer_rows) {
+                return parallel_sum_rows<backend, brank>(src);
+            } else {
+                // Multiple axes can contribute to one floating reduction.
+                // Count output elements, and skip even serialized outer teams.
+                return dest.size() > 1 && omp_get_level() == 0 &&
+                       omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
+            }
+        };
+        if (!std::is_constant_evaluated() && parallel()) {
             return core::detail::split_batch<brank>(
                 [&]<std::size_t Rank>(std::size_t begin, std::size_t end,
                                       const auto &...views) {
                     core::detail::batch_range<Rank>(op, begin, end, views...);
-                }, src, rest...);
+                }, src, dest, rest...);
         }
-        return core::detail::batch_impl_native<brank, false>(op, src, rest...);
+        return core::detail::batch_impl_native<brank, false>(op, src, dest, rest...);
     }
 #endif
-    core::detail::batch_impl<backend, brank>(op, src, rest...);
+    core::detail::batch_impl<backend, brank>(op, src, dest, rest...);
 }
 
 // A value-returning accessor may perform a read just by being called.
@@ -449,11 +469,16 @@ template <typename dtype = void, bool keepdims = false,
             skip = skip || !core::detail::where_enabled(mask());
         }
         if (skip) {
+            // No floating rows to reduce. Avoid a team just to copy seeds.
+            constexpr bool direct = detail::direct_sum_operand<dest_t> &&
+                                    detail::direct_sum_operand<decltype(seeds)> &&
+                                    dest_t::is_always_unique();
+            constexpr auto init = !integer_rows && direct ? setup : backend;
             if constexpr (scalar_seed) {
                 // An empty reduction axis can leave a nonempty output.
-                fill<backend>(result, seed);
+                fill<init>(result, seed);
             } else {
-                static_cast<void>(full<calc_t, backend, policy>(
+                static_cast<void>(full<calc_t, init, policy>(
                     dest.extents(), seeds, dest));
             }
             return result;

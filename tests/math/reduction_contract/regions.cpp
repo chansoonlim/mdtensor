@@ -9,6 +9,7 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -115,4 +116,60 @@ TEST(NumericReduction, EmptyOutputStillValidatesInputs) {
     const auto both = md::ones<int>(md::dims<2>{0, 0});
     EXPECT_THROW(static_cast<void>(md::min<int, false, backend>(both, first)),
                  std::runtime_error);
+}
+
+TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
+    // Count workers with assigned rows, not just those entering the team.
+    // Use the floating sum dispatcher with one owner slot per output.
+    constexpr int rows = 128;
+    auto x = md::ones<float>(md::dims<3>{1, rows, 128});
+    auto owner = md::ones<int>(md::dims<2>{1, rows});
+    int team = 1;
+    md::detail::sum_batch<backend, 2, false>(
+        [&](const auto &, auto &out) {
+            out = omp_get_thread_num();
+            if (out == 0) team = omp_get_num_threads();
+        }, md::core::to_const_mdspan(x), md::core::to_mdspan(owner));
+    // A contiguous block of outputs belongs to each active worker.
+    EXPECT_EQ(owner(0, 0), 0);
+    for (int i = 1; i < rows; ++i) {
+        const int step = owner(0, i) - owner(0, i - 1);
+        EXPECT_TRUE(step == 0 || step == 1);
+    }
+    EXPECT_EQ(owner(0, rows - 1), std::min(team, rows) - 1);
+
+    regions = 0;
+    const auto sums = md::sum<float, false, backend>(x, md::axes<2>{});
+    const bool parallel = omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
+    EXPECT_EQ(regions.load(), parallel ? 1u : 0u);
+    for (int i = 0; i < rows; ++i) EXPECT_EQ(sums(0, i), 128.f);
+}
+
+TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
+    // One independent output, even though two axes are reduced.
+    auto x = md::ones<float>(md::dims<3>{1, 8, 16});
+    regions = 0;
+    const auto sum = md::sum<float, false, backend>(x, md::axes<1, 2>{});
+    EXPECT_EQ(regions.load(), 0u);
+    EXPECT_EQ(sum(0), 128.f);
+
+    const auto empty = md::ones<float>(md::dims<3>{1, 8, 0});
+    regions = 0;
+    const auto seeded = md::sum<float, false, backend>(
+        empty, md::axes<2>{}, std::nullopt, 7.f);
+    EXPECT_EQ(regions.load(), 0u);
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(seeded(0, i), 7.f);
+
+    // A caller may already be distributing work across an OpenMP team.
+    auto out = md::ones<float>(md::dims<2>{1, 8});
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            regions = 0;
+            static_cast<void>(md::sum<float, false, backend>(x, md::axes<2>{}, out));
+        }
+    }
+    EXPECT_EQ(regions.load(), 0u);
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(out(0, i), 16.f);
 }
