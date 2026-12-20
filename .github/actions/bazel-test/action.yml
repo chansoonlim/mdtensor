@@ -7,6 +7,9 @@ inputs:
   mode:
     description: opt or dbg
     required: true
+  suite:
+    description: full or stabilize
+    default: full
   headers:
     description: modular or single
     required: true
@@ -29,13 +32,14 @@ runs:
         IMAGE: ${{ steps.prep.outputs.image }}
         CI_COMPILER: ${{ inputs.compiler }}
         CI_MODE: ${{ inputs.mode }}
+        CI_SUITE: ${{ inputs.suite }}
         CI_HEADERS: ${{ inputs.headers }}
       run: |
         docker run --rm --init \
           --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
           --mount "type=bind,source=$RUNNER_TEMP/mdtensor-ci,target=/ci" \
           --workdir /workspaces/mdtensor \
-          --env CI_COMPILER --env CI_MODE --env CI_HEADERS \
+          --env CI_COMPILER --env CI_MODE --env CI_HEADERS --env CI_SUITE \
           "$IMAGE" bash .github/ci/test.sh
 
     # Only main pushes populate caches. Modular opt owns the shared

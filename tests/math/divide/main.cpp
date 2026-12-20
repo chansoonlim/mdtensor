@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <limits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -111,3 +113,40 @@ TEST(compile_time, 3) {
          std::numeric_limits<double>::infinity(), 7., 4.}};
     ASSERT_MD_ALLCLOSE(out, expected, 1e-05, 1e-08, true);
 }
+
+namespace {
+template <typename T, md::Backend backend>
+void check_broadcast_division() {
+    // NumPy 2.3.5 gives the same result for scalar and array divisors.
+    // All inputs and quotients here are normal, but the reciprocal of
+    // the divisor would be subnormal under fast-math.
+    constexpr auto large = T{2} / std::numeric_limits<T>::min();
+    static_assert(md::divide(large / 2, large) == T{0.5});
+    using Vector = md::tensor<T, md::extents<std::size_t, 256>>;
+    Vector a{}, b{}, expected{};
+    for (T value : {large, -large}) {
+        volatile T source = value;
+        const T divisor = source;
+        const md::tensor<T, md::extents<std::size_t, 1>> one{{divisor}};
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            a(i) = i % 2 ? large : large / 2;
+            b(i) = divisor;
+            expected(i) = (value > 0 ? 1 : -1) * (i % 2 ? T{1} : T{0.5});
+        }
+        EXPECT_MD_EQ((md::divide<void, backend>(a, b)), expected);
+        EXPECT_MD_EQ((md::divide<void, backend>(a, one)), expected);
+        EXPECT_MD_EQ((md::divide<void, backend>(a, divisor)), expected);
+    }
+}
+
+TEST(Divide, LargeBroadcastDivisors) {
+    check_broadcast_division<float, md::Backend::AUTO>();
+    check_broadcast_division<double, md::Backend::AUTO>();
+    check_broadcast_division<float, md::Backend::SIMD>();
+    check_broadcast_division<double, md::Backend::NATIVE>();
+#ifdef MDTENSOR_USE_OPENMP
+    check_broadcast_division<float, md::Backend::OPENMP>();
+    check_broadcast_division<double, md::Backend::OPENMP>();
+#endif
+}
+} // namespace

@@ -28,6 +28,7 @@ struct {
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
+#include "mdtensor/linalg/inv.hpp"
 #include "mdtensor/linalg/solve.hpp"
 #endif
 #undef MDTENSOR_TEST_SOLVE_COUNT
@@ -103,13 +104,14 @@ TEST(SolveRetries, EquationScaling) {
     // equation scales its RHS too, and must not trigger elimination.
     constexpr int m = 62, n = m + 2;
     constexpr float h = 0x1p-24f;
-    const auto run = [&](float r, float scale, float drop) {
+    const auto run = [&](float r, float scale, float drop, int scaled = 1) {
         SCOPED_TRACE(::testing::Message()
-                     << "r=" << r << " scale=" << scale << " drop=" << drop);
+                     << "r=" << r << " scale=" << scale << " drop=" << drop
+                     << " scaled=" << scaled);
         Matrix a(n, n), q(n, k);
         a(0, 0) = a(0, 1) = a(1, 0) = 1;
         a(1, 1) = 1 - h;
-        const auto weight = [r](int i) { return i ? 1.f : r; };
+        const auto weight = [=](int i) { return i < scaled ? r : 1.f; };
         for (int i = 0; i < m; ++i) {
             for (int j = 0; j < m; ++j)
                 a(i + 2, j + 2) =
@@ -130,6 +132,10 @@ TEST(SolveRetries, EquationScaling) {
         run(15.f / 16, scale, 0);
     for (float drop : {3.f, 4.f})
         run(1, 1, drop);
+    // Multiple enlarged radii consume each other's diagonal slack.
+    for (int scaled : {2, 3})
+        for (float r : {15.f / 16, .75f, .5f, .125f})
+            run(r, 2, 0, scaled);
 }
 
 TEST(SolveRetries, PermutedDominantCoefficients) {
@@ -245,6 +251,62 @@ TEST(SolveRetries, PermutedIndependentZero) {
     }
 }
 
+TEST(SolveRetries, LooseTriangularBound) {
+    // The comparison bound for triu(3) doubles in every column, but
+    // the inverse has just two nonzero diagonals. A nonrepresentable
+    // solution of ordinary size must not trigger residual correction.
+    Matrix a(k, k), q(k, k);
+    for (int i = 0; i < k; ++i) {
+        for (int j = i; j < k; ++j)
+            a(i, j) = 3;
+        for (int c = 0; c < k; ++c)
+            q(i, c) = sign(i, c);
+    }
+    check(a, q, 3);
+    EXPECT_EQ(counts.residuals, 0);
+    EXPECT_EQ(counts.corrections, 0);
+}
+
+TEST(SolveRetries, ExactMixedPairAndAmplifiedBlock) {
+    // The mixed pair has exact x = (1, 1). A disconnected homogeneous
+    // pair can flag the rounded +/-1/48 in H without changing that pair.
+    // Put the result back into the RHS to exercise alias protection.
+    constexpr int m = 64, n = m + 4;
+    for (int shift : {0, 5}) {
+        const auto row = [=](int i) { return (i + shift) % n; };
+        const auto col = [=](int j) { return (j + 2 * shift) % n; };
+        Matrix a(n, n);
+        for (int i = 0; i < m; ++i)
+            for (int j = 0; j < m; ++j)
+                a(row(i), col(j)) = 3 * sign(i, j);
+        a(row(m), col(m)) = a(row(m + 1), col(m + 1)) = 1;
+        a(row(m), col(m + 1)) = -0x1p-24f;
+        a(row(m + 2), col(m + 2)) = a(row(m + 2), col(m + 3)) = 1;
+        a(row(m + 3), col(m + 2)) = 1;
+        for (float d : {0x1p-15f, 0x1p-16f}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "shift=" << shift << " d=" << d);
+            a(row(m + 3), col(m + 3)) = 1 - d;
+            Matrix b(n, k), expected(n, k);
+            for (int c = 0; c < k; ++c) {
+                for (int i = 0; i < m; ++i) {
+                    b(row(i), c) = ((i ? 0 : m) - 2 * sign(i, c)) / 16;
+                    expected(col(i), c) = (i == c ? -1.f : 1.f) / 48;
+                }
+                b(row(m), c) = 1 - 0x1p-24f;
+                b(row(m + 1), c) = 1;
+                expected(col(m), c) = expected(col(m + 1), c) = 1;
+            }
+            counts = {};
+            const auto [x, ok] = md::linalg::solve(a, b, b);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(x.data_handle(), &b(0, 0));
+            EXPECT_MD_EQ(x, expected);
+            EXPECT_EQ(counts.primes, 0);
+        }
+    }
+}
+
 TEST(SolveRetries, HomogeneousChain) {
     // The inverse estimate of a disjoint triangular chain with zero
     // RHS must not force corrections of the normal block 3(mI + J).
@@ -279,6 +341,63 @@ TEST(SolveRetries, HomogeneousChain) {
         check(a, q, 3);
         EXPECT_EQ(counts.corrections, 0);
     }
+}
+
+TEST(SolveRetries, ConnectedMixedCoefficients) {
+    // A = (1-d) I + d J. Both A and its inverse are dense. The inverse
+    // diagonal rounds to 1, and its tails are normal on both sides of
+    // the mixed-row threshold. Use the analytic inverse as the oracle.
+    for (int n : {5, 7, 64}) {
+        for (double d : {0x1p-23, 0x1p-24, 0x1p-25}) {
+            SCOPED_TRACE(::testing::Message() << "n=" << n << " d=" << d);
+            const float tail = float(-d / ((1 - d) * (1 + (n - 1) * d)));
+            Matrix a(n, n), b(n, n), expected(n, n);
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    a(i, j) = i == j ? 1.f : float(d);
+                    b(i, j) = i == j;
+                    expected(i, j) = i == j ? 1.f : tail;
+                }
+            for (bool inverse : {false, true}) {
+                counts = {};
+                const auto [x, ok] = inverse ? md::linalg::inv(a)
+                                             : md::linalg::solve(a, b);
+                ASSERT_TRUE(ok);
+                EXPECT_MD_EQ(x, expected);
+                // At orders 5 and 7 these tails nearly touch a midpoint.
+                // An uncertain interval must still take the exact path.
+                if (d == 0x1p-25 && n < 8) {
+                    EXPECT_GT(counts.primes, 0);
+                } else {
+                    EXPECT_EQ(counts.primes, 0);
+                    EXPECT_EQ(counts.residuals, 0);
+                    EXPECT_EQ(counts.corrections, 0);
+                }
+            }
+        }
+    }
+}
+
+TEST(SolveRetries, TailsStraddleThreshold) {
+    // A = diag(1-d) + d ones^T. A single column has tails on both
+    // sides of the screening cutoff. Use the rank-one inverse formula.
+    constexpr int n = 16;
+    const auto d = [](int i) { return i % 2 ? 0x1p-23 : 0x1p-24; };
+    Matrix a(n, n), expected(n, n);
+    double scale = 1;
+    for (int i = 0; i < n; ++i)
+        scale += d(i) / (1 - d(i));
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            a(i, j) = i == j ? 1.f : float(d(i));
+            const auto term = d(i) / (scale * (1 - d(j)));
+            expected(i, j) = float(((i == j) - term) / (1 - d(i)));
+        }
+    counts = {};
+    const auto [x, ok] = md::linalg::inv(a);
+    ASSERT_TRUE(ok);
+    EXPECT_MD_EQ(x, expected);
+    EXPECT_EQ(counts.primes, 0);
 }
 
 TEST(SolveRetries, CancellingTails) {

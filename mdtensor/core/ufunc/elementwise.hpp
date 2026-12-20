@@ -34,7 +34,18 @@ template <typename Result, Backend backend, AliasMode mode, typename Kernel,
                                                const Where &where,
                                                const In &...in) {
     constexpr auto policy = alias_mode_v<Out, mode>;
-    const auto mask = core::ufunc_input(where);
+    // A custom scalar mask may read on access, so defer it until the
+    // operand and output shapes have been validated.
+    const auto mask = [&] {
+        const auto view = core::to_const_mdspan(where);
+        if constexpr (direct_view<decltype(view)>)
+            return unwrap_scalar(view);
+        else
+            return view;
+    }();
+    constexpr bool custom =
+        !direct_view<decltype(core::to_mdspan(where))> ||
+        !(direct_view<decltype(core::to_mdspan(in))> && ...);
 
     // Check shape without reading scalar or rank-zero operands. A supplied
     // destination already contains all of the masked-off values.
@@ -47,14 +58,28 @@ template <typename Result, Backend backend, AliasMode mode, typename Kernel,
         }
     }
 
-    // Snapshot scalars in input order before the first write. Higher ranks
-    // contribute non-owning views, never a copy of the tensor.
-    const auto inputs = std::tuple{core::ufunc_input(in)...};
+    // Under an array mask, even a direct scalar can be indeterminate
+    // when no lane needs it. Leave alias protection to the batch snapshot.
+    const auto operand = [](const auto &x) {
+        const auto view = core::to_const_mdspan(x);
+        if constexpr (arithmetic_md_c<decltype(view)> &&
+                      (!direct_view<decltype(view)> ||
+                       arithmetic_md_c<decltype(mask)>))
+            return view;
+        else
+            return unwrap_scalar(view);
+    };
+    const auto inputs = std::tuple{operand(in)...};
     return std::apply(
         [&](const auto &...xs) {
             auto result = resolve_broadcasted_output<Result>(
                 forward_output<Out>(out), extents<std::uint8_t>{}, xs..., mask,
                 out);
+
+            if constexpr (custom && policy != AliasMode::ALWAYS_COPY) {
+                if (core::to_mdspan(result).empty())
+                    return result;
+            }
 
             // The last two arguments are always the output and the mask.
             using roles = std::integer_sequence<

@@ -1,0 +1,8 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "add",
+    hdrs = ["add.hpp"],
+    visibility = ["//benchmarks/math/add/raw:__subpackages__"],
+    deps = ["//benchmarks/common:benchmarking"],
+)

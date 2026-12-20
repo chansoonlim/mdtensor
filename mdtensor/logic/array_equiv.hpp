@@ -22,15 +22,15 @@ namespace mdtensor {
         return false;
 
     } else {
-        try {
-            const auto [in1_bcast, in2_bcast] = std::get<0>(core::broadcast(
-                std::index_sequence<0, 0>{},
-                std::integer_sequence<bool, true, true>{}, in1, in2));
-            return array_equal(in1_bcast, in2_bcast);
-
-        } catch (const std::exception &e) {
+        constexpr auto ranks = std::index_sequence<0, 0>{};
+        constexpr auto inputs = std::integer_sequence<bool, true, true>{};
+        if (!core::can_broadcast(ranks, inputs, in1, in2))
             return false;
-        }
+
+        // A failed element access is not a shape mismatch.
+        const auto [a, b] =
+            std::get<0>(core::broadcast(ranks, inputs, in1, in2));
+        return array_equal(a, b);
     }
 }
 

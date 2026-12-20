@@ -481,6 +481,56 @@ TEST(ReductionContract, MaskAndInputGapsUseOriginalStrides) {
     });
 }
 
+TEST(ReductionContract, CompleteMaskedRowsBeforeKeptAxis) {
+    // NumPy 2.3.5 with the default 8192-element buffer. In each group,
+    // use an all-true mask, then exclude the first or last of row two.
+    constexpr std::size_t widths[]{2048, 2049, 2050, 2730, 2731};
+    constexpr float two[][3] = {
+        {1, 1, 0}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+    constexpr float more[][3] = {
+        {0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {1, 1, 1}};
+    for (std::size_t rows : {2, 3, 4}) {
+        for (std::size_t j = 0; j < std::size(widths); ++j) {
+            const auto n = widths[j];
+            const md::dims<3> padded{2, rows, n + 1};
+            auto data = md::full<float>(padded, 0.f);
+            auto flags = md::full<bool>(padded, true);
+            const auto trim = [n](auto &v) {
+                return md::submdspan(v, md::full_extent, md::full_extent,
+                                     std::pair{std::size_t{0}, n});
+            };
+            auto a = trim(data);
+            auto m = trim(flags);
+            a(0, 0, 0) = 0x1p24f;
+            a(0, 0, n / 2) = 1;
+            a(0, 0, n - 1) = -0x1p24f;
+            a(1, 0, 0) = a(1, 0, n / 2) = 2e38f;
+            a(1, 0, n - 1) = -2e38f;
+            constexpr auto axes = md::axes<1, 2>{};
+            for (int k = 0; k < 3; ++k) {
+                m(0, 1, 0) = k != 1;
+                m(0, 1, n - 1) = k != 2;
+                auto y = md::sum(a, axes, std::nullopt, std::nullopt, m);
+                const auto expected = rows == 2 || (rows == 4 && j == 0)
+                                          ? two[j][k]
+                                          : more[j][k];
+                EXPECT_EQ(y(0), expected);
+                Fixed<float, 2> copy{};
+                static_cast<void>(md::sum(a, axes, md::always_copy(copy),
+                                          std::nullopt, m));
+                EXPECT_EQ(copy(0), y(0));
+                if (rows == 2 && n == 2049) {
+                    EXPECT_EQ(y(1), 2e38f);
+                    EXPECT_EQ(copy(1), 2e38f);
+                    const auto plain = md::sum(a, axes);
+                    EXPECT_EQ(plain(0), 0);
+                    EXPECT_EQ(plain(1), std::numeric_limits<float>::infinity());
+                }
+            }
+        }
+    }
+}
+
 TEST(ReductionContract, SerialSumKeepsPhysicalOrderWhenAxesAreSwapped) {
     // NumPy 2.3.5, float64, axis=(0,1). Keeping the fastest axis requires
     // a serial sum. Logical order after the swap overflows the first lane.

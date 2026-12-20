@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <stdexcept>
 #include <tuple>
@@ -232,7 +233,7 @@ constexpr void run_builtin(auto &op, const Shape &shape,
         }
     }
     // In particular, do not assume that custom accessors are thread-safe.
-    batch_impl_native<rank, false>(op, views...);
+    batch_impl_native<rank, false, !(direct_view<Views> && ...)>(op, views...);
 }
 
 template <typename A, typename B>
@@ -322,8 +323,52 @@ template <bool Elementwise, typename In, typename Out>
     }
 }
 
-template <bool Masked, bool Elementwise, typename In, typename Tmp,
-          typename Mask>
+// Visit each original coordinate once. For a repeated input, search only
+// the mask axes along which that coordinate broadcasts. Stop on the first
+// selected use, without allocating an expanded input or a second bitmap.
+template <class In, class Tmp, class Mask>
+constexpr void snapshot_selected(const In &in, const Tmp &tmp, const Mask &mask) {
+    const auto shape = broadcast_extents(in.extents(), mask.extents());
+    constexpr auto rank = decltype(shape)::rank();
+    constexpr auto lead = rank - In::rank();
+    std::array<typename In::index_type, In::rank()> index{};
+
+    const auto selected = [&](auto &self, const auto &where) -> bool {
+        constexpr auto remaining = std::remove_cvref_t<decltype(where)>::rank();
+        if constexpr (remaining == 0) {
+            return static_cast<bool>(where());
+        } else {
+            constexpr auto axis = rank - remaining;
+            if constexpr (axis >= lead) {
+                if (in.extent(axis - lead) != 1) {
+                    const auto i = index[axis - lead];
+                    return self(self, submdspan_from_left(where, i));
+                }
+            }
+            for (decltype(where.extent(0)) i = 0; i < where.extent(0); ++i) {
+                if (self(self, submdspan_from_left(where, i)))
+                    return true;
+            }
+            return false;
+        }
+    };
+
+    const auto expanded = broadcast_to(mask, shape);
+    const auto copy = [&](auto &self, std::size_t axis) -> void {
+        if (axis == In::rank()) {
+            if (selected(selected, expanded)) {
+                std::apply([&](auto... i) { tmp(i...) = in(i...); }, index);
+            }
+            return;
+        }
+        auto &i = index[axis];
+        for (i = 0; i < in.extent(axis); ++i)
+            self(self, axis + 1);
+    };
+    copy(copy, 0);
+}
+
+template <bool Masked, bool Full, typename In, typename Tmp, typename Mask>
 constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     // The temporary is fresh and packed. Copy representations, including
     // masked-off elements that must not be read as values.
@@ -342,22 +387,12 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
         }
     }
 
-    if constexpr (Masked && arithmetic_md_c<Mask>) {
+    if constexpr (Masked && arithmetic_md_c<Mask> && (!Full || direct_view<In>)) {
         // C++20 cannot memcpy an indeterminate element at compile time.
         // A broadcast input is needed if any corresponding mask entry is true.
-        // At runtime, reductions must skip masked custom reads even when
-        // staged. Preserve the full snapshot for elementwise ALWAYS_COPY.
-        if (std::is_constant_evaluated() ||
-            (!Elementwise && !direct_view<In>)) {
-            const auto shape = broadcast_extents(in.extents(), mask.extents());
-            batch_impl_native<decltype(shape)::rank(), false, true>(
-                [data = tmp.data_handle()](const auto &src, const auto &dst,
-                                           const auto &) {
-                    data[std::addressof(dst) - data] =
-                        static_cast<typename In::value_type>(src);
-                },
-                broadcast_to(in, shape), broadcast_to(tmp, shape),
-                broadcast_to(mask, shape));
+        // Explicit elementwise ALWAYS_COPY still stages all custom reads.
+        if (std::is_constant_evaluated() || !direct_view<In>) {
+            snapshot_selected(in, tmp, mask);
             return;
         }
     }
@@ -371,12 +406,22 @@ template <auto Inputs, bool Elementwise, AliasMode Mode, bool Masked,
           typename Views, typename... Ready>
 constexpr void with_safe_inputs(const Views &views, const auto &outputs,
                                 auto &run, const Ready &...ready) {
-    constexpr auto i = sizeof...(Ready);
-
-    if constexpr (i == std::tuple_size_v<Views>) {
-        run(ready...);
-
+    constexpr auto count = sizeof...(Ready);
+    constexpr auto last = std::tuple_size_v<Views> - 1;
+    using mask_t = std::tuple_element_t<last, Views>;
+    // A custom mask can be stateful. Stage it first and use the same
+    // selection for every input snapshot and the final kernel.
+    constexpr bool mask_first = Masked && !direct_view<mask_t>;
+    if constexpr (count == std::tuple_size_v<Views>) {
+        if constexpr (mask_first) {
+            [&](const auto &mask, const auto &...args) {
+                run(args..., mask);
+            }(ready...);
+        } else {
+            run(ready...);
+        }
     } else {
+        constexpr auto i = mask_first ? (count == 0 ? last : count - 1) : count;
         using in_t = std::tuple_element_t<i, Views>;
         const auto &in = std::get<i>(views);
 
@@ -399,9 +444,8 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             using value_t = typename in_t::value_type;
             using exts_t = typename in_t::extents_type;
 
-            constexpr auto last = std::tuple_size_v<Views> - 1;
-            using mask_t = std::tuple_element_t<last, Views>;
-            constexpr bool partial = Masked && i != last && !Elementwise &&
+            constexpr bool full = Elementwise && Mode == AliasMode::ALWAYS_COPY;
+            constexpr bool partial = Masked && i != last && !full &&
                                      !direct_view<in_t> &&
                                      arithmetic_md_c<mask_t>;
             with_snapshot_storage<value_t,
@@ -413,8 +457,13 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
 
                 const mdspan<value_t, exts_t, layout_t> tmp(data, in.extents());
 
-                snapshot_input<Masked && i != last, Elementwise>(
-                    in, tmp, std::get<last>(views));
+                if constexpr (mask_first && i != last) {
+                    snapshot_input<true, full>(in, tmp,
+                                               std::get<0>(std::tie(ready...)));
+                } else {
+                    snapshot_input<Masked && i != last, full>(
+                        in, tmp, std::get<last>(views));
+                }
 
                 if constexpr (direct_view<in_t> &&
                               !is_padded_layout_v<typename in_t::layout_type>) {
@@ -510,10 +559,15 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
                 static_assert(Elementwise && !Escape);
                 return run_builtin<backend>(ufunc, bexts, flags, items...);
             } else {
-                return batch_impl < backend,
-                       std::remove_cvref_t<decltype(bexts)>::rank(), Escape,
-                       Masked && Escape > (std::forward<decltype(ufunc)>(ufunc),
-                                           items...);
+                constexpr bool custom =
+                    !(direct_view<std::remove_cvref_t<decltype(items)>> && ...);
+                constexpr auto rank =
+                    std::remove_cvref_t<decltype(bexts)>::rank();
+                constexpr auto selected =
+                    Masked && custom ? Backend::NATIVE : backend;
+                constexpr bool mask_first = Masked && (Escape || custom);
+                return batch_impl<selected, rank, Escape, mask_first>(
+                    std::forward<decltype(ufunc)>(ufunc), items...);
             }
         };
         if constexpr (Escape) {

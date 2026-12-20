@@ -16,10 +16,10 @@ namespace detail {
 
 // Interleave independent rows, using the same block length and rounding
 // bound as contract<float>. Keep the four partial sums in fixed storage.
-template <int Rows, class Index>
-constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
-                                 Index i) {
-    using acc_t = product_accumulator<float>;
+template <int Rows, bool protect, class Index>
+constexpr void matvec_float_rows_impl(const auto &a, const auto &b,
+                                      const auto &out, Index i) {
+    using acc_t = product_accumulator<float, protect>;
     const auto n = a.extent(1);
     using col_t = typename std::remove_cvref_t<decltype(a)>::index_type;
     const auto accumulate = [&](auto &sums, col_t first, col_t last) {
@@ -44,10 +44,22 @@ constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
         first = last;
     }
     for (int r = 0; r < Rows; ++r) {
-        out(i + r) = sums[r].value(
+        const auto result = sums[r].value(
             n, [&](auto j) { return a(i + r, j); }, b,
             acc_t::blocked_depth(len));
+        using storage_t =
+            typename std::remove_cvref_t<decltype(out)>::value_type;
+        out(i + r) = product_result<storage_t>(result);
     }
+}
+
+template <int Rows, class Index>
+constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
+                                 Index i) {
+    if (protect_product_range())
+        matvec_float_rows_impl<Rows, true>(a, b, out, i);
+    else
+        matvec_float_rows_impl<Rows, false>(a, b, out, i);
 }
 
 } // namespace detail
@@ -64,6 +76,7 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
     using out_index_t = typename decltype(out_mds)::index_type;
+    using storage_t = typename decltype(out_mds)::value_type;
 
     out_index_t i = 0;
     if constexpr (std::is_same_v<calc_t, float> &&
@@ -77,9 +90,10 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     }
 
     for (; i < out_mds.extent(0); i++) {
-        out_mds(i) = detail::contract<calc_t>(
+        out_mds(i) = detail::contract<calc_t, storage_t>(
             in1_mds.extent(1),
-            [&](auto j) -> decltype(auto) { return in1_mds(i, j); }, in2_mds);
+            [&](auto j) { return detail::product_element(in1_mds, i, j); },
+            [&](auto j) { return detail::product_element(in2_mds, j); });
     }
 }
 

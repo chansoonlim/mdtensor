@@ -9,8 +9,10 @@
 
 #pragma once
 
+#include <array>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 
 #include "../core/base/checked_cast.hpp"
 #include "../creation/empty.hpp"
@@ -102,6 +104,39 @@ constexpr void randint_ufunc(core::integral_c auto &&out, auto &&low,
 
 } // namespace ufunc
 
+namespace detail {
+
+// NumPy 2.3.5 randint consumes the first prod(size) intervals in C
+// order when broadcasting the bounds would expand an explicit size.
+// Walk the grid without materializing it. Stage overlapping inputs before
+// reading the prefix, including when a shifted view is the destination.
+template <core::AliasMode Mode, class Grid>
+constexpr void randint_prefix(auto &draw, const Grid &grid, auto out,
+                              const auto &low, const auto &high) {
+    const auto fill = [&](const auto &dst, const auto &lo, const auto &hi) {
+        const auto a = core::broadcast_to(lo, grid);
+        const auto b = core::broadcast_to(hi, grid);
+        std::array<typename Grid::index_type, Grid::rank()> pos{};
+        core::batch(
+            [&](auto &&value) {
+                std::apply(
+                    [&](auto... i) { draw(value, a(i...), b(i...)); }, pos);
+                for (auto d = Grid::rank(); d-- > 0;) {
+                    if (++pos[d] < grid.extent(d)) {
+                        break;
+                    }
+                    pos[d] = 0;
+                }
+            },
+            dst);
+    };
+    core::detail::with_safe_ios<false, Mode>(
+        std::integer_sequence<bool, false, true, true>{}, fill, out, low,
+        high);
+}
+
+} // namespace detail
+
 template <std::integral value_t = int,
           typename EngineType = default_random_engine_t,
           typename shape_t = core::extents<std::uint8_t>,
@@ -116,36 +151,71 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
     const auto high_mds =
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
-    // Validate the broadcast interval grid once before writing any output.
-    if constexpr (!(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>)) {
-        const auto valid = [](const auto &lo, const auto &hi) {
-            const auto [first, last] =
-                detail::randint_interval<value_t>(lo, hi);
-            return first <= last;
-        };
-        if (!core::batch_while(valid, low_mds, high_mds)) {
-            throw std::invalid_argument("randint requires low < high");
+    constexpr bool bounded =
+        !(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>);
+    using L = typename decltype(low_mds)::extents_type;
+    using H = typename decltype(high_mds)::extents_type;
+    const auto size = core::broadcast_extents(core::to_extents(shape));
+    using Size = decltype(size);
+    constexpr bool infer = Size::rank() == 0;
+    // NumPy randint accepts an explicit empty size without inspecting
+    // the interval grid. Keep output validation even on this path.
+    if constexpr (!infer) {
+        if (core::extents_size(size) == 0) {
+            return core::resolve_output<value_t>(
+                core::forward_output<out_t>(out), size);
         }
     }
+    if constexpr (core::always_cannot_broadcast_extents<Size, L, H>()) {
+        throw std::invalid_argument("Incompatible randint size");
+    } else {
+        const auto grid = core::broadcast_extents(size, low_mds.extents(),
+                                                  high_mds.extents());
+        const auto result = [&] {
+            if constexpr (infer)
+                return grid;
+            else
+                return size;
+        }();
+        if (!infer && core::extents_size(grid) == 0) {
+            throw std::invalid_argument("Empty randint interval grid");
+        }
 
-    auto out_md = core::resolve_output<value_t>(
-        core::forward_output<out_t>(out),
-        core::get_broadcast_extents(
-            std::index_sequence<0, 0, 0>{},
-            core::to_extents(std::forward<decltype(shape)>(shape)),
-            low_mds.extents(), high_mds.extents()));
+        // Validate the broadcast interval grid once before writing any output.
+        if constexpr (bounded) {
+            const auto valid = [](const auto &lo, const auto &hi) {
+                const auto [first, last] =
+                    detail::randint_interval<value_t>(lo, hi);
+                return first <= last;
+            };
+            if (!core::batch_while(valid, low_mds, high_mds)) {
+                throw std::invalid_argument("randint requires low < high");
+            }
+        }
 
-    auto engine = generator::EngineWrapper<EngineType>{seed.value};
-
-    core::elementwise_batch<core::Backend::NATIVE, core::alias_mode_v<out_t>>(
-        [&](auto &&...elems) {
+        auto out_md = core::resolve_output<value_t>(
+            core::forward_output<out_t>(out), result);
+        auto engine = generator::EngineWrapper<EngineType>{seed.value};
+        const auto draw = [&](auto &&...elems) {
             ufunc::randint_ufunc<value_t>(
                 std::forward<decltype(elems)>(elems)..., engine);
-        },
-        std::integer_sequence<bool, false, true, true>{}, out_md, low_mds,
-        high_mds);
-
-    return out_md;
+        };
+        constexpr auto mode = core::alias_mode_v<out_t>;
+        if constexpr (!core::is_always_different_extents<decltype(result),
+                                                         decltype(grid)>()) {
+            if (core::is_same_extents(result, grid)) {
+                core::elementwise_batch<core::Backend::NATIVE, mode>(
+                    draw, std::integer_sequence<bool, false, true, true>{},
+                    out_md, low_mds, high_mds);
+                return out_md;
+            }
+        }
+        if constexpr (!infer && (L::rank() != 0 || H::rank() != 0)) {
+            detail::randint_prefix<mode>(draw, grid, core::to_mdspan(out_md),
+                                         low_mds, high_mds);
+        }
+        return out_md;
+    }
 }
 
 } // namespace mdtensor::random

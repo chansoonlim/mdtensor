@@ -214,6 +214,26 @@ TEST(Inverse, CyclicTailAboveSubnormalMidpoint) {
     }
 }
 
+TEST(Inverse, NormalTailsInMixedSystems) {
+    // A = (1-d) I + d J with J all ones. Computing the inverse must
+    // fit the default GCC constant evaluation budget at the cutoff.
+    static_assert([] {
+        constexpr int n = 24;
+        constexpr double d = 0x1p-24;
+        constexpr auto tail = -d / ((1 - d) * (1 + (n - 1) * d));
+        md::tensor<float, md::extents<std::size_t, n, n>> a{};
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                a(i, j) = i == j ? 1.f : float(d);
+        const auto [x, ok] = md::linalg::inv(a);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                if (x(i, j) != (i == j ? 1.f : float(tail)))
+                    return false;
+        return bool(ok);
+    }());
+}
+
 TEST(Inverse, NormalTailsInTridiagonalSystems) {
     // D_k is the determinant of the k-by-k leading principal minor.
     // All integer products in the cofactor formula fit in 53 bits.

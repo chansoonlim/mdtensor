@@ -879,9 +879,9 @@ TEST(Solve, MixedCoefficientsInZeroBlock) {
     // The homogeneous pair is independent of dH x = H q (x = q/d).
     // Modular elimination of the Hadamard block would exceed the
     // constant evaluation budget.
-    static_assert([] {
-        constexpr int m = 32, n = m + 3, k = 2;
-        constexpr float d = 0x1.fffffep+1f;
+    constexpr auto check = []<bool Pair>() {
+        constexpr int m = 32, n = m + (Pair ? 4 : 3), k = 2;
+        constexpr float d = 0x1.fffffep+1f * (Pair ? 16 : 1);
         Fixed<float, n, n> a{};
         Fixed<float, n, k> b{};
         for (unsigned i = 0; i < m; ++i) {
@@ -895,19 +895,28 @@ TEST(Solve, MixedCoefficientsInZeroBlock) {
         a(m, m) = a(m + 1, m + 1) = a(m + 2, m + 2) = 1;
         a(m, m + 1) = -0x1p-24f;
         // The second RHS activates the mixed pair. Its solution is
-        // exactly (1, 1). The last, independent equation stays zero.
+        // exactly (1, 1). The independent tail stays zero even if its
+        // inverse triggers an amplification warning in the H block.
+        if constexpr (Pair) {
+            a(m + 2, m + 3) = a(m + 3, m + 2) = 1;
+            a(m + 3, m + 3) = 1 - 0x1p-17f;
+        }
         b(m, 1) = 1 - 0x1p-24f;
         b(m + 1, 1) = 1;
         const auto [x, ok] = md::linalg::solve(a, b);
         for (int j = 0; j < k; ++j) {
             if (x(m, j) != j || x(m + 1, j) != j || x(m + 2, j) != 0)
                 return false;
+            if (x(n - 1, j) != 0)
+                return false;
             for (int i = 0; i < m; ++i)
                 if (x(i, j) != (i == j ? -1.f : 1.f) / d)
                     return false;
         }
         return ok;
-    }());
+    };
+    static_assert(check.operator()<false>());
+    static_assert(check.operator()<true>());
 }
 
 TEST(Solve, ExactFloatRowsAvoidCorrection) {
@@ -1165,6 +1174,61 @@ TEST(Solve, OpposingFloatColumns) {
     }
 }
 
+TEST(Solve, OpposingFloatGroups) {
+    // For s=(1,-1,-1,1), both sum(s_i) and sum(i*s_i) vanish.
+    // With h_i=(n+i)/256, a shared control column can therefore
+    // hide the same growing direction from BOTH transposed probes.
+    const auto check = [](int groups, int span, float t, int shift, int pad,
+                          float last = 0x1p-20f) {
+        const int m = 4 * groups, n = m + 4 + 4 * (groups / span) + pad;
+        SCOPED_TRACE(::testing::Message() << "n=" << n << " shift=" << shift);
+        const auto row = [=](int i) { return (i + shift) % n; };
+        const auto col = [=](int i) { return (i + 2 * shift) % n; };
+        md::tensor<float, md::dims<2>> a(n, n);
+        md::tensor<float, md::dims<1>> b(n), expected(n);
+        constexpr float s[] = {1, -1, -1, 1};
+        constexpr float u = 1.f + 0x1p-23f, d = u / 256;
+        constexpr float tail[] = {.5f, -d, .5f, d};
+        for (int i = 0; i < n; ++i)
+            a(row(i), col(i)) = 1;
+        for (int i = m; i < n - pad; ++i)
+            b(row(i)) = expected(col(i)) = i < m + 4 ? (i % 2 ? u : 1)
+                                                      : 0x1p-8f;
+        for (int i = m - 1; i >= 0; --i) {
+            const float sign = s[i % 4], h = (n + i) / 256.f;
+            auto &v = expected(col(i));
+            v = sign * (i < 4 ? t : i < m - 4 ? .25f : last);
+            const int next = i - i % 4 + 4;
+            const int control = m + 4 + 4 * (i / (4 * span));
+            for (int j = 0; j < 4; ++j) {
+                a(row(i), col(next + j)) =
+                    sign * (next < m ? -h * s[j] : tail[j]);
+                a(row(i), col(control + j)) = j % 2 ? 1 : -1;
+            }
+            // The control terms sum to zero. In the last group the
+            // products d*u and -d*u also cancel before rounding.
+            b(row(i)) = v + sign * (next < m ? -4 * h * expected(col(next))
+                                              : 1);
+        }
+        // These entries remove the initial singleton columns without
+        // changing b, since the first four components sum to zero.
+        if (last == 0x1p-11f)
+            for (int j = 0; j < 4; ++j)
+                a(row(m + 4), col(j)) = 1.f / 16;
+        const auto [x, valid] = md::linalg::solve(a, b);
+        ASSERT_TRUE(valid);
+        EXPECT_MD_EQ(x, expected);
+    };
+    // Even when every component exceeds 2^-12 of the peak, the first
+    // group can flip sign. Probe the back substitution directly as well.
+    check(30, 30, 0x1p-11f, 0, 0, 0x1p-11f);
+    for (int shift : {0, 7}) {
+        check(28, 28, 0x1p-20f, shift, 0);
+        check(21, 1, 0x1p-23f, shift, 0);
+        check(27, 27, -0x1p-20f, shift, 1);
+    }
+}
+
 TEST(Solve, OpposingFloatRows) {
     // Each pair has opposite updates in previous columns. A probe
     // with equal entries in every pair misses their amplification.
@@ -1386,10 +1450,11 @@ TEST(Solve, DiagonallyDominantFloatBlock) {
 }
 
 TEST(Solve, BalancedFloatBlock) {
-    // Keep the independent block's solution at 1/3 even when its first
-    // coordinate is scaled on both sides. Relative and absolute radii
-    // then coincide, and exact elimination exceeds the constexpr budget.
-    constexpr auto check = [](float r, float scale, int drop = 0) {
+    // Keep x = 1/3 even when one or two coordinates are scaled.
+    // Relative and absolute radii then coincide, and exact elimination
+    // exceeds the constexpr budget.
+    constexpr auto check = [](float r, float scale, int drop = 0,
+                              float s = 1.f) {
         constexpr int m = 12;
         constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
         Fixed<float, m + 2, m + 2> a{};
@@ -1401,8 +1466,10 @@ TEST(Solve, BalancedFloatBlock) {
             for (int j = 0; j < m; ++j)
                 a(i + 2, j + 2) = 3 * d;
             a(i + 2, i + 2) = (i < 2 ? 36 : 30) * d;
-            b(i + 2) = (i == 0 ? r * (12 * r + 11)
-                               : i == 1 ? 22 + r : 18 + r) * d;
+            const float sum = i == 0   ? r * (12 * r + s + 10)
+                              : i == 1 ? s * (12 * s + r + 10)
+                                       : 17 + r + s;
+            b(i + 2) = sum * d;
         }
         // Opposite perturbations cancel in each row.
         for (int i = 2; i < m; ++i) {
@@ -1412,6 +1479,8 @@ TEST(Solve, BalancedFloatBlock) {
         for (int i = 2; i < m + 2; ++i) {
             a(i, 2) *= r;
             a(2, i) *= r;
+            a(i, 3) *= s;
+            a(3, i) *= s;
         }
         // Changing a diagonal preserves x = 1/3 after adjusting b.
         // Rescaling the complete equation must also preserve the result.
@@ -1430,6 +1499,8 @@ TEST(Solve, BalancedFloatBlock) {
     static_assert(check(0.75f, 1.f));
     static_assert(check(0.75f, 2.f));
     static_assert(check(1.f, 1.f, 2));
+    static_assert(check(0.75f, 2.f, 0, 0.75f));
+    static_assert(check(0.75f, 4.f, 0, 0.75f));
 }
 
 TEST(Solve, ScaledFloatMatrixRhs) {

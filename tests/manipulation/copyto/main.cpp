@@ -9,7 +9,9 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -88,6 +90,68 @@ template <typename D, typename Dst, typename Src,
 concept can_copyto = requires(Dst &&dst, const Src &src, const Mask &mask) {
     md::copyto<D>(std::forward<Dst>(dst), src, mask);
 };
+
+constexpr bool singleton_source() {
+    using S = md::extents<std::size_t, 1, 1, 3>;
+    using D = md::extents<std::size_t, 3>;
+    int data[]{1, 2, 3, 9};
+    const md::mdspan<int, S> src(data);
+    const md::mdspan<int, D> dst(data + 1);
+    md::copyto(dst, src);
+    if (data[1] != 1 || data[2] != 2 || data[3] != 3)
+        return false;
+
+    const int values[]{4, 5, 6};
+    const md::mdspan<const int, md::dims<2>> dynamic(values, 1, 3);
+    const md::tensor<bool, D> mask{{true, false, true}};
+    md::copyto(md::noalias(dst), dynamic, mask);
+    int scalar = 9;
+    const md::mdspan<const int, md::dims<2>> one(values, 1, 1);
+    md::copyto(md::always_copy(scalar), one);
+    return scalar == 4 && data[1] == 4 && data[2] == 2 && data[3] == 6;
+}
+
+TEST(CopytoShape, SourceOnlyLeadingSingletons) {
+    using Row = md::tensor<int, md::extents<std::size_t, 3>>;
+    using One = md::tensor<int, md::extents<std::size_t, 1, 3>>;
+    using Two = md::tensor<int, md::extents<std::size_t, 2, 3>>;
+    using Short = md::tensor<int, md::extents<std::size_t, 1, 2>>;
+    static_assert(can_copyto<void, Row &, One>);
+    static_assert(!can_copyto<void, Row &, Two>);
+    static_assert(!can_copyto<void, Row &, Short>);
+    static_assert(!can_copyto<void, Row &, Row, One>);
+    static_assert(singleton_source());
+    EXPECT_TRUE(singleton_source());
+}
+
+TEST(CopytoShape, TrimKeepsStridesAndEmptyViews) {
+    using Layout = md::core::stdex::layout_stride;
+    const int data[]{1, 9, 2, 9, 3};
+    const md::mdspan<const int, md::dims<2>, Layout> row{
+        data, Layout::mapping{md::dims<2>{1, 3}, std::array{6, 2}}};
+    md::tensor<int, md::dims<1>> out{{0, 0, 0}, 3};
+    md::copyto(out, row);
+    EXPECT_EQ(out(0), 1);
+    EXPECT_EQ(out(1), 2);
+    EXPECT_EQ(out(2), 3);
+
+    const md::mdspan<const int, md::dims<2>> empty(data, 1, 0);
+    const md::mdspan<int, md::dims<1>> dst(out.data(), 0);
+    md::copyto(dst, empty);
+    EXPECT_THROW(md::copyto(dst, row), std::invalid_argument);
+}
+
+TEST(CopytoShape, DynamicMismatchBeforeWriting) {
+    const int data[]{1, 2, 3, 4, 5, 6};
+    using Source = md::mdspan<const int, md::dims<2>>;
+    md::tensor<int, md::dims<1>> out{{7, 8, 9}, 3};
+    EXPECT_THROW(md::copyto(out, Source(data, 0, 3)), std::invalid_argument);
+    EXPECT_THROW(md::copyto(out, Source(data, 2, 3)), std::invalid_argument);
+    EXPECT_THROW(md::copyto(out, Source(data, 1, 2)), std::invalid_argument);
+    EXPECT_EQ(out(0), 7);
+    EXPECT_EQ(out(1), 8);
+    EXPECT_EQ(out(2), 9);
+}
 
 TEST(CopytoDtype, DirectConversionAndExplicitIntermediate) {
     using Row = md::tensor<std::int32_t, md::extents<std::size_t, 2>>;

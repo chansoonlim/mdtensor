@@ -285,3 +285,52 @@ TEST(Randint, InvalidIntervalRejectedBeforeWriting) {
     EXPECT_THROW(static_cast<void>(engine.get_bounded(9, 7)),
                  std::invalid_argument);
 }
+
+TEST(Randint, ExplicitSizeUsesBroadcastPrefix) {
+    // NumPy 2.3.5 randint fills size in C order from the joint grid.
+    // Unit-width intervals check the sequence independently of the PRNG.
+    using E = md::extents<std::size_t, 3>;
+    using Engine = md::random::generator::SplitMix64;
+    constexpr md::tensor<int, E> low{{1, 2, 3}}, high{{2, 3, 4}};
+    constexpr auto seed = md::random::seed_t{31};
+    constexpr auto one = md::random::randint<int, Engine>(
+        md::extents<std::size_t, 1>{}, low, high, std::nullopt, seed);
+    static_assert(one.static_extent(0) == 1 && one(0) == 1);
+    constexpr auto grid = md::random::randint<int, Engine>(
+        md::extents<std::size_t, 4, 1>{}, low, high, std::nullopt, seed);
+    static_assert(grid(0, 0) == 1 && grid(1, 0) == 2 && grid(2, 0) == 3 &&
+                  grid(3, 0) == 1);
+    // A product of small axes still requires a widened index.
+    const md::dims<2, std::uint8_t> small{20, 20};
+    EXPECT_EQ(md::random::randint(small, 0, 1).size(), 400u);
+    const auto x = md::random::randint(1, 0, high);
+    ASSERT_EQ(x.size(), 1u);
+    EXPECT_LT(x(0), 2);
+    EXPECT_EQ(md::random::randint(0, low, high).size(), 0u);
+    EXPECT_MD_EQ(md::random::randint(3, low, high), low);
+    constexpr md::tensor<int, md::extents<std::size_t, 2>> pair{{1, 2}};
+    EXPECT_EQ(md::random::randint(0, pair, high).size(), 0u);
+    EXPECT_THROW(static_cast<void>(md::random::randint(2, pair, high)),
+                 std::invalid_argument);
+    const md::tensor<int, md::dims<1>> empty(md::dims<1>{0});
+    EXPECT_THROW(static_cast<void>(md::random::randint(1, 0, empty)),
+                 std::invalid_argument);
+
+    md::tensor<int, md::dims<1>> out{{7, 7}, 2};
+    EXPECT_THROW(static_cast<void>(md::random::randint(2, low, high, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7);
+    EXPECT_THROW(static_cast<void>(md::random::randint(1, low, high, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7);
+
+    // A strided destination overlaps a future input in the prefix.
+    int values[]{1, 2, 3, 9};
+    md::mdspan<int, E> src(values);
+    using View = md::mdspan<int, md::dims<2>, md::core::stdex::layout_stride>;
+    View dst(values + 1, View::mapping_type{md::dims<2>{2, 1},
+                                            std::array{2, 1}});
+    static_cast<void>(md::random::randint(dst.extents(), src, high, dst));
+    EXPECT_EQ(dst(0, 0), 1);
+    EXPECT_EQ(dst(1, 0), 2);
+}

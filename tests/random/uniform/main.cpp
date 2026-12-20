@@ -65,3 +65,30 @@ TEST(Uniform, PrevalidatesFiniteOrderedIntervals) {
     EXPECT_MD_EQ(out, 7.);
     EXPECT_MD_EQ(rng::uniform(2, 3., 3.), 3.);
 }
+
+TEST(Uniform, ExplicitSizeCannotGrow) {
+    // NumPy 2.3.5 uniform rejects any expansion of an explicit size.
+    using E = md::extents<std::size_t, 3>;
+    constexpr md::tensor<int, E> bound{{2, 3, 4}};
+    using Engine = md::random::generator::SplitMix64;
+    constexpr auto seed = md::random::seed_t{31};
+    constexpr auto grid = md::random::uniform<double, Engine>(
+        md::extents<std::size_t, 2, 3>{}, bound, bound, std::nullopt, seed);
+    static_assert(grid.static_extent(0) == 2 && grid(1, 2) == 4);
+    const auto inferred =
+        md::random::uniform(md::extents<std::size_t>{}, bound, bound);
+    EXPECT_MD_EQ(inferred, bound);
+    EXPECT_MD_EQ(md::random::uniform(3, bound, bound), bound);
+    EXPECT_THROW(static_cast<void>(md::random::uniform(1, 0, bound)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::random::uniform(2, 0, bound)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::random::uniform(
+                     md::extents<std::size_t, 1>{}, 0, bound)),
+                 std::invalid_argument);
+    md::tensor<double, md::dims<1>> out{{7., 7., 7.}, 3};
+    EXPECT_THROW(static_cast<void>(md::random::uniform(1, 0, bound, out)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(out, 7.);
+    EXPECT_EQ(md::random::uniform(md::dims<2>{0, 3}, 0, bound).size(), 0u);
+}

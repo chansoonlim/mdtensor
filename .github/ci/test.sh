@@ -34,6 +34,28 @@ if [[ $CI_HEADERS == single ]]; then
     args+=(--config=single-header)
 fi
 
+# On stabilization pushes, keep the same toolchain and cache keys as
+# main. Static assertions compile at the normal GCC constexpr limit.
+if [[ ${CI_SUITE:-full} == stabilize ]]; then
+    numeric=(
+        //tests/linalg/{contracts,inv,solve}:main //tests/linalg/solve:retries
+        //tests/math/{divide,reduction_contract}:main
+    )
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
+        "${numeric[@]}" //tests/core/{elementwise,masked_alias}:main \
+        //tests/logic/array_equiv:main //tests/manipulation/copyto:main \
+        //tests/random/{randint,uniform}:main
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
+        --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
+        --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
+        "${numeric[@]}" //tests/core/masked_alias:main
+    add=(math/add math/add/raw/none math/add/raw/cpump)
+    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
+        //benchmarks/math/add:main //benchmarks/math/add/raw/{none,cpump}:main
+    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks "${add[@]}"
+    exit 0
+fi
+
 bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
 
 # Check the full benchmark matrix once. The single-header job also builds
@@ -68,7 +90,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/common:main //tests/core/shape_range:main \
         //tests/creation/{arange,eye,linspace}:main \
         //tests/linalg/{cholesky,contracts,inv,solve}:main //tests/linalg/solve:retries \
-        //tests/math/reduction_contract:main
+        //tests/math/{divide,reduction_contract}:main //tests/core/masked_alias:main
 fi
 
 # Build from a separate module so the library cannot rely on its dev deps.

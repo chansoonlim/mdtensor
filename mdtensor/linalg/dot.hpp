@@ -72,7 +72,9 @@ namespace ufunc {
 
 template <core::arithmetic_c calc_t>
 [[nodiscard]] constexpr calc_t dot_ufunc(const auto &x, const auto &y) {
-    return detail::contract<calc_t>(x.extent(0), x, y);
+    return detail::contract<calc_t>(
+        x.extent(0), [&](auto i) { return detail::product_element(x, i); },
+        [&](auto i) { return detail::product_element(y, i); });
 }
 
 } // namespace ufunc
@@ -123,9 +125,33 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                 return v;
             }
         };
-        const auto multiply = [](typename decltype(a)::value_type x,
-                                 typename decltype(b)::value_type y, auto &dst,
-                                 const auto &where) {
+        constexpr bool binary = std::same_as<calc_t, float> ||
+                                std::same_as<calc_t, double>;
+        bool protect = binary && detail::protect_product_range();
+#ifdef MDTENSOR_USE_OPENMP
+        // Workers may have different floating-point modes. Use the safe
+        // kernel for the entire team, without querying MXCSR in each lane.
+        constexpr auto rank = decltype(shape)::rank();
+        if constexpr (binary && rank > 0) {
+            if (!std::is_constant_evaluated() && !protect)
+                protect = core::detail::select_elementwise_backend(
+                              backend, shape.extent(0), shape.extent(rank - 1),
+                              core::extents_size(shape)) == core::Backend::OPENMP;
+        }
+#endif
+        const auto multiply = [=](typename decltype(a)::value_type x,
+                                  typename decltype(b)::value_type y,
+                                  auto &dst, const auto &where) {
+            if constexpr (binary) {
+                if (protect) {
+                    const auto product = detail::scalar_product(
+                        detail::product_input<calc_t>(x),
+                        detail::product_input<calc_t>(y));
+                    using out_type = std::remove_cvref_t<decltype(dst)>;
+                    dst = detail::product_result<out_type>(product);
+                    return;
+                }
+            }
             mdtensor::ufunc::multiply_ufunc<calc_t>(x, y, dst, where);
         };
         static_cast<void>(
@@ -163,9 +189,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                 ? core::AliasMode::NO_ALIAS
                 : policy;
 
+        using storage_t =
+            typename decltype(core::to_mdspan(result))::value_type;
         core::batch<backend, staging>(
             [](const auto &x, const auto &y, auto &&dst) {
-                dst = ufunc::dot_ufunc<calc_t>(x, y);
+                dst = detail::product_result<storage_t>(
+                    ufunc::dot_ufunc<calc_t>(x, y));
             },
             std::index_sequence<1, 1, 0>{},
             std::integer_sequence<bool, true, true, false>{},

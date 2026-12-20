@@ -11,6 +11,6 @@ cc_binary(
         "-march=native",
     ],
     deps = [
-        "//benchmarks/common:benchmarking",
+        "//benchmarks/math/add/raw:add",
     ],
 )

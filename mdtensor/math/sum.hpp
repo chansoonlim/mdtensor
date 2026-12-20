@@ -142,7 +142,20 @@ template <std::size_t N> struct sum_plan {
                     closed = run > capacity;
                     if (!closed && !group && !convert && data_gap && mask_gap) {
                         const auto total = core::extents_size(input.extents());
-                        closed = std::min(capacity, total) / run == 2;
+                        auto rows = std::min(capacity, total) / run;
+                        // A kept axis starts a different output. Pack
+                        // complete slices when one fits, excluding any
+                        // partial slice left at the end of the buffer.
+                        if (i + 1 < length &&
+                            std::find(reduced.begin(), reduced.end(),
+                                      order[i + 1]) == reduced.end()) {
+                            const auto height =
+                                static_cast<std::size_t>(input.extent(d));
+                            if (height <= rows) {
+                                rows -= rows % height;
+                            }
+                        }
+                        closed = rows == 2;
                     }
                     if (closed) {
                         continue;

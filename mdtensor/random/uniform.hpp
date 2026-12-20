@@ -45,6 +45,17 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
     const auto high_mds =
         core::to_const_mdspan(std::forward<decltype(high)>(high));
 
+    // Rank zero is the existing omitted-size sentinel. An explicit
+    // size must be the output shape, even along singleton dimensions.
+    const auto size = core::to_extents(shape);
+    const auto grid = core::broadcast_extents(size, low_mds.extents(),
+                                              high_mds.extents());
+    if constexpr (decltype(size)::rank() != 0) {
+        if (!core::is_same_extents(size, grid)) {
+            throw std::invalid_argument("uniform bounds expand the size");
+        }
+    }
+
     // A finite pair can still have a nonrepresentable interval width.
     const auto valid = [](const auto &lo, const auto &hi) {
         const auto fits = [](auto x) {
@@ -69,11 +80,7 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
     }
 
     auto out_md = core::resolve_output<value_t>(
-        core::forward_output<out_t>(out),
-        core::get_broadcast_extents(
-            std::index_sequence<0, 0, 0>{},
-            core::to_extents(std::forward<decltype(shape)>(shape)),
-            low_mds.extents(), high_mds.extents()));
+        core::forward_output<out_t>(out), grid);
 
     auto engine = generator::EngineWrapper<EngineType>{seed.value};
 

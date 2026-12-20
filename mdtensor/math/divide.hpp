@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -24,11 +26,32 @@ constexpr void
 divide_ufunc(const core::arithmetic_c auto &in1,
              const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
              const core::arithmetic_or_nullopt_t_c auto &where) noexcept {
+#if defined(__clang__) && __clang_major__ >= 12
+#pragma float_control(precise, on)
+#endif
     if (!core::detail::where_enabled(where)) {
         return;
     }
 
-    out = static_cast<calc_t>(in1) / static_cast<calc_t>(in2);
+    const auto x = static_cast<calc_t>(in1);
+    const auto y = static_cast<calc_t>(in2);
+#if defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||            \
+    defined(__FAST_MATH__) || defined(_M_FP_FAST)
+    // A shared reciprocal can flush to zero even for normal inputs and
+    // quotients. Scale both operands by an exact power of two so that
+    // the reciprocal stays normal. Preserve the numerator sign explicitly
+    // to keep GCC from cancelling both scales after loop vectorization.
+    if (!std::is_constant_evaluated()) {
+        constexpr auto limit = calc_t{1} / std::numeric_limits<calc_t>::min();
+        constexpr auto scale = calc_t{0.125};
+        const bool large = std::abs(y) >= limit;
+        const auto num = large ? std::copysign(x * scale, x) : x;
+        const auto den = large ? y * scale : y;
+        out = num / den;
+        return;
+    }
+#endif
+    out = x / y;
 }
 
 } // namespace ufunc

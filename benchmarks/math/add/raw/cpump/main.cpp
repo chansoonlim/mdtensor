@@ -7,10 +7,7 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <memory>
-#include <vector>
-
-#include "benchmarks/common/benchmarking.hpp"
+#include "benchmarks/math/add/raw/add.hpp"
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::fixed;
@@ -24,25 +21,15 @@ struct Target {
     }
 
     template <typename dtype> static inline void run(benchmark::State &state) {
-        const auto len = static_cast<std::size_t>(state.range(0));
-
-        const auto in1 = std::vector<dtype>(len, 1);
-        const auto in2 = std::vector<dtype>(len, 2);
-        // Keep independent destinations even for bool (vector<bool> packs
-        // bits).
-        auto out = std::make_unique<dtype[]>(len);
-
-        benchmark::ClobberMemory();
-
-        for (auto _ : state) {
+        raw_add::measure<dtype>(
+            state, [](const dtype *a, const dtype *b, dtype *out, std::size_t n) {
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-            for (std::size_t i = 0; i < len; i++) {
-                out[i] = in1[i] + in2[i];
-            }
-            benchmark::ClobberMemory();
-        }
+                for (std::size_t i = 0; i < n; ++i) {
+                    out[i] = raw_add::sum(a[i], b[i]);
+                }
+            });
     }
 };
 

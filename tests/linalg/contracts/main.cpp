@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <bit>
 #include <cfenv>
 #include <cmath>
 #include <cstddef>
@@ -231,6 +232,24 @@ TEST(Contraction, PreserveAccessorValuesAndReferences) {
     check.template operator()<double, false>();
     check.template operator()<double, true>();
     check.template operator()<int, false>();
+
+    // Convert through the accessor's element type. A direct conversion
+    // from the proxy can lose the low factor under DAZ or FTZ.
+    const auto cross = []<class T, class Calc>() {
+        using Entry = ReadOnlyEntry<T>;
+        using Reader = ProductReader<T, false>;
+        using Shape = md::extents<std::size_t, 1>;
+        using View = md::mdspan<const T, Shape, md::core::stdex::layout_right,
+                                Reader>;
+        const volatile T tiny = 0x1p-149;
+        const Entry data[]{Entry(tiny)};
+        const View v(data, typename View::mapping_type{}, Reader{});
+        const Fixed<float, 1> y{{0x1p127f}};
+        EXPECT_EQ(md::dot<Calc>(v, y), 0x1p-22);
+        EXPECT_EQ(md::dot<Calc>(y, v), 0x1p-22);
+    };
+    cross.operator()<float, double>();
+    cross.operator()<double, float>();
 }
 
 TEST(Contraction, ValidateThroughAccessorBeforeWriting) {
@@ -396,6 +415,77 @@ TEST(Contraction, RoundDirectlyToFloatAtMidpoints) {
     // The same rounding hazard needs no large leading cancellation.
     constexpr Fixed<float, 3> a{{1, 0x1p-24f, 0x1p-54f}}, b{{1, 1, 1}};
     static_assert(md::dot(a, b) == 0x1.000002p0f);
+}
+
+TEST(Contraction, SubnormalFactorsPreserveNormalResults) {
+    // NumPy 2.3.5 and the exact result agree. DAZ can discard the first
+    // product entirely and reverse the sign. Force actual runtime loads.
+    const auto check = []<class T>(T large, T tail) {
+        const volatile T tiny = std::numeric_limits<T>::denorm_min();
+        const volatile T scale = large;
+        const Fixed<T, 2> x{{tiny, 1}}, y{{scale, -tail}};
+        EXPECT_EQ(md::dot(x, y), tail);
+        EXPECT_EQ(md::dot(y, x), tail);
+        EXPECT_EQ(md::matmul(x, y), tail);
+        EXPECT_EQ(md::dot(x(0), y(0)), 2 * tail);
+        const T inf = std::numeric_limits<T>::infinity();
+        EXPECT_EQ(md::dot(x(0), -inf), -inf);
+        EXPECT_EQ(md::dot(Fixed<T, 2>{{-inf, 1}}, x), -inf);
+        const Fixed<T, 2, 1> col{{scale, -tail}};
+        EXPECT_EQ(md::vecmat(x, col)(0), tail);
+
+        // Cross the 256-term block boundary. Four direct float rows use
+        // interleaved accumulators and the last row uses the scalar kernel.
+        Fixed<T, 5, 257> a{};
+        Fixed<T, 257> b{};
+        b(0) = scale;
+        b(256) = -tail;
+        for (int i = 0; i < 5; ++i) {
+            a(i, 0) = tiny;
+            a(i, 256) = 1;
+        }
+        const md::mdspan<const T, md::dims<2>> column(b.data(), 257, 1);
+        EXPECT_MD_EQ(md::matvec(a, b), tail);
+        EXPECT_MD_EQ(md::matmul(a, column), tail);
+        EXPECT_MD_EQ(md::dot(a, b), tail);
+    };
+    check(0x1p127f, 0x1p-23f);
+    check(0x1p1023, 0x1p-52);
+}
+
+TEST(Contraction, UnderflowAndWiderStorage) {
+    // Two subnormal products add up to a normal result. A subnormal
+    // partial sum must also survive until the following normal product.
+    const auto check = []<class T, class Bits>() {
+        const volatile T small = std::numeric_limits<T>::min();
+        const Fixed<T, 2> x{{small, small}}, halves{{T(.5), T(.5)}};
+        EXPECT_EQ(md::dot(x, halves), small);
+        const Fixed<T, 1> one{{small}}, half{{T(.5)}};
+        const Bits unit = std::bit_cast<Bits>(T(small));
+        EXPECT_EQ(std::bit_cast<Bits>(md::dot(one, half)), unit / 2);
+        EXPECT_EQ(std::bit_cast<Bits>(md::dot(one(0), half(0))), unit / 2);
+        const Fixed<T, 3> a{{std::bit_cast<T>(unit + 4), -small, 2 * small}};
+        const Fixed<T, 3> b{{1, 1, 1}};
+        // Crossing the binade boundary doubles the ulp.
+        EXPECT_EQ(std::bit_cast<Bits>(md::dot(a, b)), 2 * unit + 2);
+    };
+    check.operator()<float, std::uint32_t>();
+    check.operator()<double, std::uint64_t>();
+
+    const volatile float tiny = std::numeric_limits<float>::denorm_min();
+    const Fixed<float, 1> x{{tiny}}, y{{1.5f}};
+    EXPECT_EQ(md::dot<double>(x, y), 1.5 * 0x1p-149);
+    double out{};
+    static_cast<void>(md::dot(x, y, out));
+    EXPECT_EQ(out, 0x1p-148); // Rounded to even in float before storage.
+    const volatile double low = 0x1p-149;
+    const Fixed<double, 1> narrow{{low}};
+    static_cast<void>(md::dot<float>(narrow, y, out));
+    EXPECT_EQ(out, 0x1p-148);
+    const Fixed<float, 5, 1> rows{{tiny, tiny, tiny, tiny, tiny}};
+    Fixed<double, 5> wide{};
+    static_cast<void>(md::matvec(rows, y, wide));
+    EXPECT_MD_EQ(wide, 0x1p-148);
 }
 
 TEST(Contraction, FloatRoundingChecksDoNotRaiseExceptions) {

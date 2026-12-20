@@ -143,7 +143,18 @@ for target in "${targets[@]}"; do
                 "native/257 selected=native" "simd/257 selected=simd" \
                 "openmp/257 selected=openmp"
             ;;
+        math/add/raw/none|math/add/raw/cpump)
+            # Compare each pointer loop with scalar add outside the timer.
+            for input in b i8 i32 i64 u8 u32 u64; do
+                expect auto 257 257 --dtype="$input" "auto/${suffix}257 kernel=$kernel"
+            done
+            ;;
         math/add)
+            for input in b i8 i32 i64 u8 u32 u64; do
+                expect all 257 257 --dtype="$input" "auto/257 selected=simd" \
+                    "native/257 selected=native" "simd/257 selected=simd" \
+                    "openmp/257 selected=openmp"
+            done
             expect auto 1 100 "auto/1 selected=native" "auto/10 selected=native" \
                 "auto/100 selected=simd"
             expect auto 31 32 "auto/31 selected=native" "auto/32 selected=simd"

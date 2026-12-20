@@ -37,15 +37,15 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
         const std::size_t sx = a.stride(1), sy = b.stride(0);
         for (typename C::index_type j = 0; j < out.extent(1); ++j) {
             const std::size_t col = std::size_t(j) * b.stride(1);
-            out(i, j) = contract<Calc>(
+            out(i, j) = contract<Calc, typename C::value_type>(
                 a.extent(1), [&](auto k) { return x[row + k * sx]; },
                 [&](auto k) { return y[k * sy + col]; });
         }
     } else {
         for (typename C::index_type j = 0; j < out.extent(1); ++j) {
-            out(i, j) = contract<Calc>(
-                a.extent(1), [&](auto k) -> decltype(auto) { return a(i, k); },
-                [&](auto k) -> decltype(auto) { return b(k, j); });
+            out(i, j) = contract<Calc, typename C::value_type>(
+                a.extent(1), [&](auto k) { return product_element(a, i, k); },
+                [&](auto k) { return product_element(b, k, j); });
         }
     }
 }

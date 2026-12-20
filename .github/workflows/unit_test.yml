@@ -2,7 +2,7 @@ name: unit test
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/stabilize]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -36,7 +36,27 @@ jobs:
           persist-credentials: false
       - run: bash .github/ci/standalone.sh .ci-mdspan/include
 
+  stabilize:
+    name: GCC stabilization checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/fix/stabilize'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bazel-test
+        with:
+          compiler: gcc
+          mode: opt
+          headers: modular
+          suite: stabilize
+
   build:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/fix/stabilize'
     name: ${{ matrix.compiler }} / ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -23,6 +23,7 @@
 #include "../../core/base/checked_cast.hpp"
 #include "../../math/add.hpp"
 #include "../../math/multiply.hpp"
+#include "float_result.hpp"
 
 namespace mdtensor::linalg::detail {
 
@@ -108,6 +109,69 @@ inline constexpr bool binary64_product =
     std::numeric_limits<T>::is_iec559 && sizeof(T) == 8 &&
     std::numeric_limits<T>::digits == 53;
 
+// The process that linked the application may enable DAZ or FTZ even
+// when this translation unit used ordinary math flags. Select once per
+// contraction, never change the caller's mode. Elsewhere use the portable
+// path without assuming that the active mode supports gradual underflow.
+constexpr bool protect_product_range() {
+    if (std::is_constant_evaluated())
+        return false;
+#if defined(__SSE__) && (defined(__i386__) || defined(__x86_64__)) && \
+    (defined(__GNUC__) || defined(__clang__))
+    return (__builtin_ia32_stmxcsr() & ((1u << 6) | (1u << 15))) != 0;
+#else
+    return true;
+#endif
+}
+
+// Convert an accessor proxy to its declared element type before any
+// dtype change. Converting the proxy straight to the calculation type
+// could flush a subnormal inside an implicit hardware conversion.
+template <class View, class... I>
+constexpr auto product_element(const View &v, I... i) {
+    return static_cast<typename View::value_type>(v(i...));
+}
+
+template <class T, class X> constexpr T product_input(const X &v) {
+    using input_t = std::remove_cv_t<X>;
+    if constexpr (std::same_as<T, float> && std::same_as<input_t, double>)
+        return store_float_result(v);
+    else if constexpr (std::same_as<T, double> && std::same_as<input_t, float>)
+        return widen_float_result(v);
+    else
+        return static_cast<T>(v);
+}
+
+// Round to the calculation dtype before converting to wider storage.
+template <class Out, class T> constexpr auto product_result(T value) {
+    if constexpr (std::same_as<T, float> && std::floating_point<Out> &&
+                  !std::same_as<Out, float>)
+        return widen_float_result(value);
+    else
+        return value;
+}
+
+// A nonzero subnormal factor can disappear before multiplication. Even
+// with normal factors, products below 2^-970 can be subnormal or cancel
+// to a subnormal partial sum. In those cases use the existing exact
+// binary64 accumulator. A genuine zero factor needs no retry.
+constexpr bool check_product_range(double &a, double &b) {
+    const auto u = std::bit_cast<std::uint64_t>(a) << 1;
+    const auto v = std::bit_cast<std::uint64_t>(b) << 1;
+    const auto ea = u >> 53, eb = v >> 53;
+    if (ea && eb)
+        return ea + eb < 2 * 1023 - 970;
+    if (!u || !v)
+        return false;
+    // Keep inf * subnormal signed infinite if the nonfinite-input rule
+    // retains the native sum. The substituted normal has the same sign.
+    if (ea == 2047)
+        b = std::copysign(1., b);
+    if (eb == 2047)
+        a = std::copysign(1., a);
+    return true;
+}
+
 template <class T, class Index>
 constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     using limits = std::numeric_limits<T>;
@@ -131,7 +195,7 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     // residual of normal operands rarely spans the whole exponent range.
     int bottom = count, top = -1;
     for (Index i = 0; i < n; ++i) {
-        const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
+        const T a = product_input<T>(x(i)), b = product_input<T>(y(i));
         if (!core::is_finite_value(a) || !core::is_finite_value(b)) {
             return original; // Preserve the native NaN and infinity rules.
         }
@@ -211,6 +275,20 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
         static_cast<bits_t>(bits | (word(negative) << sign)));
 }
 
+// Rank-zero dot is a single product. Keep the sign of a zero product
+// rather than adding it to the vector accumulator's positive-zero seed.
+template <class T> constexpr T scalar_product(T a, T b) {
+    if constexpr (std::same_as<T, float>) {
+        return store_float_result(widen_float_result(a) *
+                                  widen_float_result(b));
+    } else {
+        if (check_product_range(a, b))
+            return retry_product(1, [&](int) { return a; },
+                                 [&](int) { return b; }, a * b);
+        return a * b;
+    }
+}
+
 // In the normal binary32 range, the rounding midpoint in the current
 // interval is obtained by replacing the bottom 29 binary64 fraction bits.
 // At a power of two the preceding interval can be half as wide. Reserve
@@ -267,8 +345,8 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
 #endif
     double sum{}, lost{}, correction{};
     for (Index i = 0; i < n; ++i) {
-        const double a = static_cast<float>(x(i));
-        const double b = static_cast<float>(y(i));
+        const double a = widen_float_result(product_input<float>(x(i)));
+        const double b = widen_float_result(product_input<float>(y(i)));
         const double term = a * b;
         const double tail = add_float_product(sum, term);
         lost += tail < 0 ? -tail : tail;
@@ -278,7 +356,7 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
     // For n*eps < 1/4 twice the rounded absolute sum bounds the loss.
     if (lost == 0 || (n * std::numeric_limits<double>::epsilon() < 0.25 &&
                       same_float_rounding(sum, 2 * lost))) {
-        return static_cast<float>(sum);
+        return store_float_result(sum);
     }
     // If the leading sum cancels, the signed tails may already give
     // the result. Bound their accumulation before the integer retry.
@@ -287,7 +365,7 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
                              std::bit_floor(std::size_t(n));
         if (scale < 0.125 &&
             same_float_rounding(correction, 4 * scale * lost)) {
-            return static_cast<float>(correction);
+            return store_float_result(correction);
         }
     }
     return retry_product<float>(n, x, y, 0.f);
@@ -296,7 +374,7 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
 // Float products and partial sums can overflow even when the final value
 // is representable. Widen only after converting each operand to the requested
 // dtype, and round back to that dtype even when out has wider storage.
-template <core::arithmetic_c T> class product_accumulator {
+template <core::arithmetic_c T, bool protect> class product_accumulator {
     using wide_t = std::conditional_t<std::is_same_v<T, float>, double, T>;
     wide_t sum_{};
     double absolute_sum_{};
@@ -312,8 +390,14 @@ template <core::arithmetic_c T> class product_accumulator {
                 static_cast<T>(x), static_cast<T>(y), term, std::nullopt);
             mdtensor::ufunc::add_ufunc<T>(sum_, term, sum_, std::nullopt);
         } else {
-            const wide_t a = static_cast<T>(x);
-            const wide_t b = static_cast<T>(y);
+            const auto widen = [](const auto &v) -> wide_t {
+                if constexpr (protect && std::same_as<T, float>)
+                    return widen_float_result(product_input<float>(v));
+                else
+                    return static_cast<T>(v);
+            };
+            const wide_t a = widen(x);
+            const wide_t b = widen(y);
             const wide_t term = a * b;
             sum_ += term;
             if constexpr (std::same_as<T, float>) {
@@ -356,7 +440,10 @@ template <core::arithmetic_c T> class product_accumulator {
                 }
             }
         }
-        return static_cast<T>(sum_);
+        if constexpr (protect && std::same_as<T, float>)
+            return store_float_result(sum_);
+        else
+            return static_cast<T>(sum_);
     }
 };
 
@@ -370,8 +457,8 @@ template <class T> constexpr bool product_overflow(T a, T b, T sum) {
            abs(sum * 0.5 + (a * b) * 0.5) > max * 0.5;
 }
 
-template <class T, class Index>
-constexpr T contract(Index n, const auto &x, const auto &y) {
+template <class T, bool protect, class Index>
+constexpr T contract_impl(Index n, const auto &x, const auto &y) {
     if constexpr (binary64_product<T>) {
         // A fused update can conceal a product overflow. Round each
         // product first so the final finite check catches cancellation.
@@ -382,8 +469,17 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
 #pragma clang fp exceptions(strict)
 #endif
         T sum{};
+        bool retry = false;
         const auto add = [&](Index i) -> T {
-            const T a = static_cast<T>(x(i)), b = static_cast<T>(y(i));
+            T a, b;
+            if constexpr (protect) {
+                a = product_input<T>(x(i));
+                b = product_input<T>(y(i));
+                retry |= check_product_range(a, b);
+            } else {
+                a = static_cast<T>(x(i));
+                b = static_cast<T>(y(i));
+            }
             // Below these bounds |a*b| and |sum| are each below 2^1022.
             if (std::is_constant_evaluated() &&
                 (a >= 0x1p511 || a <= -0x1p511 || b >= 0x1p511 ||
@@ -432,6 +528,9 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             }
         }
 
+        if (retry)
+            return retry_product(n, x, y, sum);
+
         // For a peak partial sum B, the largest rounded product is at
         // most (2 + eps)*B. The total rounding error is bounded by
         // 2*eps*n*B. Reserve 20 reliable bits by requiring the result
@@ -479,18 +578,18 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         }
         return retry_product(n, x, y, sum);
     } else {
-        product_accumulator<T> acc;
+        product_accumulator<T, protect> acc;
         if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
                       std::numeric_limits<T>::is_iec559 &&
                       binary64_product<double>) {
             // A two-level reduction bounds the error by the block length
             // plus the number of blocks, even for million-element inputs.
-            constexpr auto block = product_accumulator<T>::block_size;
+            constexpr auto block = product_accumulator<T, protect>::block_size;
             const auto len = std::size_t(n);
             if (len > block) {
                 Index i = 0;
                 while (i < n) {
-                    product_accumulator<T> part;
+                    product_accumulator<T, protect> part;
                     const auto count = std::min(block, len - std::size_t(i));
                     for (std::size_t j = 0; j < count; ++j, ++i) {
                         part.add(x(i), y(i));
@@ -504,6 +603,15 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             acc.add(x(i), y(i));
         return acc.value(n, x, y);
     }
+}
+
+template <class T, class Out = T, class Index>
+constexpr auto contract(Index n, const auto &x, const auto &y) {
+    if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
+        if (protect_product_range())
+            return product_result<Out>(contract_impl<T, true>(n, x, y));
+    }
+    return product_result<Out>(contract_impl<T, false>(n, x, y));
 }
 
 } // namespace mdtensor::linalg::detail
