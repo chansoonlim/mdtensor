@@ -216,16 +216,19 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
 // At a power of two the preceding interval can be half as wide. Reserve
 // a factor of two for that boundary. The subtraction is exact and no
 // trial float conversions can raise underflow or inexact exceptions.
+template <class Wide> constexpr Wide float_midpoint_gap(Wide mag) {
+    constexpr std::uint64_t half = std::uint64_t{1} << 28;
+    const auto bits = std::bit_cast<std::uint64_t>(mag);
+    const auto mid = std::bit_cast<Wide>((bits & ~(2 * half - 1)) | half);
+    return mag > mid ? mag - mid : mid - mag;
+}
+
 template <class Wide> constexpr bool same_float_rounding(Wide sum, Wide error) {
     const Wide mag = sum < 0 ? -sum : sum;
     if (mag < std::numeric_limits<float>::min() ||
         mag > std::numeric_limits<float>::max())
         return false;
-    constexpr std::uint64_t half = std::uint64_t{1} << 28;
-    const auto bits = std::bit_cast<std::uint64_t>(mag);
-    const auto mid = std::bit_cast<Wide>((bits & ~(2 * half - 1)) | half);
-    const Wide gap = mag > mid ? mag - mid : mid - mag;
-    return gap > 2 * error;
+    return float_midpoint_gap(mag) > 2 * error;
 }
 
 // A finite binary32 product is exact in binary64. Use TwoSum to bound

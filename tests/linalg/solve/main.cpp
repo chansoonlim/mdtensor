@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -62,6 +63,39 @@ namespace {
 
 template <typename T, std::size_t... N>
 using Fixed = md::tensor<T, md::extents<std::size_t, N...>>;
+
+TEST(Solve, FloatRetryPreservesStaticWorkspace) {
+    using md::linalg::detail::float_solve_retry;
+    using md::linalg::detail::solve_workspace_extents;
+    using Matrix = md::mdspan<const float, md::dims<2>>;
+    using Vector = md::mdspan<float, md::dims<1>>;
+    using KnownRows =
+        md::mdspan<const float, md::extents<std::size_t, 5, md::dyn>>;
+    using KnownCols =
+        md::mdspan<const float, md::extents<std::size_t, md::dyn, 63>>;
+    using Output = md::mdspan<float, md::extents<std::size_t, 65>>;
+    static_assert(float_solve_retry<md::dyn, Matrix, Vector>::partition_slots ==
+                  128);
+    static_assert(float_solve_retry<4, Matrix, Vector>::partition_slots == 1);
+    static_assert(
+        float_solve_retry<md::dyn, KnownRows, Vector>::partition_slots == 10);
+    static_assert(
+        float_solve_retry<md::dyn, KnownCols, Vector>::partition_slots == 126);
+    static_assert(float_solve_retry<64, Matrix, Vector>::partition_slots ==
+                  128);
+    static_assert(float_solve_retry<md::dyn, Matrix, Output>::partition_slots ==
+                  1);
+
+    // With 16-byte long double and 64-bit indices, reserving 128 unused
+    // indices would push even an ordinary 80x80 solve over the 64 KiB cap.
+    using A = md::mdspan<const float, md::extents<std::size_t, 80, 80>>;
+    using Retry = float_solve_retry<md::dyn, A, Vector>;
+    constexpr auto reserved = sizeof(std::optional<Retry>);
+    using Shape = decltype(solve_workspace_extents<double, md::dyn, reserved>(
+        std::declval<A>(), std::declval<Vector>()));
+    static_assert(sizeof(long double) > 16 || sizeof(double) > 8 ||
+                  sizeof(std::size_t) > 8 || Shape::rank_dynamic() == 0);
+}
 
 TEST(Solve, LargeFiniteIntermediates) {
     // NumPy 2.3.5, float32 operands, vector and matrix right-hand sides.
@@ -813,6 +847,50 @@ TEST(Solve, MixedScalesRefineThroughZero) {
     }
 }
 
+TEST(Solve, FloatGrowthPreservesSmallComponent) {
+    // Elimination grows the last column by a factor of 1.8 per step.
+    // Subtracting the last two equations gives (9/256) * x[17] = 9/256
+    // at unit scale. A, b and x are exact in float, even when a floating
+    // reference solve loses this component after a column permutation.
+    constexpr int n = 19;
+    std::array<float, n * n> matrix{};
+    std::array<float, n> values{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    md::mdspan<float, md::dims<1>> b(values.data(), n);
+    // Dividing column 17 by 2048 leaves b unchanged. The inverse
+    // amplifies the growth error even though x[17] is now much larger.
+    for (const auto &[scale, factor] :
+         {std::pair{1.f, 1.f}, std::pair{1.f, 2048.f},
+          std::pair{-0x1p-90f, 1.f}, std::pair{0x1p100f, 1.f}}) {
+        const float t = scale * 0x1p23f;
+        for (int target : {17, 18, 0}) {
+            SCOPED_TRACE(target);
+            SCOPED_TRACE(scale);
+            SCOPED_TRACE(factor);
+            std::array<float, n> expected{};
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n - 2; ++j)
+                    a(i, j) = i == j ? 15.f / 16 : i > j ? -.75f : 0;
+                a(i, 17) = i == 17 ? 1.f / 32 : i == 18 ? -1.f / 256 : 0;
+                a(i, 18) = 1;
+                b(i) =
+                    i < 17 ? (i % 2 ? -15.f : 27.f) * t / 16 : a(i, 17) * scale;
+                a(i, 17) /= factor;
+                expected[i] = i % 2 ? -t : t;
+            }
+            expected[17] = scale * factor;
+            expected[18] = .75f * t;
+            for (int i = 0; i < n; ++i)
+                std::swap(a(i, 17), a(i, target));
+            std::swap(expected[17], expected[target]);
+            const auto [x, valid] = md::linalg::solve(a, b);
+            ASSERT_TRUE(valid);
+            for (int i = 0; i < n; ++i)
+                EXPECT_EQ(x(i), expected[i]);
+        }
+    }
+}
+
 TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
     // The first two rows force x0+x1=0 and x2=1. The third then gives
     // x0=-t/g. Extra rows are independent or coupled through x0+x1.
@@ -930,6 +1008,37 @@ TEST(Solve, SensitiveFloatBlockWithPermutedRows) {
         for (int i = 0; i < m; ++i)
             EXPECT_EQ(x(col(i + 3), c), scale[c / 3] / (i == c % m ? 3 : -3));
     }
+}
+
+TEST(Solve, DiagonallyDominantFloatBlock) {
+    // The sensitive pair requires a retry. In the other block x_i = 1/3
+    // cancels the two tiny terms. Its diagonal exceeds the sum of the
+    // other large coefficients by just 3d. Relative weights are too
+    // small and full exact elimination exceeds the constexpr budget.
+    static_assert([] {
+        constexpr int m = 12;
+        constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
+        Fixed<float, m + 2, m + 2> a{};
+        Fixed<float, m + 2> b{};
+        a(0, 0) = a(0, 1) = a(1, 0) = 1;
+        a(1, 1) = 1 - h;
+        b(1) = h;
+        for (int i = 0; i < m; ++i) {
+            for (int j = 0; j < m; ++j)
+                a(i + 2, j + 2) = 3 * d;
+            a(i + 2, i + 2) = 3 * (m - 2) * d;
+            a(i + 2, (i ^ 1) + 2) = t;
+            a(i + 2, (i ^ 2) + 2) = -t;
+            b(i + 2) = (2 * m - 5) * d;
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        if (!ok || x(0) != 1 || x(1) != -1)
+            return false;
+        for (int i = 2; i < m + 2; ++i)
+            if (x(i) != 1.f / 3)
+                return false;
+        return true;
+    }());
 }
 
 TEST(Solve, ScaledFloatMatrixRhs) {

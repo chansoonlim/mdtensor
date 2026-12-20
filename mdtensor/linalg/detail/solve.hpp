@@ -176,33 +176,51 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
     // For a positive inverse this supplies slack even far from the diagonal.
     if (!relative)
         substitute(lu, trial);
-    for (index_t i = 0; i < n; ++i) {
-        const double w = magnitude(static_cast<double>(trial(i).value));
-        if (!(w >= 0x1p-200 && w < 0x1p127) ||
-            !same_float_rounding(static_cast<double>(trial(i).bound), w))
-            return false;
-        trial(i).value = w;
-    }
-    // Products of the bounded proposals and binary32 inputs are normal
-    // in binary64 or zero. Allow 16 unit roundoffs per term for products,
-    // residuals, both magnitude sums and the final comparison.
-    for (index_t i = 0; i < n; ++i) {
-        double r = right(i), scale = magnitude(r), off = 0, diag = 0;
-        for (index_t j = 0; j < n; ++j) {
-            const double a = entry(i, j);
-            const double term = a * static_cast<double>(trial(j).bound);
-            r -= term;
-            scale += magnitude(term);
-            const double v = magnitude(a) * static_cast<double>(trial(j).value);
-            if (j == i)
-                diag = v;
-            else
-                off += v;
+    const auto verify = [&] {
+        for (index_t i = 0; i < n; ++i) {
+            const double w = magnitude(static_cast<double>(trial(i).value));
+            if (!(w >= 0x1p-200 && w < 0x1p127) ||
+                !same_float_rounding(static_cast<double>(trial(i).bound), w))
+                return false;
+            trial(i).value = w;
         }
-        if (!(diag > off + magnitude(r) + guard * (scale + off + diag)))
-            return false;
+        // Products of the bounded proposals and binary32 inputs are normal
+        // in binary64 or zero. Allow 16 unit roundoffs per term for products,
+        // residuals, both magnitude sums and the final comparison.
+        for (index_t i = 0; i < n; ++i) {
+            double r = right(i), scale = magnitude(r), off = 0, diag = 0;
+            for (index_t j = 0; j < n; ++j) {
+                const double a = entry(i, j);
+                const double term = a * static_cast<double>(trial(j).bound);
+                r -= term;
+                scale += magnitude(term);
+                const double v =
+                    magnitude(a) * static_cast<double>(trial(j).value);
+                if (j == i)
+                    diag = v;
+                else
+                    off += v;
+            }
+            if (!(diag > off + magnitude(r) + guard * (scale + off + diag)))
+                return false;
+        }
+        return true;
+    };
+    if constexpr (Independent) {
+        if (verify())
+            return true;
+        // A diagonally dominant block may need more slack than the
+        // relative weights provide. Try a common radius that fits every
+        // rounding interval, then verify the same strict inequalities.
+        double radius = 0x1p127;
+        for (index_t i = 0; i < n; ++i) {
+            const double x = static_cast<double>(trial(i).bound);
+            radius = std::min(radius, float_midpoint_gap(magnitude(x)) / 4);
+        }
+        for (index_t i = 0; i < n; ++i)
+            trial(i).value = radius;
     }
-    return true;
+    return verify();
 }
 
 // A binary row scale does not introduce a separate rounding error in
@@ -242,8 +260,9 @@ template <core::floating_c T>
 // Work in the same units as the pivot search. Retry once growth could
 // consume a third of the available precision. Compare threshold*g^3
 // against one using reciprocals, since g itself may be near max().
+template <bool Track>
 constexpr bool excessive_growth(const auto &lu, const auto &rows, auto peak,
-                                auto threshold) {
+                                auto threshold, auto &growth_peak) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     const auto n = lu.extent(0);
     for (index_t i = 0; i < n; ++i) {
@@ -252,8 +271,11 @@ constexpr bool excessive_growth(const auto &lu, const auto &rows, auto peak,
             largest = std::max(largest, magnitude(lu(i, j)));
         }
         const auto growth = (largest / rows(i).weight) / peak;
-        if (!core::is_finite_value(growth) ||
-            (growth > 1 && threshold * growth >= (1 / growth) / growth)) {
+        if (!core::is_finite_value(growth))
+            return true;
+        if constexpr (Track)
+            growth_peak = std::max(growth_peak, growth);
+        if (growth > 1 && threshold * growth >= (1 / growth) / growth) {
             return true;
         }
     }
@@ -459,6 +481,34 @@ constexpr float rounded_float(float value) {
     return rounded;
 }
 
+// Batch only columns that need a retry. A fixed tile bounds the extra
+// storage independently of the number of right-hand sides.
+template <std::size_t RhsRows, core::mdspan_c A, core::mdspan_c X>
+struct float_solve_retry {
+    using exact = exact_float_block;
+    static constexpr std::size_t tile = 8;
+    // The partition needs two indices per row. Small systems bypass it
+    // and large ones always use the vector, so keep a minimal array there.
+    static constexpr auto partition_slots = [] {
+        constexpr std::size_t limit = 128;
+        constexpr auto n = solve_order_v<RhsRows, A, X>;
+        if constexpr (n == core::dyn)
+            return limit;
+        else if constexpr (n <= small_float_system::capacity || n > limit / 2)
+            return std::size_t{1};
+        else
+            return 2 * n;
+    }();
+
+    typename X::index_type columns[tile]{};
+    exact::buffer<128> values;
+    exact::buffer<240> matrix;
+    exact::workspace scratch;
+    // Pivot indices and block lengths, shared by all RHS tiles.
+    exact::buffer<partition_slots, typename A::index_type> partition;
+    bool partitioned{};
+};
+
 // nullopt asks the caller to retry with a wider exponent range after
 // releasing the first workspace. Numerical failure is always false.
 template <core::floating_c Calc, core::floating_c work_t, std::size_t RhsRows,
@@ -469,19 +519,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         wider_solve_v<Calc> && std::same_as<Calc, work_t>;
     using index_t = typename A::index_type;
     using col_t = typename X::index_type;
-    // Batch only columns that actually need a retry. A fixed tile bounds
-    // the extra storage independently of the number of right-hand sides.
     using exact = exact_float_block;
-    constexpr std::size_t tile = 8;
-    struct retry_data {
-        col_t columns[tile]{};
-        exact::buffer<128> values;
-        exact::buffer<240> matrix;
-        exact::workspace scratch;
-        // Pivot indices and block lengths, shared by all RHS tiles.
-        exact::buffer<128, index_t> partition;
-        bool partitioned{};
-    };
+    using retry_data = float_solve_retry<RhsRows, A, X>;
+    constexpr auto tile = retry_data::tile;
     constexpr auto reserved =
         std::same_as<Calc, float> ? sizeof(std::optional<retry_data>) : 0;
     const auto shape = solve_workspace_extents<work_t, RhsRows, reserved>(a, x);
@@ -752,7 +792,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // Complete pivoting can destroy an exact cancellation. Keep the
     // partial factors if their inverse passes the independent check
     // against A. Excessive growth always warrants refactorization.
-    const bool growth = excessive_growth(lu, rows, max_entry, eps * norm);
+    work_t growth_peak = 1;
+    const bool growth = excessive_growth<std::same_as<Calc, float>>(
+        lu, rows, max_entry, eps * norm, growth_peak);
     bool sensitive = !growth && suspect_rank();
     if (growth || (sensitive && !certify())) {
         // Preserve structural pivots even if another block grew during
@@ -784,17 +826,22 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // Even a full-rank solve can lose a component larger than half a
     // float ulp of the peak. Reuse the inverse probe to screen for
     // amplified LU roundoff. This is a retry hint, never a rank test.
-    const auto component_cutoff = [&] {
+    const auto cutoff_for = [&](work_t growth_hint) {
         if constexpr (std::same_as<Calc, float>) {
-            // The probe is already in row-equilibrated units. Avoid
-            // multiplying by the order and row sum of an unrelated block.
+            // Growth in U increases the error that the inverse then
+            // amplifies. Both estimates use equilibrated units. After
+            // refactorization the old growth is only a separate warning:
+            // the inverse estimate now belongs to different factors.
             if (!sensitive) {
                 constexpr auto ratio = limits::epsilon() / float_roundoff;
-                return std::max(float_roundoff, ratio * inverse_peak);
+                const auto risk = growth ? std::max(inverse_peak, growth_hint)
+                                         : inverse_peak * growth_hint;
+                return std::max(float_roundoff, ratio * risk);
             }
         }
         return float_roundoff;
-    }();
+    };
+    const auto component_cutoff = cutoff_for(growth_peak);
     // U can grow much faster than the dimension of the system.
     // Use its largest pivot as additional binary headroom.
     work_t peak = 1;
@@ -1043,21 +1090,39 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             },
             std::numeric_limits<double>::quiet_NaN());
     };
-    // For an ordinary LU that only tripped the inverse estimate, check
-    // one correction to the rounded column. Accumulate the residuals
-    // exactly so that cancellation cannot hide a large correction. This
-    // screen never bypasses an existing rank, range or tiny-tail check.
-    const auto small_correction = [&](col_t col) {
+    // For a normal column flagged only by the LU estimates, compute
+    // one correction from the original equations. Products of binary32
+    // values and their nonzero sums cannot underflow in binary64.
+    const auto small_correction = [&](col_t col, bool require_exact) {
         auto &delta = workspace();
         const auto value = [&](index_t j) { return rows(j).value; };
         for (index_t i = 0; i < n; ++i)
             delta(i).value = exact_residual(i, col, value) / rows(i).scale;
         substitute(lu, delta);
-        for (index_t i = 0; i < n; ++i) {
-            const auto allowance = float_roundoff * magnitude(value(i));
-            if (!(magnitude(delta(i).value) <= allowance))
-                return false;
+        if (!require_exact) {
+            index_t i = 0;
+            while (i < n && magnitude(delta(i).value) <=
+                                float_roundoff * magnitude(value(i)))
+                ++i;
+            if (i == n)
+                return true;
         }
+        // A large update can recover a representable solution. Commit
+        // it only when all original equations hold exactly. Otherwise
+        // leave the rounded column intact for the usual fallback.
+        for (index_t i = 0; i < n; ++i) {
+            const auto next = value(i) + delta(i).value;
+            if (!(magnitude(next) >= 0x1p-126 &&
+                  magnitude(next) <= std::numeric_limits<float>::max()))
+                return false;
+            delta(i).bound = rounded_value(static_cast<double>(next));
+        }
+        const auto trial = [&](index_t i) { return delta(i).bound; };
+        for (index_t i = 0; i < n; ++i)
+            if (exact_residual(i, col, trial) != 0)
+                return false;
+        for (index_t i = 0; i < n; ++i)
+            rows(i).value = trial(i);
         return true;
     };
     constexpr int cap = small_float_system::capacity;
@@ -1702,12 +1767,19 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     if (lost && proportional_rhs(col))
                         return true;
                     const bool normal = lost && n > cap && !sensitive &&
-                                        !tiny && !growth && !boundary &&
-                                        smallest > 0 && largest < top / 2;
-                    if (normal && smallest > float_roundoff * largest &&
-                        small_correction(col))
-                        return true;
-                    if (normal && !mixed) {
+                                        !tiny && !boundary && smallest > 0 &&
+                                        largest < top / 2;
+                    if (normal && smallest > float_roundoff * largest) {
+                        // A warning from discarded factors must not force
+                        // exact elimination of an unrelated normal block.
+                        // Keep the original complete-pivot checks when the
+                        // inverse alone signals risk, and verify every row.
+                        const bool require_exact =
+                            growth && smallest <= cutoff_for(1) * largest;
+                        if (small_correction(col, require_exact))
+                            return !growth || verify(col, factor);
+                    }
+                    if (normal && !growth && !mixed) {
                         auto &trial = workspace();
                         if (certify_float_tail(
                                 lu, rows, trial,

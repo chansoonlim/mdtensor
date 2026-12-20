@@ -53,13 +53,16 @@ inline constexpr std::size_t factorization_stack_bytes = 64 * 1024;
 
 // In each validated system the two axes of A, the RHS rows and the
 // solution rows agree. dyn is the largest size_t, so any known size wins.
+template <std::size_t RhsRows, core::mdspan_c A, core::mdspan_c X>
+inline constexpr auto solve_order_v = std::min(
+    {A::static_extent(0), A::static_extent(1), RhsRows, X::static_extent(0)});
+
 // Only infer new static LU storage for small (up to 4 KiB) systems.
 template <core::floating_c Work, std::size_t RhsRows, std::size_t Reserved = 0,
           core::mdspan_c A, core::mdspan_c X>
 [[nodiscard]] constexpr auto solve_workspace_extents(const A &a, const X &) {
     using index_t = typename A::index_type;
-    constexpr auto n = std::min({A::static_extent(0), A::static_extent(1),
-                                 RhsRows, X::static_extent(0)});
+    constexpr auto n = solve_order_v<RhsRows, A, X>;
     if constexpr (n > 0 && n <= 4096 / sizeof(Work) / n &&
                   n <= std::numeric_limits<index_t>::max() / n) {
         return core::extents<index_t, n, n>{};
