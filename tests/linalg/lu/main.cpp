@@ -9,6 +9,11 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <bit>
+#include <cstdint>
+#include <tuple>
+#include <type_traits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -87,4 +92,71 @@ TEST(compile_time, 2) {
     constexpr auto u2 = std::get<1>(out2);
 
     STATIC_ASSERT_MD_NEAR(a, md::linalg::matmul(pl2, u2), 1e-5);
+}
+
+TEST(LU, TinyUpdatesPreserveNormalPivots) {
+    // The second pivot of t * [[2,1],[1,2]] is exactly 1.5t. Flushing
+    // the intermediate product 0.5t gives a 25% reconstruction error.
+    const auto check = []<class T>(T t) {
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        const M a{{2 * t, t, t, 2 * t}};
+        const auto [p, l, u] = md::linalg::lu(a);
+        const auto [pl, up] = md::linalg::lu<true>(a);
+        const auto [indices, li, ui] = md::linalg::lu<false, true>(a);
+        const auto pivot = T{1.5} * t;
+        return p(0, 0) == 1 && indices(0) == 0 && l(1, 0) == T{0.5} &&
+               li(1, 0) == T{0.5} && u(1, 1) == pivot &&
+               up(1, 1) == pivot && ui(1, 1) == pivot &&
+               md::linalg::matmul(pl, up)(1, 1) == 2 * t;
+    };
+    static_assert(check(0x1p-126f) && check(0x1p-1022));
+    md_test::for_each_denormal_mode([&] {
+        volatile float x = 0x1p-126f;
+        volatile double y = 0x1p-1022;
+        EXPECT_TRUE(check(x));
+        EXPECT_TRUE(check(y));
+    });
+}
+
+TEST(LU, TinyPivotCanBecomeAnOrdinaryMultiplier) {
+    // Elimination produces a half-minimum pivot followed by a quarter-
+    // minimum entry. Both must survive to form L(2,1) = 0.5. A separate
+    // very large column prevents scaling the entire workspace together.
+    md_test::for_each_denormal_mode([] {
+        const auto check = []<class T>(T t) {
+            using M = md::tensor<T, md::extents<std::size_t, 3, 3>>;
+            const T big = T{1} / t;
+            const M a{{2 * t, t, 0, t, t, 0, T{1.5} * t, t, big}};
+            const auto [p, l, u] = md::linalg::lu(a);
+            EXPECT_EQ(p(1, 1), 1);
+            EXPECT_EQ(l(2, 1), T{0.5});
+            EXPECT_EQ(u(2, 2), big);
+            using B = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                         std::uint64_t>;
+            EXPECT_EQ(std::bit_cast<B>(u(1, 1)), std::bit_cast<B>(t) / 2);
+
+            // The last column mixes both extremes and cannot be scaled.
+            // Its first update must still avoid flushing 0.5t.
+            const M mixed{{2, 0, t, 1, 1, 2 * t, 0, 0, big}};
+            const auto result = md::linalg::lu<true>(mixed);
+            EXPECT_EQ(std::get<1>(result)(1, 2), T{1.5} * t);
+
+            // A normal product can depend on a subnormal multiplier.
+            const M narrow{{2, 4, 0, t, 4 * t, 0, 0, 0, big}};
+            const auto [pl, upper] = md::linalg::lu<true>(narrow);
+            EXPECT_EQ(std::bit_cast<B>(pl(1, 0)), std::bit_cast<B>(t) / 2);
+            EXPECT_EQ(upper(1, 1), 2 * t);
+
+            // A very large pivot alone can force the same multiplier.
+            const T high = 2 * big;
+            const M wide{{high, high, 0, 1, 2, 0, 0, 0, 1}};
+            const auto [pl2, u2] = md::linalg::lu<true>(wide);
+            EXPECT_EQ(std::bit_cast<B>(pl2(1, 0)), std::bit_cast<B>(t) / 2);
+            EXPECT_EQ(u2(1, 1), 1);
+        };
+        volatile float x = 0x1p-126f;
+        volatile double y = 0x1p-1022;
+        check(x);
+        check(y);
+    });
 }

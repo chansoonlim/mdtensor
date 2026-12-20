@@ -9,9 +9,14 @@
 
 #define BENCHMARK_SKIP_INTEGER_TYPES
 
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
 #include "benchmarks/common/benchmarking.hpp"
 
-struct Target {
+template <bool tiny> struct Target {
+    static constexpr auto suffix = tiny ? "/tiny" : "";
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     static constexpr bool accepts_simd = true;
     static constexpr auto kernel(std::size_t) { return "kernel=pairwise"; }
@@ -20,7 +25,16 @@ struct Target {
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = md::ones<dtype>(md::dims<1>{len});
+        // Normal inputs and results with a subnormal, exactly representable
+        // square. Avoid squaring in the reference calculation.
+        constexpr int exponent = (std::numeric_limits<dtype>::min_exponent - 1) / 2;
+        const dtype scale = tiny ? std::ldexp(dtype{1}, exponent - 7) : dtype{1};
+        const auto in = md::full(md::dims<1>{len}, scale);
+        const auto actual = md::linalg::norm<void, backend>(in);
+        const auto expected = std::sqrt(static_cast<dtype>(len)) * scale;
+        if (!(std::abs(actual - expected) <=
+              8 * std::numeric_limits<dtype>::epsilon() * expected))
+            throw std::runtime_error("norm result mismatch");
 
         benchmark::ClobberMemory();
 
@@ -43,5 +57,6 @@ int main(int argc, char **argv) {
     settings.defaults.range_step = 10;
     settings.defaults.range_end = 100;
 
-    return benchmarking::run<Target>(argc, argv, std::move(settings));
+    return benchmarking::run<Target<false>, Target<true>>(
+        argc, argv, std::move(settings));
 }

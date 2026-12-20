@@ -27,7 +27,7 @@ logical_and_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    out = static_cast<bool>(in1) && static_cast<bool>(in2);
+    out = core::detail::truth(in1) && core::detail::truth(in2);
 }
 
 } // namespace ufunc

@@ -35,7 +35,7 @@ clip_ufunc(const core::arithmetic_c auto &in,
     // Applying the upper bound last also handles reversed limits.
     constexpr bool lower = !core::nullopt_t_c<decltype(min)>;
     constexpr bool upper = !core::nullopt_t_c<decltype(max)>;
-    auto value = static_cast<calc_t>(in);
+    auto value = core::detail::fp_cast<calc_t>(in);
     if constexpr (lower && upper) {
         maximum_ufunc<calc_t>(min, value, value, std::nullopt);
         minimum_ufunc<calc_t>(max, value, value, std::nullopt);

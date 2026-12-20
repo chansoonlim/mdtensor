@@ -314,3 +314,45 @@ TEST(Norm, ReadEachAccessorValueOnce) {
     EXPECT_EQ(n, 10.f);
     EXPECT_EQ(reads, data.size());
 }
+
+TEST(Norm, TinySquaresPreserveNormalLengths) {
+    // NumPy 2.3.5 norm(axis=-1). The squares are subnormal even though
+    // both the inputs and the lengths are normal in the calculation dtype.
+    const auto check = []<class T>(T x) {
+        using V = md::tensor<T, md::extents<std::size_t, 2>>;
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        const V v{{x, T{0}}};
+        const M m{{x, T{0}, 3 * x, 4 * x}};
+        const auto y = md::linalg::norm(m);
+        return md::linalg::norm(v) == x &&
+               md::linalg::norm<void, md::Backend::SIMD>(v) == x &&
+               y(0) == x && y(1) == 5 * x;
+    };
+    static_assert(check(0x1p-70f) && check(0x1p-520));
+    md_test::for_each_denormal_mode([&] {
+        volatile float x = 0x1p-70f;
+        volatile double y = 0x1p-520;
+        EXPECT_TRUE(check(x));
+        EXPECT_TRUE(check(y));
+
+        // Preserve the dtype of each square, including rounding to zero.
+        using V = md::tensor<float, md::extents<std::size_t, 2>>;
+        volatile float tiny = 0x1p-149f;
+        const V v{{tiny, 0}};
+        EXPECT_EQ(md::linalg::norm(v), 0.f);
+        EXPECT_EQ(md::linalg::norm<double>(v), 0x1p-149);
+        // A normal square can also have significant subnormal neighbors.
+        volatile float unit = 0x1p-63f;
+        const V mixed{{unit, unit / 2}};
+        EXPECT_EQ(md::linalg::norm(mixed), std::sqrt(1.25f) * unit);
+
+        using E = md::extents<std::size_t, 2>;
+        using L = md::core::stdex::layout_right;
+        const float data[]{3 * x, 4 * x};
+        std::size_t reads = 0;
+        const md::mdspan<const float, E, L, ScaledReader> reader(
+            data, L::mapping<E>{}, ScaledReader{&reads});
+        EXPECT_EQ(md::linalg::norm(reader), 10 * x);
+        EXPECT_EQ(reads, 2u);
+    });
+}

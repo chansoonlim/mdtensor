@@ -127,7 +127,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         };
         constexpr bool binary = std::same_as<calc_t, float> ||
                                 std::same_as<calc_t, double>;
-        bool protect = binary && detail::protect_product_range();
+        bool protect = binary && core::detail::protect_subnormals();
 #ifdef MDTENSOR_USE_OPENMP
         // Workers may have different floating-point modes. Use the safe
         // kernel for the entire team, without querying MXCSR in each lane.

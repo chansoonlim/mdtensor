@@ -287,6 +287,10 @@ sum_row(const Row &row, const auto &mask, Calc seed,
                         ++i;
                     }
                     seed += subtotal(first, i - first);
+                    // The inner scan already consumed this false mask entry.
+                    // At a chunk boundary the next entry is still unread.
+                    if (i < next)
+                        ++i;
                 }
             }
         }
@@ -374,11 +378,11 @@ constexpr void sum_batch(auto &&op, const Src &src, const Dest &dest,
                 },
                 src, dest, rest...);
         }
-        return core::detail::batch_impl_native<brank, false>(op, src, dest,
-                                                             rest...);
     }
 #endif
-    core::detail::batch_impl<backend, brank>(op, src, dest, rest...);
+    // Only the eligible split above may enter OpenMP. In particular,
+    // accessor exceptions must propagate on the calling thread.
+    core::detail::batch_impl_native<brank, false>(op, src, dest, rest...);
 }
 
 // A value-returning accessor may perform a read just by being called.
@@ -449,10 +453,10 @@ template <typename dtype = void, bool keepdims = false,
         core::integral_c<calc_t> &&
         core::integral_c<typename view_t::value_type> && rank > 0 &&
         reduced.size() == 1 && reduced[0] == rank - 1 &&
-        core::detail::direct_view<view_t> &&
-        core::detail::direct_view<decltype(mask)> &&
-        core::detail::direct_view<decltype(core::to_const_mdspan(initial))> &&
-        core::detail::direct_view<dest_t> && dest_t::is_always_unique();
+        detail::direct_sum_operand<view_t> &&
+        detail::direct_sum_operand<decltype(mask)> &&
+        detail::direct_sum_operand<decltype(core::to_const_mdspan(initial))> &&
+        detail::direct_sum_operand<dest_t> && dest_t::is_always_unique();
 
     constexpr auto setup = detail::reduction_setup(backend);
     const auto reduce_slices = [&](auto &sums) {
@@ -505,7 +509,9 @@ template <typename dtype = void, bool keepdims = false,
                 detail::direct_sum_operand<dest_t> &&
                 detail::direct_sum_operand<decltype(seeds)> &&
                 dest_t::is_always_unique();
-            constexpr auto init = !integer_rows && direct ? setup : backend;
+            constexpr auto init = !direct        ? core::Backend::NATIVE
+                                  : integer_rows ? backend
+                                                 : setup;
             if constexpr (scalar_seed) {
                 // An empty reduction axis can leave a nonempty output.
                 fill<init>(result, seed);

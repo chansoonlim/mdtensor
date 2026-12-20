@@ -26,12 +26,19 @@ sqrt_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    const calc_t x = static_cast<calc_t>(in);
+    const calc_t x = core::detail::fp_cast<calc_t>(in);
 
     if constexpr (core::bool_c<decltype(in)>) {
         // sqrt(false) == 0, sqrt(true) == 1.
         out = x;
     } else {
+        if constexpr (core::detail::binary_float<calc_t>) {
+            if (!std::is_constant_evaluated() && core::detail::subnormal(x)) {
+                out = detail::scalar_sqrt(core::detail::scale_up_64(x)) *
+                      calc_t{0x1p-32};
+                return;
+            }
+        }
         out = detail::scalar_sqrt(x);
     }
 }

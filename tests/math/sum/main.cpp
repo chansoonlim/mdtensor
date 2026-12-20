@@ -555,3 +555,31 @@ TEST(SumRows, ShortPrefixKeepsBroadcastSeedsAndMasks) {
               !omp_in_parallel() && workers > 1 && workers <= 32);
 #endif
 }
+
+namespace {
+struct CountingMask {
+    using element_type = const bool;
+    using data_handle_type = const bool *;
+    using reference = bool;
+    using offset_policy = CountingMask;
+    int *reads;
+
+    bool access(const bool *p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    auto offset(const bool *p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(SumRows, ReadRunTerminatorOnce) {
+    using E = md::extents<std::size_t, 5>;
+    using Mask = md::mdspan<const bool, E, md::core::stdex::layout_right,
+                            CountingMask>;
+    const bool use[]{true, false, true, false, true};
+    int reads = 0;
+    const Mask mask(use, Mask::mapping_type(E{}), CountingMask{&reads});
+    const md::tensor<float, E> x{{1, 2, 3, 4, 5}};
+    EXPECT_EQ(md::sum(x, 0.f, mask), 9.f);
+    EXPECT_EQ(reads, 5);
+}

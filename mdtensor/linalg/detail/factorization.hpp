@@ -10,11 +10,13 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <type_traits>
 #include <utility>
 
+#include "../../core/base/floating.hpp"
 #include "../../core/core.hpp"
 
 namespace mdtensor::linalg::detail {
@@ -99,13 +101,33 @@ template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
 }
 
+// Partial pivoting guarantees |entry| <= |pivot|. A subnormal pivot
+// can therefore be scaled together with the numerator. Otherwise raise
+// small numerators before division to preserve a subnormal multiplier.
+template <core::detail::binary_float T>
+inline T lu_multiplier(T entry, T pivot) {
+    using core::detail::scale_up_64;
+    if (core::detail::subnormal(pivot))
+        return scale_up_64(entry) / scale_up_64(pivot);
+    const bool raise = std::abs(entry) <= T{4};
+    if (raise)
+        entry = scale_up_64(entry);
+    // A shared reciprocal of a large pivot could itself flush to zero.
+    if (std::abs(pivot) >= T{1} / std::numeric_limits<T>::min()) {
+        entry = std::copysign(entry * T{0.125}, entry);
+        pivot *= T{0.125};
+    }
+    const T ratio = entry / pivot;
+    return raise ? core::detail::scale_down_64(ratio) : ratio;
+}
+
 // Partial pivoting with L below the diagonal and U on and above it.
 // Public LU uses unscaled rows. Solvers equilibrate their private copy
 // first and move the row scales with the permutation.
 // An optional column permutation enables complete pivoting on retry.
 // Solvers can request a range check for the products used in elimination.
 // Public LU only needs the factors in the requested storage type.
-template <bool CheckRange = false, typename Score,
+template <bool CheckRange = false, bool Protect = false, typename Score,
           typename Columns = std::nullptr_t>
 constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
                          Columns *columns = nullptr) {
@@ -153,7 +175,10 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
             }
             std::swap(rows(i), rows(pivot));
         }
-        if (lu(i, i) == 0) {
+        if constexpr (Protect) {
+            if (!core::detail::truth(lu(i, i)))
+                continue;
+        } else if (lu(i, i) == 0) {
             continue;
         }
 
@@ -172,6 +197,18 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
         }
         for (index_t j = i + 1; j < m; ++j) {
             const auto entry = lu(j, i);
+            if constexpr (Protect) {
+                // A subnormal multiplier, product or updated pivot may
+                // contribute to a later normal entry. Preserve each one
+                // in the requested dtype without changing the FP mode.
+                const auto q = lu_multiplier(entry, lu(i, i));
+                lu(j, i) = q;
+                for (index_t k = i + 1; k < n; ++k) {
+                    const auto term = core::detail::fp_product(q, lu(i, k));
+                    lu(j, k) = core::detail::fp_sum(lu(j, k), -term);
+                }
+                continue;
+            }
             const auto multiplier = entry / lu(i, i);
             if constexpr (CheckRange) {
                 tiny |= entry != 0 && magnitude(multiplier) < threshold;
@@ -187,6 +224,36 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
 
 template <bool CheckRange = false>
 constexpr bool factor_lu(auto &lu, auto &rows) {
+    using Matrix = std::remove_cvref_t<decltype(lu)>;
+    using T = typename Matrix::value_type;
+    using I = typename Matrix::index_type;
+    if constexpr (!CheckRange && core::detail::binary_float<T>) {
+        // Public LU only. Solvers have their own rank and range checks.
+        // Keep the ordinary elimination loop vectorizable.
+        if (core::detail::protect_subnormals()) {
+            // A Schur product combines two factors and a divisor. Allow
+            // one third of the exponent range for each. A large pivot
+            // alone can produce a subnormal ratio.
+            using limits = std::numeric_limits<T>;
+            using U = core::detail::fp_uint<T>;
+            constexpr auto unit = core::detail::fp_magnitude(T{1});
+            constexpr U span = U{(1 - limits::min_exponent) / 3}
+                               << (limits::digits - 1);
+            const auto score = [&](auto i, auto j) {
+                return core::detail::fp_magnitude(lu(i, j));
+            };
+            bool risk = false, finite = true;
+            for (I i = 0; i < lu.extent(0); ++i) {
+                for (I j = 0; j < lu.extent(1); ++j) {
+                    const auto bits = score(i, j);
+                    risk |= bits && (bits < unit - span || bits > unit + span);
+                    finite &= bits <= core::detail::fp_magnitude(limits::max());
+                }
+            }
+            if (risk && finite)
+                return factor_lu<false, true>(lu, rows, score);
+        }
+    }
     return factor_lu<CheckRange>(
         lu, rows, [&](auto i, auto j) { return magnitude(lu(i, j)); });
 }

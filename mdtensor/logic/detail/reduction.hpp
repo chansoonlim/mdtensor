@@ -34,9 +34,9 @@ inline void logical_columns(const auto &src, const auto &out) {
 #pragma omp simd
             for (auto j = begin; j < end; ++j) {
                 if constexpr (Identity) {
-                    dst[j] &= static_cast<bool>(row[j]);
+                    dst[j] &= core::detail::truth(row[j]);
                 } else {
-                    dst[j] |= static_cast<bool>(row[j]);
+                    dst[j] |= core::detail::truth(row[j]);
                 }
             }
         }
@@ -64,7 +64,7 @@ inline void parallel_logical_reduce(const Input &src, const auto &dst,
         const bool unchanged =
             core::detail::batch_impl_native<Row::rank(), true, true>(
                 [](const auto &x, const auto &) {
-                    return static_cast<bool>(x) == Identity;
+                    return core::detail::truth(x) == Identity;
                 },
                 row, selected);
         result = unchanged ? Identity : !Identity;

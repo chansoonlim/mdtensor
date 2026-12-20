@@ -86,7 +86,8 @@ template <std::integral axes_t, axes_t... axes>
                     in_mds.stride(axes_arr[Is])...};
             }(std::make_index_sequence<axes_arr.size()>{});
 
-        return core::detail::remap_strides(in_mds, new_extents, new_strides);
+        return core::detail::remap_strides<axes_arr>(in_mds, new_extents,
+                                                      new_strides);
     }
 }
 

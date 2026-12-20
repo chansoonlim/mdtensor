@@ -121,13 +121,20 @@ log_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    const calc_t x = static_cast<calc_t>(in);
+    const calc_t x = core::detail::fp_cast<calc_t>(in);
 
     if (std::is_constant_evaluated()) {
         // NOTE: std::log is not required to be constexpr in C++20.
         out = detail::log_constexpr(x);
 
     } else {
+        if constexpr (core::detail::binary_float<calc_t>) {
+            if (core::detail::subnormal(x)) {
+                out = std::log(core::detail::scale_up_64(x)) -
+                      calc_t{64} * std::numbers::ln2_v<calc_t>;
+                return;
+            }
+        }
         out = std::log(x);
     }
 }

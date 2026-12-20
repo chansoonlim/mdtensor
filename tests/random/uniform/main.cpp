@@ -92,3 +92,70 @@ TEST(Uniform, ExplicitSizeCannotGrow) {
     EXPECT_MD_EQ(out, 7.);
     EXPECT_EQ(md::random::uniform(md::dims<2>{0, 3}, 0, bound).size(), 0u);
 }
+
+TEST(Uniform, KeepExplicitStaticSingletonWithDynamicBounds) {
+    constexpr auto grid = [] {
+        double value = 2.;
+        md::mdspan<double, md::dims<1>> bound(&value, 1);
+        using E = md::extents<std::size_t, 2, 1>;
+        using Engine = md::random::generator::SplitMix64;
+        return md::random::uniform<double, Engine>(
+            E{}, bound, bound, std::nullopt, md::random::seed_t{0});
+    }();
+    static_assert(grid.rank_dynamic() == 0 && grid.static_extent(1) == 1);
+    static_assert(grid(1, 0) == 2.);
+    using E = md::extents<std::size_t, 3>;
+    const md::tensor<int, E> bound{{1, 2, 3}};
+    const auto mixed = md::random::uniform(md::dims<2>{2, 3}, bound, bound);
+    static_assert(decltype(mixed)::static_extent(1) == 3);
+    EXPECT_EQ(mixed(1, 2), 3.);
+}
+
+namespace {
+struct IntervalReader {
+    using element_type = const int;
+    using reference = int;
+    using data_handle_type = const int *;
+    using offset_policy = IntervalReader;
+    int access(data_handle_type, std::size_t) const {
+        throw std::runtime_error("unexpected interval read");
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(Uniform, ValidateDestinationBeforeReadingIntervals) {
+    using E = md::dims<1>;
+    using L = md::core::stdex::layout_right;
+    int bounds[]{1, 2};
+    const md::mdspan<const int, E, L, IntervalReader> src(
+        bounds, L::mapping<E>(E{2}), IntervalReader{});
+    md::tensor<int, E> integers{{8, 8, 8}, 3};
+    md::tensor<double, E> reals{{8., 8., 8.}, 3};
+    EXPECT_THROW(static_cast<void>(md::random::uniform(2, 0, src, reals)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::random::randint(2, 0, src, integers)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(integers, 8);
+    EXPECT_MD_EQ(reals, 8.);
+    using Fixed = md::extents<std::size_t, 2, 1>;
+    const md::tensor<int, md::extents<std::size_t, 3>> large{{1, 2, 3}};
+    md::tensor<double, Fixed> fixed{{8., 8.}};
+    EXPECT_THROW(static_cast<void>(
+                     md::random::uniform(Fixed{}, 0, large, fixed)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(fixed, 8.);
+    const md::tensor<int, md::extents<std::size_t, 1, 3>> higher{{1, 2, 3}};
+    EXPECT_THROW(static_cast<void>(md::random::uniform(
+                     3, 0, higher, md::always_copy(reals))),
+                 std::invalid_argument);
+    md::tensor<double, md::extents<std::size_t, 3>> vector{{8., 8., 8.}};
+    EXPECT_THROW(static_cast<void>(md::random::uniform(3, 0, higher, vector)),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(vector, 8.);
+    static_cast<void>(md::random::uniform(3, 2., 2., md::noalias(reals)));
+    static_cast<void>(
+        md::random::randint(3, 0, 1, md::always_copy(integers)));
+    EXPECT_MD_EQ(reals, 2.);
+    EXPECT_MD_EQ(integers, 0);
+}

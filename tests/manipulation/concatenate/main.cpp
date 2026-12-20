@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <limits>
+
 #include <stdexcept>
 #include <type_traits>
 
@@ -106,4 +108,15 @@ TEST(ConcatenateShape, KeepsKnownExtentsWithDynamicInputs) {
     const md::tensor<int, md::extents<std::size_t, 3, 2>> expected{
         {1, 2, 3, 4, 5, 6}};
     EXPECT_MD_EQ(rows, expected);
+}
+
+TEST(ConcatenateDtype, ExplicitIntegerCast) {
+    constexpr md::tensor<double, md::extents<std::size_t, 2>> row{
+        {200.25, -2.5}};
+    constexpr auto joined = md::concatenate<0, std::int8_t>(row, row);
+    static_assert(joined(0) == -56 && joined(3) == -2);
+    auto bad = row;
+    bad(1) = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(static_cast<void>(md::concatenate<0, int>(row, bad)),
+                 std::invalid_argument);
 }

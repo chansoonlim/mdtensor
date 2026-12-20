@@ -66,7 +66,7 @@ for target in "${targets[@]}"; do
         linalg/inv) kernel=lu ;;
         linalg/solve)
             regular=() diagonal=() empty=()
-            for v in single_rhs multi_rhs dense_control tridiagonal; do
+            for v in single_rhs multi_rhs dense_control tridiagonal mixed_rhs scaled_columns independent_blocks; do
                 regular+=("auto/$v/32 kernel=lu")
                 diagonal+=("native/$v/1 kernel=diagonal")
                 empty+=("auto/$v/0 kernel=empty")
@@ -76,6 +76,13 @@ for target in "${targets[@]}"; do
             # The inverse corners are tiny but still normal in float.
             expect auto 64 64 --benchmark_filter=/tridiagonal/ \
                 "auto/tridiagonal/64 kernel=lu"
+            # Exercise retry-prone inputs rather than depending on timings.
+            for v in mixed_rhs scaled_columns independent_blocks; do
+                expect auto 64 64 --benchmark_filter="/$v/" "auto/$v/64 kernel=lu"
+            done
+            # Mixed-RHS diagonal entries can round just above one in double.
+            expect auto 3 3 --dtype=pd --benchmark_filter=/mixed_rhs/ \
+                "auto/mixed_rhs/3 kernel=lu"
             # A fixed 16-epsilon check rejected valid double solutions here.
             # Limit the larger orders to the dense control.
             expect auto 127 129 --dtype=pd --benchmark_filter=/dense_control/ \
@@ -83,7 +90,13 @@ for target in "${targets[@]}"; do
                 "auto/dense_control/129 kernel=lu"
             ;;
         linalg/matvec|linalg/vecmat) kernel=contraction ;;
-        linalg/norm) kernel=pairwise ;;
+        linalg/lu|linalg/norm)
+            label=lu
+            if [[ $target == linalg/norm ]]; then label=pairwise; fi
+            empty=("auto/0 kernel=empty" "auto/tiny/0 kernel=empty")
+            expect all 32 32 "auto/32 kernel=$label" "auto/tiny/32 kernel=$label"
+            expect native 3 3 --dtype=pd "native/3 kernel=$label" "native/tiny/3 kernel=$label"
+            ;;
         logic/allclose|logic/array_equal|logic/array_equiv) kernel=short_circuit ;;
         manipulation/expand_dims) kernel=view ;;
         random/*) kernel=prng ;;
@@ -129,7 +142,7 @@ for target in "${targets[@]}"; do
 
     case $target in
         linalg/inv) expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu" ;;
-        linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" ;;
+        linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise" ;;
         math/sign)
             # Exercise the benchmark's default-sign value check on inputs that
             # can change sign if narrowed to int8 before comparison.
@@ -161,7 +174,7 @@ for target in "${targets[@]}"; do
             expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp"
             expect native 0 1 "native/0 kernel=empty" "native/1 selected=native"
             ;;
-        math/sum|linalg/matmul|linalg/solve|random/rand|logic/isclose)
+        math/sum|linalg/matmul|linalg/solve|linalg/lu|random/rand|logic/isclose)
             if error=$("$exe" --backend=simd --benchmark_list_tests 2>&1) ||
                [[ $error != *backend=simd* ]]; then
                 echo "$target must reject an unsupported SIMD request" >&2

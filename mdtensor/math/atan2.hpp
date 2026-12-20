@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "../core/core.hpp"
+#include "detail/tiny_ratio.hpp"
 
 namespace mdtensor {
 namespace ufunc {
@@ -28,7 +29,24 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    out = std::atan2(static_cast<calc_t>(in1), static_cast<calc_t>(in2));
+    const auto y = core::detail::fp_cast<calc_t>(in1);
+    const auto x = core::detail::fp_cast<calc_t>(in2);
+    if constexpr (core::detail::binary_float<calc_t>) {
+        if (!std::is_constant_evaluated() && !core::detail::fp_negative(x) &&
+            core::detail::tiny_ratio_possible(y, x)) {
+            out = core::detail::tiny_ratio(y, x);
+            return;
+        }
+        // atan2 is invariant under a common positive scale. When the
+        // larger argument overflows after scaling, the angle already
+        // rounds to an axis.
+        if (core::detail::subnormal(y) || core::detail::subnormal(x)) {
+            out = std::atan2(core::detail::scale_up_64(y),
+                             core::detail::scale_up_64(x));
+            return;
+        }
+    }
+    out = std::atan2(y, x);
 }
 
 } // namespace ufunc

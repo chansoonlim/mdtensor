@@ -17,11 +17,12 @@
 #include <utility>
 
 #include "../core/core.hpp"
+#include "detail/tiny_ratio.hpp"
 
 namespace mdtensor {
 namespace ufunc {
 
-template <core::floating_c calc_t>
+template <core::floating_c calc_t, bool protect = true>
 constexpr void
 divide_ufunc(const core::arithmetic_c auto &in1,
              const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
@@ -33,8 +34,26 @@ divide_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto x = static_cast<calc_t>(in1);
-    const auto y = static_cast<calc_t>(in2);
+    const auto x = core::detail::fp_cast<calc_t>(in1);
+    const auto y = core::detail::fp_cast<calc_t>(in2);
+    if constexpr (protect && core::detail::binary_float<calc_t>) {
+        if (!std::is_constant_evaluated()) {
+            if (core::detail::tiny_ratio_possible(x, y)) {
+                out = core::detail::tiny_ratio(x, y);
+                return;
+            }
+            if (core::detail::subnormal(y)) {
+                out = core::detail::scale_up_64(x) /
+                      core::detail::scale_up_64(y);
+                return;
+            }
+            if (core::detail::subnormal(x)) {
+                out = core::detail::scale_down_64(
+                    core::detail::scale_up_64(x) / y);
+                return;
+            }
+        }
+    }
 #if defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||            \
     defined(__FAST_MATH__) || defined(_M_FP_FAST)
     // A shared reciprocal can flush to zero even for normal inputs and
@@ -71,7 +90,9 @@ template <core::floating_ufunc_dtype_c dtype = void,
     using calc_t =
         core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>;
     return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::divide_ufunc<calc_t>(elems...); },
+        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
+            ufunc::divide_ufunc<calc_t, protect>(xs...);
+        }),
         std::forward<out_t>(out), where, in1, in2);
 }
 

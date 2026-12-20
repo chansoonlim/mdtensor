@@ -28,7 +28,7 @@ positive_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    out = static_cast<calc_t>(in);
+    out = core::detail::fp_cast<calc_t>(in);
 }
 
 } // namespace ufunc

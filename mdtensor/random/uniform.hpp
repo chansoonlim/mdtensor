@@ -40,10 +40,8 @@ template <std::floating_point value_t = double,
 uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         high_t &&high = high_t{1}, out_t &&out = out_t{std::nullopt},
         const seed_t seed = make_random_seed()) {
-    const auto low_mds =
-        core::to_const_mdspan(std::forward<decltype(low)>(low));
-    const auto high_mds =
-        core::to_const_mdspan(std::forward<decltype(high)>(high));
+    const auto low_mds = core::detail::kernel_input(low);
+    const auto high_mds = core::detail::kernel_input(high);
 
     // Rank zero is the existing omitted-size sentinel. An explicit
     // size must be the output shape, even along singleton dimensions.
@@ -55,6 +53,29 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
             throw std::invalid_argument("uniform bounds expand the size");
         }
     }
+
+    // The validated size fixes singleton axes even when a dynamic
+    // bound can broadcast. Retain stronger static information from the
+    // grid for dynamic size axes, as well as its widened index type.
+    const auto result = [&] {
+        using Size = decltype(size);
+        using Grid = decltype(grid);
+        if constexpr (Size::rank() == 0) {
+            return grid;
+        } else if constexpr (Size::rank() != Grid::rank()) {
+            // A higher-rank bound has already failed the size check.
+            return size;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return core::extents<typename Grid::index_type,
+                    (Size::static_extent(I) == core::dyn
+                         ? Grid::static_extent(I)
+                         : Size::static_extent(I))...>{size.extent(I)...};
+            }(std::make_index_sequence<Size::rank()>{});
+        }
+    }();
+    if constexpr (!core::nullopt_t_c<out_t>)
+        core::assert_same_extents(core::to_mdspan(out).extents(), result);
 
     // A finite pair can still have a nonrepresentable interval width.
     const auto valid = [](const auto &lo, const auto &hi) {
@@ -80,18 +101,21 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
     }
 
     auto out_md = core::resolve_output<value_t>(
-        core::forward_output<out_t>(out), grid);
+        core::forward_output<out_t>(out), result);
 
-    auto engine = generator::EngineWrapper<EngineType>{seed.value};
-
-    core::elementwise_batch<core::Backend::NATIVE, core::alias_mode_v<out_t>>(
-        [&](auto &&...elems) {
-            ufunc::uniform_ufunc<value_t>(
-                std::forward<decltype(elems)>(elems)..., engine);
-        },
-        std::integer_sequence<bool, false, true, true>{}, out_md, low_mds,
-        high_mds);
-
+    // A statically expanding bound has already failed the size check.
+    if constexpr (!core::is_always_different_extents<decltype(result),
+                                                    decltype(grid)>()) {
+        auto engine = generator::EngineWrapper<EngineType>{seed.value};
+        constexpr auto mode = core::alias_mode_v<out_t>;
+        core::elementwise_batch<core::Backend::NATIVE, mode>(
+            [&](auto &&...elems) {
+                ufunc::uniform_ufunc<value_t>(
+                    std::forward<decltype(elems)>(elems)..., engine);
+            },
+            std::integer_sequence<bool, false, true, true>{}, out_md, low_mds,
+            high_mds);
+    }
     return out_md;
 }
 

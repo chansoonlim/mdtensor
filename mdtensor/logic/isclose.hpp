@@ -48,16 +48,16 @@ template <typename T, typename Tol>
 // default tolerance values alive for the entire batch.
 [[nodiscard]] constexpr auto with_close_inputs(auto &in1, auto &in2, auto &rtol,
                                                auto &atol, auto &&run) {
-    const auto in1_mds = core::to_const_mdspan(in1);
-    const auto in2_mds = core::to_const_mdspan(in2);
+    const auto in1_mds = core::detail::kernel_input(in1);
+    const auto in2_mds = core::detail::kernel_input(in2);
     using ref_t = close_reference_t<typename decltype(in2_mds)::value_type>;
 
     auto &&relative_tol = close_tolerance<ref_t>(rtol);
-    const auto rtol_mds = core::to_const_mdspan(relative_tol);
+    const auto rtol_mds = core::detail::kernel_input(relative_tol);
     using scale_t =
         core::promote_type_t<ref_t, typename decltype(rtol_mds)::value_type>;
     auto &&absolute_tol = close_tolerance<scale_t>(atol);
-    const auto atol_mds = core::to_const_mdspan(absolute_tol);
+    const auto atol_mds = core::detail::kernel_input(absolute_tol);
 
     return run(in1_mds, in2_mds, rtol_mds, atol_mds);
 }
@@ -84,7 +84,7 @@ template <core::floating_c T>
             return -inf;
         }
     }
-    return a + b;
+    return core::detail::fp_sum(a, b);
 }
 
 // The reference is finite here and magnitude is its absolute value.
@@ -108,7 +108,7 @@ template <core::floating_c T>
             }
         }
     }
-    return rtol * magnitude;
+    return core::detail::fp_product(rtol, magnitude);
 }
 
 } // namespace detail
@@ -122,8 +122,8 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
     using scale_t = core::promote_type_t<decltype(rtol), ref_t>;
     using tol_t = core::promote_type_t<decltype(atol), scale_t>;
 
-    const auto x = static_cast<diff_t>(in1);
-    const auto y = static_cast<ref_t>(in2);
+    const auto x = core::detail::fp_cast<diff_t>(in1);
+    const auto y = core::detail::fp_cast<ref_t>(in2);
     // Finite-only optimizations can turn unordered comparisons into equality.
     const bool x_nan = mdtensor::detail::is_nan(x);
     const bool y_nan = mdtensor::detail::is_nan(y);
@@ -131,7 +131,7 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
         out = equal_nan && x_nan && y_nan;
         return;
     }
-    if (x == y) {
+    if (core::cmp_equal(x, y)) {
         out = true; // Includes equal infinities, even at zero tolerance.
         return;
     }
@@ -143,9 +143,11 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
     // Match the separate NumPy ufuncs. The tolerances do not widen x - y,
     // and atol does not widen the product rtol * abs(y).
     const auto distance =
-        absolute(mdtensor::detail::close_add(x, -static_cast<diff_t>(y)));
+        absolute(mdtensor::detail::close_add(
+            x, -core::detail::fp_cast<diff_t>(y)));
     const auto product = mdtensor::detail::close_product(
-        static_cast<scale_t>(rtol), static_cast<scale_t>(absolute(y)));
+        core::detail::fp_cast<scale_t>(rtol),
+        core::detail::fp_cast<scale_t>(absolute(y)));
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
     // GCC can otherwise contract across statements into a single FMA.
     const auto scaled = __builtin_assoc_barrier(product);
@@ -153,8 +155,9 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
     const auto scaled = product;
 #endif
     const auto tolerance = mdtensor::detail::close_add(
-        static_cast<tol_t>(atol), static_cast<tol_t>(scaled));
-    out = distance <= tolerance;
+        core::detail::fp_cast<tol_t>(atol),
+        core::detail::fp_cast<tol_t>(scaled));
+    out = core::cmp_less_equal(distance, tolerance);
 }
 
 } // namespace ufunc

@@ -146,10 +146,8 @@ template <std::integral value_t = int,
 randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         high_t &&high = high_t{std::nullopt}, out_t &&out = out_t{std::nullopt},
         const seed_t seed = make_random_seed()) {
-    const auto low_mds =
-        core::to_const_mdspan(std::forward<decltype(low)>(low));
-    const auto high_mds =
-        core::to_const_mdspan(std::forward<decltype(high)>(high));
+    const auto low_mds = core::detail::kernel_input(low);
+    const auto high_mds = core::detail::kernel_input(high);
 
     constexpr bool bounded =
         !(core::nullopt_t_c<low_t> && core::nullopt_t_c<high_t>);
@@ -180,6 +178,9 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         if (!infer && core::extents_size(grid) == 0) {
             throw std::invalid_argument("Empty randint interval grid");
         }
+
+        if constexpr (!core::nullopt_t_c<out_t>)
+            core::assert_same_extents(core::to_mdspan(out).extents(), result);
 
         // Validate the broadcast interval grid once before writing any output.
         if constexpr (bounded) {

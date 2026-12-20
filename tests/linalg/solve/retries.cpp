@@ -104,7 +104,8 @@ TEST(SolveRetries, EquationScaling) {
     // equation scales its RHS too, and must not trigger elimination.
     constexpr int m = 62, n = m + 2;
     constexpr float h = 0x1p-24f;
-    const auto run = [&](float r, float scale, float drop, int scaled = 1) {
+    const auto run = [&](float r, float scale, float drop, int scaled = 1,
+                         bool symmetric = true) {
         SCOPED_TRACE(::testing::Message()
                      << "r=" << r << " scale=" << scale << " drop=" << drop
                      << " scaled=" << scaled);
@@ -113,9 +114,9 @@ TEST(SolveRetries, EquationScaling) {
         a(1, 1) = 1 - h;
         const auto weight = [=](int i) { return i < scaled ? r : 1.f; };
         for (int i = 0; i < m; ++i) {
+            const auto left = symmetric ? weight(i) : 1.f;
             for (int j = 0; j < m; ++j)
-                a(i + 2, j + 2) =
-                    3 * (1 + m * (i == j)) * weight(i) * weight(j);
+                a(i + 2, j + 2) = 3 * (1 + m * (i == j)) * left * weight(j);
         }
         a(2, 2) -= 3 * drop;
         for (int j = 2; j < n; ++j)
@@ -136,6 +137,9 @@ TEST(SolveRetries, EquationScaling) {
     for (int scaled : {2, 3})
         for (float r : {15.f / 16, .75f, .5f, .125f})
             run(r, 2, 0, scaled);
+    // Nearly all columns can be small. Keep the peak-share proposal
+    // even when column sums would need many relaxation sweeps.
+    run(1.f / 16, 1, 0, m - 3, false);
 }
 
 TEST(SolveRetries, PermutedDominantCoefficients) {
@@ -398,6 +402,113 @@ TEST(SolveRetries, TailsStraddleThreshold) {
     ASSERT_TRUE(ok);
     EXPECT_MD_EQ(x, expected);
     EXPECT_EQ(counts.primes, 0);
+}
+
+TEST(SolveRetries, ScaledNeighbourColumns) {
+    // diag(3 R T C, [[1,1],[1,1-h]]), T = tridiag(1, 17/8, 1).
+    // Adjacent column scales can jointly defeat diagonal dominance.
+    // Rescale the equations and permute rows and columns separately.
+    constexpr int m = 62, n = m + 2;
+    for (int shift : {0, 5}) {
+        const auto row = [=](int i) { return (i + shift) % n; };
+        const auto col = [=](int i) { return (3 * i + shift) % n; };
+        for (float r : {.75f, .5f, .25f}) {
+            const auto weight = [=](int i) {
+                return i % 3 == 0 ? 1.f : i % 3 == 1 ? .75f : r;
+            };
+            Matrix a(n, n), q(n, k);
+            a(row(m), col(m)) = a(row(m + 1), col(m)) =
+                a(row(m), col(m + 1)) = 1;
+            a(row(m + 1), col(m + 1)) = 1 - 0x1p-24f;
+            for (int i = 0; i < m; ++i) {
+                const auto scale = shift && i % 2 == 0 ? .5f : 1.f;
+                for (int j = 0; j < m; ++j) {
+                    const auto t = i == j ? 2.125f : i + 1 == j || j + 1 == i;
+                    a(row(i), col(j)) = 3 * scale * t * weight(j);
+                }
+            }
+            for (int c = 0; c < k; ++c) {
+                q(col(m), c) = 3;
+                q(col(m + 1), c) = -3;
+                for (int i = 0; i < m; ++i)
+                    q(col(i), c) = i == c ? 1 : -1;
+            }
+            check(a, q, 3);
+        }
+    }
+}
+
+TEST(SolveRetries, MixedPairAndSmallUniformComponents) {
+    // A = diag(3H, [[1,-d],[0,1]], 1), B = [HQ; ones; 0].
+    // Q/3 has a small diagonal, and 1+d rounds to 1. Resolve the
+    // Hadamard warning before retrying only the rounded mixed pair.
+    constexpr int m = 64, n = m + 3;
+    constexpr float h = 0x1p-11f;
+    Matrix a(n, n), b(n, k);
+    for (int i = 0; i < m; ++i) {
+        for (int j = 0; j < m; ++j)
+            a(i, j) = 3 * sign(i, j);
+        for (int c = 0; c < k; ++c)
+            b(i, c) = (i ? 0 : m) - (1 - h) * sign(i, c) -
+                      2 * sign(i, (c + 1) % m);
+    }
+    a(m, m) = a(m + 1, m + 1) = a(m + 2, m + 2) = 1;
+    a(m, m + 1) = -0x1p-25f;
+    for (int c = 0; c < k; ++c)
+        b(m, c) = b(m + 1, c) = 1;
+    counts = {};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(counts.primes, 0);
+    for (int c = 0; c < k; ++c) {
+        for (int i = 0; i < m; ++i) {
+            const float q = i == c ? h : i == (c + 1) % m ? -1.f : 1.f;
+            EXPECT_EQ(x(i, c), q / 3);
+        }
+        EXPECT_EQ(x(m, c), 1);
+        EXPECT_EQ(x(m + 1, c), 1);
+        EXPECT_EQ(x(m + 2, c), 0);
+    }
+}
+
+TEST(SolveRetries, MixedRightHandSideAndStarInverse) {
+    // Dense A and B have diagonal one and constant off-diagonals d and
+    // b. Removing all but the first off-diagonal row and column of A
+    // gives a star whose inverse has normal tails of orders d and d^2.
+    constexpr auto check_system = []<int n>(bool star) {
+        using E = md::extents<std::size_t, n, n>;
+        constexpr double d = 0x1p-24, b = 0x1p-27;
+        constexpr double denom = 1 - (n - 1) * d * d;
+        constexpr double tail = (b - d) / ((1 - d) * (1 + (n - 1) * d));
+        md::tensor<float, E> a{}, rhs{};
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                a(i, j) = i == j ? 1 : (!star || !i || !j ? d : 0);
+                rhs(i, j) = i == j ? 1 : b;
+            }
+        const auto [x, ok] = star ? md::linalg::inv(a)
+                                  : md::linalg::solve(a, rhs);
+        if (!ok)
+            return false;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                double want = (i == j ? (1 - b) / (1 - d) : 0) + tail;
+                if (star)
+                    want = !i && !j ? 1 / denom
+                         : !i || !j ? -d / denom
+                                    : (i == j) + d * d / denom;
+                if (x(i, j) != float(want))
+                    return false;
+            }
+        return true;
+    };
+    static_assert(check_system.operator()<20>(false));
+    static_assert(check_system.operator()<20>(true));
+    for (bool star : {false, true}) {
+        counts = {};
+        EXPECT_TRUE(check_system.operator()<64>(star));
+        EXPECT_EQ(counts.primes, 0);
+    }
 }
 
 TEST(SolveRetries, CancellingTails) {

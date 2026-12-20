@@ -91,7 +91,8 @@ inline constexpr bool left_order_v = std::same_as<Layout, stdex::layout_left>;
 template <std::size_t P>
 inline constexpr bool left_order_v<stdex::layout_left_padded<P>> = true;
 
-template <typename Index, typename Layout = stdex::layout_right, typename E>
+template <typename Index, typename Layout = stdex::layout_right,
+          bool CheckSpan = true, typename E>
 [[nodiscard]] constexpr std::size_t checked_size(const E &shape) {
     constexpr auto limit =
         static_cast<std::uintmax_t>(std::numeric_limits<Index>::max());
@@ -121,7 +122,83 @@ template <typename Index, typename Layout = stdex::layout_right, typename E>
         }
         size *= static_cast<std::size_t>(n);
     }
+    // layout_right builds strides in reverse, but Kokkos 5.3 computes
+    // required_span_size in forward order. A trailing zero can hide
+    // signed overflow in that calculation. Model the narrowing at each
+    // step, e.g. uint16_t promotes to int and wraps on assignment.
+    using promoted = decltype(+Index{});
+    if constexpr (CheckSpan && std::same_as<Layout, stdex::layout_right> &&
+                  E::rank() >= 3 && std::is_signed_v<promoted>) {
+        if (size == 0) {
+            promoted prefix = 1;
+            for (std::size_t i = 0; i < E::rank() && shape.extent(i); ++i) {
+                const auto n = static_cast<promoted>(shape.extent(i));
+                if (prefix > std::numeric_limits<promoted>::max() / n ||
+                    prefix < std::numeric_limits<promoted>::min() / n) {
+                    throw std::length_error("Dense prefix exceeds range.");
+                }
+                prefix = static_cast<Index>(prefix * n);
+            }
+        }
+    }
     return size;
+}
+
+// layout_stride adds partial spans in axis order until the first zero.
+// Its promoted product and sum must both fit, even when the final span
+// is zero. The accumulator itself narrows back to index_t on each step.
+template <class E, class Strides>
+constexpr void check_empty_span(const E &exts, const Strides &strides) {
+    using index_t = typename E::index_type;
+    using promoted = decltype(+index_t{});
+    if constexpr (std::is_signed_v<promoted>) {
+        index_t span = 1;
+        for (std::size_t i = 0; i < E::rank() && exts.extent(i); ++i) {
+            const auto last = exts.extent(i) - 1;
+            const auto room = std::numeric_limits<promoted>::max() -
+                              (span > 0 ? span : 0);
+            if (strides[i] && last > room / strides[i]) {
+                throw std::length_error("Empty span exceeds index range.");
+            }
+            span = static_cast<index_t>(span + last * strides[i]);
+        }
+    }
+}
+
+// Dense and default layout_stride mappings can have zero pitches outside
+// an empty axis. Keep the existing positive strides, which already form
+// a chain ending at that axis. Append the missing pitches as a disjoint
+// chain, restarting at one after each additional zero-length dimension.
+template <class Layout, auto Axes = std::array<std::size_t, 0>{}, class E,
+          class Strides>
+constexpr void complete_empty_strides(const E &exts, Strides &strides) {
+    using index_t = typename E::index_type;
+    constexpr auto rank = E::rank();
+    // Restore pitches in source order, even when a transpose moves two
+    // large axes separated by an empty axis next to one another.
+    constexpr auto destination = [] {
+        std::array<std::size_t, E::rank()> dst{};
+        for (std::size_t i = 0; i < E::rank(); ++i)
+            dst[Axes.empty() ? i : Axes[i]] = i;
+        return dst;
+    }();
+    auto prev = rank;
+    for (std::size_t i = 0; i < rank; ++i) {
+        const auto axis = destination[left_order_v<Layout> ? i : rank - 1 - i];
+        if (strides[axis] != 0)
+            continue;
+        if (prev == rank || exts.extent(prev) == 0) {
+            strides[axis] = 1;
+        } else {
+            const auto width = exts.extent(prev);
+            if (strides[prev] > std::numeric_limits<index_t>::max() / width) {
+                throw std::length_error("Empty stride exceeds index range.");
+            }
+            strides[axis] = strides[prev] * width;
+        }
+        prev = axis;
+    }
+    check_empty_span(exts, strides);
 }
 
 } // namespace detail
@@ -449,6 +526,11 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                 if (count == 0) {
                     return 0;
                 }
+            } else if constexpr (extents_type::rank() > 1 &&
+                                 std::same_as<LayoutPolicy,
+                                              stdex::layout_stride>) {
+                if (count == 0)
+                    detail::check_empty_span(exts, shape.strides());
             }
             return dimension(shape.required_span_size());
         } else {
@@ -456,51 +538,14 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         }
     }
 
-    // Dense and default layout_stride mappings can have zero strides
-    // outside an empty axis. Kokkos requires every converted stride to be
-    // positive. Restart at one after each empty axis, then keep successive
-    // nontrivial axes disjoint as required by the stride permutation rule.
     template <typename M>
     static constexpr mapping_t empty_mapping(const M &map) {
         constexpr auto rank = extents_type::rank();
-        constexpr bool left = detail::left_order_v<typename M::layout_type>;
         const auto exts = shape_of(map.extents());
         std::array<index_t, rank> strides{};
-        for (std::size_t i = 0; i < rank; ++i) {
-            const auto axis = left ? i : rank - 1 - i;
-            const auto stride = dimension(map.stride(axis));
-            if (stride != 0) {
-                strides[axis] = stride;
-                continue;
-            }
-            const auto prev = left ? axis - 1 : axis + 1;
-            if (i == 0 || exts.extent(prev) == 0) {
-                strides[axis] = 1;
-            } else {
-                const auto width = exts.extent(prev);
-                if (strides[prev] >
-                    std::numeric_limits<index_t>::max() / width) {
-                    throw std::length_error(
-                        "Empty stride exceeds index range.");
-                }
-                strides[axis] = strides[prev] * width;
-            }
-        }
-        // mdspan 5.3 stores the partial span in index_t after each axis.
-        // Only the promoted multiply and add must fit before the first zero.
-        using promoted = decltype(+index_t{});
-        if constexpr (std::is_signed_v<promoted>) {
-            index_t span = 1;
-            for (std::size_t i = 0; i < rank && exts.extent(i); ++i) {
-                const auto last = exts.extent(i) - 1;
-                const auto room = std::numeric_limits<promoted>::max() -
-                                  (span > 0 ? span : 0);
-                if (last > room / strides[i]) {
-                    throw std::length_error("Empty span exceeds index range.");
-                }
-                span = static_cast<index_t>(span + last * strides[i]);
-            }
-        }
+        for (std::size_t i = 0; i < rank; ++i)
+            strides[i] = dimension(map.stride(i));
+        detail::complete_empty_strides<typename M::layout_type>(exts, strides);
         return mapping_t(exts, strides);
     }
 
@@ -559,7 +604,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         if constexpr (std::same_as<LayoutPolicy, stdex::layout_stride>) {
             // Only default construction synthesizes row-major strides.
             // Check the suffix products before Kokkos stores them in index_t.
-            (void)detail::checked_size<index_t>(extents_type{});
+            (void)detail::checked_size<index_t, stdex::layout_right, false>(
+                extents_type{});
             return checked(mapping_t{});
         } else {
             return checked(extents_type{});

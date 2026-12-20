@@ -37,13 +37,13 @@ any(auto &&in, std::integer_sequence<axes_t, axes...> dims,
                   core::nullopt_t_c<out_t>) {
         return !core::masked_batch_while<policy>(
             [](const auto &in_u, const auto &where_u) {
-                if constexpr (requires { static_cast<bool>(where_u); }) {
-                    if (!static_cast<bool>(where_u)) {
+                if constexpr (!core::nullopt_t_c<decltype(where_u)>) {
+                    if (!core::detail::truth(where_u)) {
                         return true;
                     }
                 }
 
-                return !static_cast<bool>(static_cast<value_t>(in_u));
+                return !core::detail::truth(static_cast<value_t>(in_u));
             },
             std::integer_sequence<bool, true, true>{}, in_mds, where_mds);
     } else {

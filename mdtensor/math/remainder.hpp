@@ -58,6 +58,29 @@ template <core::floating_c T>
     }
 }
 
+// Near zero a nonzero fmod result may flush before the divisor-sign
+// adjustment. Lift the entire calculation by 64 exponent bits. A very
+// large dividend is reduced in two steps to avoid overflowing that shift.
+template <core::detail::binary_float T>
+[[nodiscard]] inline T small_remainder(T x, T y) noexcept {
+    using namespace core::detail;
+    constexpr T upper = std::numeric_limits<T>::max() * T{0x1p-64};
+    if (fp_magnitude(y) > fp_magnitude(std::numeric_limits<T>::infinity()))
+        return y;
+    if (fp_magnitude(y) > fp_magnitude(upper)) {
+        // The dividend is subnormal, too small to affect rounding of y.
+        return fp_negative(x) != fp_negative(y) ? y : x;
+    }
+    const T divisor = scale_up_64(y);
+    const T dividend = fp_magnitude(x) > fp_magnitude(upper)
+                           ? std::fmod(x, divisor)
+                           : x;
+    const T r = std::fmod(scale_up_64(dividend), divisor);
+    if (r == 0)
+        return std::copysign(T{0}, y);
+    return scale_down_64(fp_negative(r) != fp_negative(y) ? r + divisor : r);
+}
+
 } // namespace detail
 namespace ufunc {
 
@@ -72,8 +95,8 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
+    const auto in1_casted = core::detail::fp_cast<calc_t>(in1);
+    const auto in2_casted = core::detail::fp_cast<calc_t>(in2);
     calc_t result;
 
     if constexpr (core::integral_c<calc_t>) {
@@ -86,6 +109,17 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
         result = static_cast<calc_t>(in1_casted % in2_casted);
 
     } else {
+        if constexpr (core::detail::binary_float<calc_t>) {
+            constexpr calc_t low =
+                std::numeric_limits<calc_t>::min() * calc_t{0x1p64};
+            if (!std::is_constant_evaluated() &&
+                (core::detail::subnormal(in1_casted) ||
+                 core::detail::fp_magnitude(in2_casted) <
+                     core::detail::fp_magnitude(low))) {
+                out = mdtensor::detail::small_remainder(in1_casted, in2_casted);
+                return;
+            }
+        }
         result = std::is_constant_evaluated()
                      ? mdtensor::detail::constexpr_fmod(in1_casted, in2_casted)
                      : std::fmod(in1_casted, in2_casted);

@@ -11,9 +11,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../broadcast/broadcast.hpp"
@@ -37,7 +39,7 @@ apply_selected(auto &op, const Views &...views) {
     using mask_t = typename std::remove_cvref_t<decltype(mask)>::value_type;
     const auto use = static_cast<mask_t>(mask());
     if constexpr (!nullopt_t_c<mask_t>) {
-        if (!static_cast<bool>(use)) {
+        if (!truth(use)) {
             if constexpr (has_escape) {
                 return true;
             } else {
@@ -188,27 +190,66 @@ inline void simd_loop(auto &op, const auto &first, const auto &...rest) {
 }
 
 #ifdef MDTENSOR_USE_OPENMP
+// The first workers each own one extra item when n is not divisible by
+// the team size. This is also used for splitting independent batch axes.
+inline auto worker_interval(std::size_t n, std::size_t workers) {
+    const std::size_t id = omp_get_thread_num();
+    const auto chunk = n / workers;
+    const auto extra = n % workers;
+    const auto begin = id * chunk + std::min(id, extra);
+    return std::pair{begin, begin + chunk + (id < extra)};
+}
+
 // Keep the innermost loop available for vectorization on each worker.
 // The general batch loop also supports stateful callbacks and cannot do so.
 template <std::size_t Rank>
 inline void parallel_elementwise_loop(auto &op, const auto &first,
                                       const auto &...rest) {
-    const auto n = first.extent(0);
-    using index_t = std::remove_cv_t<decltype(n)>;
-    if constexpr (Rank == 1) {
-#pragma omp parallel for simd schedule(static)
-        for (index_t i = 0; i < n; ++i) {
-            op(first(i), rest(i)...);
-        }
-    } else {
-#pragma omp parallel for schedule(static)
-        for (index_t i = 0; i < n; ++i) {
-            simd_loop<Rank - 1>(op, submdspan_from_left(first, i),
-                                submdspan_from_left(rest, i)...);
+    // A reused OpenMP worker can have a different mode from its caller.
+    // Split once and choose the loop on each worker, outside the SIMD loop.
+    const auto n = static_cast<std::size_t>(first.extent(0));
+#pragma omp parallel
+    {
+        const auto [begin, end] = worker_interval(n, omp_get_num_threads());
+        const auto run = [&](auto &kernel) {
+            if constexpr (Rank == 1) {
+#pragma omp simd
+                for (auto i = begin; i < end; ++i)
+                    kernel(first(i), rest(i)...);
+            } else {
+                for (auto i = begin; i < end; ++i)
+                    simd_loop<Rank - 1>(kernel, submdspan_from_left(first, i),
+                                       submdspan_from_left(rest, i)...);
+            }
+        };
+        if constexpr (requires { op.gradual; }) {
+            if (protect_subnormals())
+                run(op);
+            else
+                run(op.gradual);
+        } else {
+            run(op);
         }
     }
 }
 #endif
+
+// Keep a branch-free SIMD loop when the calling thread already supports
+// gradual underflow. OpenMP workers can have different floating modes.
+template <class Guarded, class Native>
+struct fp_kernel : Guarded {
+    Native gradual;
+};
+
+template <class T, class Op> constexpr auto arithmetic_kernel(Op op) {
+    auto guarded = [op](auto &&...xs) { op.template operator()<true>(xs...); };
+    if constexpr (binary_float<T>) {
+        auto native = [op](auto &&...xs) { op.template operator()<false>(xs...); };
+        return fp_kernel{guarded, native};
+    } else {
+        return guarded;
+    }
+}
 
 template <Backend backend, typename Shape, bool... input, typename... Views>
 constexpr void run_builtin(auto &op, const Shape &shape,
@@ -228,9 +269,18 @@ constexpr void run_builtin(auto &op, const Shape &shape,
             }
 #endif
             if (selected == Backend::SIMD) {
+                if constexpr (requires { op.gradual; }) {
+                    if (!protect_subnormals())
+                        return simd_loop<rank>(op.gradual, views...);
+                }
                 return simd_loop<rank>(op, views...);
             }
         }
+    }
+    if constexpr (rank > 0 && (direct_view<Views> && ...) &&
+                  requires { op.gradual; }) {
+        if (!std::is_constant_evaluated() && !protect_subnormals())
+            return batch_impl_native<rank, false>(op.gradual, views...);
     }
     // In particular, do not assume that custom accessors are thread-safe.
     batch_impl_native<rank, false, !(direct_view<Views> && ...)>(op, views...);
@@ -336,7 +386,9 @@ constexpr void snapshot_selected(const In &in, const Tmp &tmp, const Mask &mask)
     const auto selected = [&](auto &self, const auto &where) -> bool {
         constexpr auto remaining = std::remove_cvref_t<decltype(where)>::rank();
         if constexpr (remaining == 0) {
-            return static_cast<bool>(where());
+            using mask_t =
+                typename std::remove_cvref_t<decltype(where)>::value_type;
+            return truth(static_cast<mask_t>(where()));
         } else {
             constexpr auto axis = rank - remaining;
             if constexpr (axis >= lead) {
@@ -445,6 +497,35 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             using exts_t = typename in_t::extents_type;
 
             constexpr bool full = Elementwise && Mode == AliasMode::ALWAYS_COPY;
+            const auto stage = [&](const auto &src, const auto &tmp) {
+                if constexpr (mask_first && i != last) {
+                    snapshot_input<true, full>(
+                        src, tmp, std::get<0>(std::tie(ready...)));
+                } else {
+                    snapshot_input<Masked && i != last, full>(
+                        src, tmp, std::get<last>(views));
+                }
+            };
+
+            // A scalar explicitly broadcast over its own destination still
+            // needs only one saved value. Preserve the zero-stride mapping.
+            if constexpr (Elementwise && Mode == AliasMode::AUTO &&
+                          direct_view<in_t> &&
+                          !std::is_volatile_v<typename in_t::element_type> &&
+                          std::same_as<typename in_t::layout_type,
+                                       layout_broadcast>) {
+                if (in.mapping().required_span_size() == 1) {
+                    using scalar = extents<std::uint8_t>;
+                    value_t value{};
+                    stage(mdspan<const value_t, scalar>(in.data_handle()),
+                          mdspan<value_t, scalar>(&value));
+                    const in_t saved(&value, in.mapping());
+                    with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                        views, outputs, run, ready..., saved);
+                    return;
+                }
+            }
+
             constexpr bool partial = Masked && i != last && !full &&
                                      !direct_view<in_t> &&
                                      arithmetic_md_c<mask_t>;
@@ -457,13 +538,7 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
 
                 const mdspan<value_t, exts_t, layout_t> tmp(data, in.extents());
 
-                if constexpr (mask_first && i != last) {
-                    snapshot_input<true, full>(in, tmp,
-                                               std::get<0>(std::tie(ready...)));
-                } else {
-                    snapshot_input<Masked && i != last, full>(
-                        in, tmp, std::get<last>(views));
-                }
+                stage(in, tmp);
 
                 if constexpr (direct_view<in_t> &&
                               !is_padded_layout_v<typename in_t::layout_type>) {
@@ -563,8 +638,10 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
                     !(direct_view<std::remove_cvref_t<decltype(items)>> && ...);
                 constexpr auto rank =
                     std::remove_cvref_t<decltype(bexts)>::rank();
-                constexpr auto selected =
-                    Masked && custom ? Backend::NATIVE : backend;
+                // Even unmasked comparisons and vector or matrix batches
+                // can invoke a throwing accessor. Keep any custom views
+                // remaining after alias staging on the calling thread.
+                constexpr auto selected = custom ? Backend::NATIVE : backend;
                 constexpr bool mask_first = Masked && (Escape || custom);
                 return batch_impl<selected, rank, Escape, mask_first>(
                     std::forward<decltype(ufunc)>(ufunc), items...);

@@ -66,7 +66,8 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     for (index_t i = 0; i < m; i++) {
         for (index_t j = 0; j < k; j++) {
             if (i > j) {
-                l_mds(i, j) = in_copy(i, j);
+                using out_t = typename decltype(l_mds)::value_type;
+                l_mds(i, j) = core::detail::fp_cast<out_t>(in_copy(i, j));
 
             } else if (i == j) {
                 l_mds(i, j) = 1;
@@ -81,7 +82,8 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     for (index_t i = 0; i < k; i++) {
         for (index_t j = 0; j < n; j++) {
             if (i <= j) {
-                u_mds(i, j) = in_copy(i, j);
+                using out_t = typename decltype(u_mds)::value_type;
+                u_mds(i, j) = core::detail::fp_cast<out_t>(in_copy(i, j));
 
             } else {
                 u_mds(i, j) = 0;

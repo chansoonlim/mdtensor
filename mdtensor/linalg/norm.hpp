@@ -9,11 +9,15 @@
 
 #pragma once
 
+#include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
+#include "../core/base/floating.hpp"
 #include "../math/detail/pairwise_sum.hpp"
 #include "../math/sqrt.hpp"
 
@@ -54,8 +58,65 @@ template <core::floating_c Calc, typename View> struct norm_squares {
     const View &view;
 
     [[nodiscard]] constexpr Calc operator[](std::size_t i) const {
-        const auto x = static_cast<Calc>(view(i));
+        const auto x = core::detail::fp_cast<Calc>(
+            static_cast<typename View::value_type>(view(i)));
         return x * x;
+    }
+};
+
+// Keep a common power-of-two scale across the pairwise tree. For a
+// subnormal square, adding min() inside an FMA rounds once at exactly
+// denorm_min() spacing. Recover that integer count without reading the
+// subnormal value through a floating-point instruction.
+template <core::detail::binary_float T> struct norm_block {
+    static constexpr T scale = sizeof(T) == 4 ? T{0x1p12} : T{0x1p27};
+    T sum;
+    bool scaled;
+
+    T unscaled() const { return scaled ? sum / (scale * scale) : sum; }
+
+    static T square(T x) {
+        constexpr T floor = std::numeric_limits<T>::min();
+        constexpr T unit = sizeof(T) == 4 ? 2 * floor : 4 * floor;
+        constexpr T limit = sizeof(T) == 4 ? static_cast<T>(0x1p-63)
+                                           : static_cast<T>(0x1p-511);
+        if (std::abs(x) < limit) {
+            if (std::abs(x) <= floor)
+                return T{0};
+            const auto biased = std::fma(x, x, floor);
+            const auto count = core::detail::fp_magnitude(biased) -
+                               core::detail::fp_magnitude(floor);
+            return static_cast<T>(count) * unit;
+        }
+        return (x * scale) * (x * scale);
+    }
+
+    // Bound scratch by one pairwise block, including for a stateful
+    // accessor that must be read just once. A value of magnitude >= 1
+    // makes any subnormal contribution negligible even at SIZE_MAX.
+    template <class View>
+    static norm_block reduce(const View &v, std::size_t i, std::size_t n,
+                             T *values) {
+        constexpr auto block = mdtensor::detail::sum_block_size;
+        if (n > block) {
+            const auto m = n / 2 / 8 * 8;
+            const auto a = reduce(v, i, m, values);
+            const auto b = reduce(v, i + m, n - m, values);
+            if (a.scaled && b.scaled)
+                return {a.sum + b.sum, true};
+            return {a.unscaled() + b.unscaled(), false};
+        }
+        bool small = true;
+        for (std::size_t j = 0; j < n; ++j) {
+            values[j] = core::detail::fp_cast<T>(
+                static_cast<typename View::value_type>(v(i + j)));
+            small &= std::abs(values[j]) < T{1};
+        }
+        for (std::size_t j = 0; j < n; ++j) {
+            const T x = values[j];
+            values[j] = small ? square(x) : x * x;
+        }
+        return {mdtensor::detail::pairwise_sum<T, true>(values, 0, n), small};
     }
 };
 
@@ -77,7 +138,31 @@ template <core::floating_c calc_t,
     constexpr bool small =
         decltype(v)::static_extent(0) <= mdtensor::detail::sum_block_size;
     const detail::norm_squares<calc_t, decltype(v)> squares{v};
-    return sqrt(mdtensor::detail::pairwise_sum<calc_t, small>(squares, 0, n));
+    const auto sum = [&] {
+        return mdtensor::detail::pairwise_sum<calc_t, small>(squares, 0, n);
+    };
+    if constexpr (core::detail::binary_float<calc_t> &&
+                  std::floating_point<typename decltype(v)::value_type>) {
+        if (core::detail::protect_subnormals()) {
+            using element_t = typename decltype(v)::element_type;
+            if constexpr (core::detail::direct_view<decltype(v)> &&
+                          !std::is_volatile_v<element_t>) {
+                const auto s = sum();
+                using limits = std::numeric_limits<calc_t>;
+                // At most n squares below min() can be lost.
+                if (!(s <= calc_t(n) * (limits::min() / limits::epsilon())))
+                    return sqrt(s);
+            }
+            constexpr auto block = mdtensor::detail::sum_block_size;
+            constexpr auto size = decltype(v)::static_extent(0);
+            std::array<calc_t, small ? size : block> scratch;
+            const auto result =
+                detail::norm_block<calc_t>::reduce(v, 0, n, scratch.data());
+            const auto norm = sqrt(result.sum);
+            return result.scaled ? norm / result.scale : norm;
+        }
+    }
+    return sqrt(sum());
 }
 
 } // namespace ufunc

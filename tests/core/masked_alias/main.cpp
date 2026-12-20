@@ -165,6 +165,54 @@ TEST(MaskedAlias, ExcludedDirectScalarNeedsNoValue) {
     EXPECT_TRUE(excluded_scalar());
 }
 
+constexpr bool no_scalar_reads() {
+    using Scalar = md::extents<std::size_t>;
+    using Empty = md::extents<std::size_t, 0>;
+    int value;
+    bool mask;
+    if (!std::is_constant_evaluated()) {
+        value = 42;
+        mask = true;
+    }
+    const md::mdspan<int, Scalar> scalar(&value);
+    const md::mdspan<bool, Scalar> where(&mask);
+    const md::tensor<int, Empty> empty{};
+    // No output is supplied. Check shape and access, never the contents
+    // of a result at a masked-off position.
+    static_cast<void>(md::absolute(scalar, std::nullopt, false));
+    int out = 9;
+    static_cast<void>(md::absolute(scalar, md::always_copy(out), false));
+    return out == 9 && md::add(scalar, empty).size() == 0 &&
+           md::add(empty, scalar, std::nullopt, where).size() == 0;
+}
+
+TEST(MaskedAlias, OmittedOutputAndEmptyResultSkipScalarReads) {
+    static_assert(no_scalar_reads());
+    EXPECT_TRUE(no_scalar_reads());
+}
+
+// Inspect the staged mapping directly. A complete dense copy would produce
+// identical values while needlessly reserving one slot per output element.
+constexpr bool repeated_alias() {
+    md::tensor<int, Matrix> out{{1, 9, 3, 4}};
+    const auto repeated = md::core::broadcast_to(out(0, 0), Matrix{});
+    bool compact = false;
+    const auto inspect = [&](const auto &src, const auto &dst) {
+        compact = src.data_handle() != dst.data_handle() &&
+                  src.mapping().required_span_size() == 1;
+    };
+    md::core::detail::with_safe_ios<true, md::AliasMode::AUTO>(
+        std::integer_sequence<bool, true, false>{}, inspect, repeated, out);
+    static_cast<void>(md::add(repeated, 1, out, mask));
+    return compact && out(0, 0) == 2 && out(0, 1) == 9 &&
+           out(1, 0) == 2 && out(1, 1) == 2;
+}
+
+TEST(MaskedAlias, SingleRepeatedAddressNeedsOneSnapshotValue) {
+    static_assert(repeated_alias());
+    EXPECT_TRUE(repeated_alias());
+}
+
 constexpr bool custom_mask_once() {
     const int values[]{2, 3}, choices[]{0, 1};
     std::size_t reads = 0, masks = 0;

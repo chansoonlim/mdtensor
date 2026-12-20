@@ -42,8 +42,11 @@ template <extents_c exts_t>
 
     auto out = make_tensor<value_t>(std::forward<exts_t>(exts));
 
-    batch([&](auto &&in, auto &&out) { out = in; }, in_mds,
-          make_reshape_view(out, in_mds.extents()));
+    // The destination owns fresh storage. Even an opaque input accessor
+    // can be read directly without staging a second copy of the tensor.
+    batch<Backend::NATIVE, AliasMode::NO_ALIAS>(
+        [](auto &&in, auto &&out) { out = in; }, in_mds,
+        make_reshape_view(out, in_mds.extents()));
 
     return out;
 }

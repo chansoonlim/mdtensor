@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "../../core/base/checked_cast.hpp"
+#include "../../core/base/floating.hpp"
 #include "../../math/add.hpp"
 #include "../../math/multiply.hpp"
 #include "float_result.hpp"
@@ -108,21 +109,6 @@ template <class T>
 inline constexpr bool binary64_product =
     std::numeric_limits<T>::is_iec559 && sizeof(T) == 8 &&
     std::numeric_limits<T>::digits == 53;
-
-// The process that linked the application may enable DAZ or FTZ even
-// when this translation unit used ordinary math flags. Select once per
-// contraction, never change the caller's mode. Elsewhere use the portable
-// path without assuming that the active mode supports gradual underflow.
-constexpr bool protect_product_range() {
-    if (std::is_constant_evaluated())
-        return false;
-#if defined(__SSE__) && (defined(__i386__) || defined(__x86_64__)) && \
-    (defined(__GNUC__) || defined(__clang__))
-    return (__builtin_ia32_stmxcsr() & ((1u << 6) | (1u << 15))) != 0;
-#else
-    return true;
-#endif
-}
 
 // Convert an accessor proxy to its declared element type before any
 // dtype change. Converting the proxy straight to the calculation type
@@ -608,7 +594,7 @@ constexpr T contract_impl(Index n, const auto &x, const auto &y) {
 template <class T, class Out = T, class Index>
 constexpr auto contract(Index n, const auto &x, const auto &y) {
     if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
-        if (protect_product_range())
+        if (core::detail::protect_subnormals())
             return product_result<Out>(contract_impl<T, true>(n, x, y));
     }
     return product_result<Out>(contract_impl<T, false>(n, x, y));

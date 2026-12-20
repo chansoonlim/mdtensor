@@ -22,6 +22,7 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/creation/ones.hpp"
+#include "mdtensor/linalg/norm.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
 #include "mdtensor/math/nanmax.hpp"
@@ -182,4 +183,86 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
     EXPECT_EQ(regions.load(), 0u);
     for (int i = 0; i < 8; ++i)
         EXPECT_EQ(out(0, i), 16.f);
+}
+
+namespace {
+// A read or write can have observable effects. Never invoke it inside a team,
+// even when a caller explicitly requests OpenMP or promises disjoint storage.
+template <class T> struct OrderedAccess {
+    using element_type = T;
+    using data_handle_type = T *;
+    using reference = std::conditional_t<std::is_const_v<T>,
+                                         std::remove_const_t<T>, T &>;
+    using offset_policy = OrderedAccess;
+
+    bool fail = false;
+
+    reference access(T *p, std::size_t i) const {
+        if (fail && i == 0)
+            throw std::runtime_error("reader");
+        return p[i];
+    }
+    T *offset(T *p, std::size_t i) const { return p + i; }
+};
+
+template <class T, class E>
+auto ordered(T *p, E shape, bool fail = false) {
+    using V = md::mdspan<T, E, md::core::stdex::layout_right, OrderedAccess<T>>;
+    return V(p, typename V::mapping_type(shape), OrderedAccess<T>{fail});
+}
+} // namespace
+
+TEST(NumericReduction, CustomFloatingOperandsStayOrdered) {
+    constexpr md::extents<std::size_t, 8, 2> shape;
+    constexpr md::extents<std::size_t, 8> rows;
+    constexpr auto last = md::axes<1>{};
+    const auto x = md::ones<float>(shape);
+    const auto mask = md::ones<bool>(shape);
+    const auto seed = md::ones<float>(rows);
+    auto out = md::ones<float>(rows);
+    const auto input = ordered(x.data(), shape);
+    const auto dst = ordered(out.data(), rows);
+
+    regions = 0;
+    const auto y = md::sum<void, false, backend>(input, last);
+    EXPECT_EQ(y(7), 2.f);
+    static_cast<void>(md::sum<void, false, backend>(
+        x, last, md::noalias(out), ordered(seed.data(), rows)));
+    EXPECT_EQ(out(7), 3.f);
+    static_cast<void>(md::sum<void, false, backend>(
+        x, last, md::noalias(out), 2.f, ordered(mask.data(), shape)));
+    EXPECT_EQ(out(7), 4.f);
+    static_cast<void>(md::sum<void, false, backend>(x, last, dst));
+    EXPECT_EQ(out(7), 2.f);
+    static_cast<void>(md::sum<void, false, backend>(x, last, dst, 7.f, false));
+    EXPECT_EQ(out(7), 7.f);
+    ASSERT_EQ(regions.load(), 0u);
+    EXPECT_THROW(static_cast<void>(md::sum<void, false, backend>(
+                     ordered(x.data(), shape, true), last, md::noalias(out))),
+                 std::runtime_error);
+    EXPECT_EQ(regions.load(), 0u);
+}
+
+TEST(NumericReduction, VectorBatchesKeepUserAccessOnCaller) {
+    constexpr md::extents<std::size_t, 8, 1> shape;
+    constexpr md::extents<std::size_t, 8> rows;
+    const auto x = md::ones<float>(shape);
+    auto out = md::ones<float>(rows);
+
+    regions = 0;
+    const auto direct = md::linalg::norm<void, backend>(x);
+    EXPECT_EQ(direct(7), 1.f);
+    EXPECT_EQ(regions.load(), 1u);
+
+    regions = 0;
+    const auto y = md::linalg::norm<void, backend>(ordered(x.data(), shape));
+    EXPECT_EQ(y(7), 1.f);
+    static_cast<void>(md::linalg::norm<void, backend>(
+        x, ordered(out.data(), rows)));
+    EXPECT_EQ(out(7), 1.f);
+    ASSERT_EQ(regions.load(), 0u);
+    EXPECT_THROW(static_cast<void>(md::linalg::norm<void, backend>(
+                     ordered(x.data(), shape, true), md::noalias(out))),
+                 std::runtime_error);
+    EXPECT_EQ(regions.load(), 0u);
 }

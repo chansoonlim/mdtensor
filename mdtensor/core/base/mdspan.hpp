@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include "checked_cast.hpp"
 #include "extents.hpp"
+#include "floating.hpp"
 #include "type/type.hpp"
 
 namespace mdtensor::core {
@@ -94,7 +96,23 @@ template <typename Accessor> struct read_only_accessor {
         : base(a.base) {}
 
     constexpr reference access(data_handle_type p, std::size_t i) const {
-        return base.access(p, i);
+        // A wider arithmetic return type can need narrowing even for a
+        // read. Keep representable tiny values and reject invalid integer
+        // conversions before they reach the kernel or its alias snapshot.
+        using source = std::remove_cvref_t<typename Accessor::reference>;
+        if constexpr (std::floating_point<source> &&
+                      std::is_arithmetic_v<reference> &&
+                      !std::same_as<source, reference>) {
+            const auto value = base.access(p, i);
+            if constexpr (std::same_as<reference, bool>)
+                return truth(value);
+            else if constexpr (std::integral<reference>)
+                return checked_integer_cast<reference>(value);
+            else
+                return fp_cast<reference>(value);
+        } else {
+            return base.access(p, i);
+        }
     }
 
     constexpr auto offset(data_handle_type p, std::size_t i) const {

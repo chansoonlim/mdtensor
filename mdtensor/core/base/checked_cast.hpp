@@ -76,4 +76,35 @@ template <std::integral I, std::floating_point F>
     return static_cast<I>(value);
 }
 
+// Explicit copies truncate first, then keep the low bits. Converting an
+// out-of-range floating value directly to an integer would be undefined.
+template <std::integral I, std::floating_point F>
+    requires(!std::same_as<I, bool>)
+[[nodiscard]] constexpr I modular_integer_cast(F x) {
+    if (integer_castable<I>(x))
+        return static_cast<I>(x);
+    if (!is_finite_value(x))
+        throw std::invalid_argument("Nonfinite integer conversion");
+
+    using U = std::make_unsigned_t<I>;
+    constexpr F modulus = integer_limit_v<U, F>;
+    F r = x < 0 ? -x : x;
+    if (r >= modulus) {
+        // Binary scaling is exact. When the ulp reaches the modulus,
+        // every representable value is already a multiple of it.
+        F step = modulus;
+        for (int i = 1; step <= r / 2; ++i) {
+            if (i >= std::numeric_limits<F>::digits)
+                return I{0};
+            step *= 2;
+        }
+        for (; step >= modulus; step /= 2) {
+            if (r >= step)
+                r -= step;
+        }
+    }
+    const U low = static_cast<U>(r);
+    return static_cast<I>(x < 0 ? U{0} - low : low);
+}
+
 } // namespace mdtensor::core

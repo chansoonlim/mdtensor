@@ -19,7 +19,7 @@
 namespace mdtensor {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t, bool protect = true>
 constexpr void
 add_ufunc(const core::arithmetic_c auto &in1,
           const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
@@ -28,8 +28,8 @@ add_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
+    const auto in1_casted = core::detail::fp_cast<calc_t>(in1);
+    const auto in2_casted = core::detail::fp_cast<calc_t>(in2);
 
     if constexpr (core::bool_c<calc_t>) {
         out = in1_casted || in2_casted;
@@ -40,8 +40,10 @@ add_ufunc(const core::arithmetic_c auto &in1,
         out = static_cast<calc_t>(static_cast<sum_t>(in1_casted) +
                                   static_cast<sum_t>(in2_casted));
 
+    } else if constexpr (!protect) {
+        out = in1_casted + in2_casted;
     } else {
-        out = static_cast<calc_t>(in1_casted + in2_casted);
+        out = core::detail::fp_sum(in1_casted, in2_casted);
     }
 }
 
@@ -62,7 +64,9 @@ template <core::ufunc_dtype_c dtype = void,
 {
     using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
     return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::add_ufunc<calc_t>(elems...); },
+        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
+            ufunc::add_ufunc<calc_t, protect>(xs...);
+        }),
         std::forward<out_t>(out), where, in1, in2);
 }
 

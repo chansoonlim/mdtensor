@@ -19,6 +19,31 @@
 
 #include "static_assert.hpp"
 
+namespace md_test {
+
+// Test each independent x86 DAZ/FTZ combination.
+// Use volatile input loads inside the callback to exercise runtime arithmetic.
+template <class Check> void for_each_denormal_mode(Check check) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    struct Restore {
+        unsigned saved = __builtin_ia32_stmxcsr();
+        ~Restore() { __builtin_ia32_ldmxcsr(saved); }
+    } state;
+    constexpr unsigned daz = 1u << 6;
+    constexpr unsigned ftz = 1u << 15;
+    for (unsigned mode : {0u, daz, ftz, daz | ftz}) {
+        SCOPED_TRACE(mode);
+        __builtin_ia32_ldmxcsr((state.saved & ~(daz | ftz)) | mode);
+        check();
+        EXPECT_EQ(__builtin_ia32_stmxcsr() & (daz | ftz), mode);
+    }
+#else
+    check();
+#endif
+}
+
+} // namespace md_test
+
 namespace md_test::detail {
 
 template <std::size_t N>

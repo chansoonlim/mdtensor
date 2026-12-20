@@ -26,7 +26,7 @@ logical_not_ufunc(const core::arithmetic_c auto &in,
         return;
     }
 
-    out = !static_cast<bool>(in);
+    out = !core::detail::truth(in);
 }
 
 } // namespace ufunc

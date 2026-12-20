@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <limits>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -119,4 +121,23 @@ TEST(compile_time, 3) {
     constexpr md::tensor<value_t, md::extents<index_t, 2, 2, 3>> expected{
         {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255}};
     STATIC_ASSERT_MD_EQ(z, expected);
+}
+
+TEST(FullLike, IntegralNarrowingAndLeadingSingletons) {
+    // NumPy 2.3.5 full_like(int8, float64(200.25)) returns -56.
+    using E = md::extents<std::size_t, 3>;
+    constexpr md::tensor<std::int8_t, E> base{{1, 2, 3}};
+    constexpr md::tensor<double, md::extents<std::size_t, 1, 1, 3>> row{
+        {200.25, -129.9, -2.5}};
+    constexpr auto x = md::full_like(base, row);
+    static_assert(x(0) == -56 && x(1) == 127 && x(2) == -2);
+    static_assert(x.static_extent(0) == 3);
+    double v = 200.25;
+    EXPECT_MD_EQ(md::full_like(base, v), -56);
+    md::tensor<double, E> dst{{1, 2, 3}};
+    EXPECT_THROW(static_cast<void>(md::full_like(
+                     base, std::numeric_limits<double>::quiet_NaN(), dst)),
+                 std::invalid_argument);
+    EXPECT_EQ(dst(0), 1.);
+    EXPECT_EQ(dst(2), 3.);
 }

@@ -28,8 +28,8 @@ minimum_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
+    const auto in1_casted = core::detail::fp_cast<calc_t>(in1);
+    const auto in2_casted = core::detail::fp_cast<calc_t>(in2);
 
     // Propagate a NaN from either side. Equal values use the second
     // operand so the sign of zero follows the NumPy element-wise loop.
@@ -43,7 +43,9 @@ minimum_ufunc(const core::arithmetic_c auto &in1,
             return;
         }
     }
-    out = in1_casted < in2_casted ? in1_casted : in2_casted;
+    out = core::cmp_less(in1_casted, in2_casted)
+              ? in1_casted
+              : in2_casted;
 }
 
 } // namespace ufunc

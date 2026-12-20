@@ -120,3 +120,41 @@ TEST(FullDtype, CastsToRequestedTypeBeforeWiderOutput) {
     EXPECT_EQ(out(0), 16777216.);
     EXPECT_EQ(out(1), 16777216.);
 }
+
+namespace {
+struct CountedValue {
+    using element_type = const int;
+    using reference = int;
+    using data_handle_type = const int *;
+    using offset_policy = CountedValue;
+    int *reads;
+    int access(data_handle_type p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(FullShape, SourceSingletonsAndValidationBeforeAccess) {
+    // NumPy 2.3.5 full((3,), [[1,2,3]]) gives [1,2,3].
+    int data[]{1, 2, 3, 4};
+    const md::mdspan<const int, md::dims<2>> row(data, 1, 3);
+    const md::mdspan<int, md::dims<1>> out(data + 1, 3);
+    static_cast<void>(md::full(3, row, out));
+    EXPECT_EQ(data[1], 1);
+    EXPECT_EQ(data[2], 2);
+    EXPECT_EQ(data[3], 3);
+
+    using E = md::dims<1>;
+    using L = md::core::stdex::layout_right;
+    using View = md::mdspan<const int, E, L, CountedValue>;
+    int reads = 0;
+    const View two(data, L::mapping<E>(E{2}), CountedValue{&reads});
+    const View one(data, L::mapping<E>(E{1}), CountedValue{&reads});
+    EXPECT_THROW(static_cast<void>(md::full(3, two, out)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::full(3, two)), std::invalid_argument);
+    const md::mdspan<int, E> empty(data, 0);
+    static_cast<void>(md::full(0, one, empty));
+    EXPECT_EQ(reads, 0);
+}

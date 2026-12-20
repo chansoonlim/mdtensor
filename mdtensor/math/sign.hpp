@@ -90,7 +90,7 @@ template <typename dtype = detail::default_sign_dtype,
                           !(core::floating_c<decltype(x)> &&
                             core::integral_c<calc_t>)) {
                 if (core::detail::where_enabled(mask)) {
-                    ufunc::sign_ufunc<calc_t>(static_cast<calc_t>(x), dst,
+                    ufunc::sign_ufunc<calc_t>(core::detail::fp_cast<calc_t>(x), dst,
                                               std::nullopt);
                 }
             } else {

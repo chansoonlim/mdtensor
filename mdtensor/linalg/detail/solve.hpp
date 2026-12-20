@@ -281,25 +281,32 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
             trial(i).value *= scale;
         if (verify())
             return true;
-        // Use each column's largest share of an absolute row sum.
-        // This is independent of row scaling and pivot order. A
-        // Jacobi step with slack for the guard expands the common
-        // radius where off-diagonal mass would consume it.
-        for (index_t j = 0; j < n; ++j)
-            trial(j).value = 0;
-        for (index_t i = 0; i < n; ++i) {
-            double mass = 0;
+        // Equilibrate absolute row sums. The largest share of each
+        // column detects isolated scalings in dense blocks. Summing
+        // the shares also accounts for multiple sparse neighbours.
+        const auto shares = [&](bool peak) {
             for (index_t j = 0; j < n; ++j)
-                mass += magnitude(static_cast<double>(entry(i, j)));
-            if (mass == 0)
-                return false;
-            for (index_t j = 0; j < n; ++j) {
-                const double v = magnitude(static_cast<double>(entry(i, j)));
-                const double share = v / mass;
-                if (share > trial(j).value)
-                    trial(j).value = share;
+                trial(j).value = 0;
+            for (index_t i = 0; i < n; ++i) {
+                double mass = 0;
+                for (index_t j = 0; j < n; ++j)
+                    mass += magnitude(static_cast<double>(entry(i, j)));
+                if (mass == 0)
+                    return false;
+                for (index_t j = 0; j < n; ++j) {
+                    const double a = entry(i, j);
+                    const auto share = magnitude(a) / mass;
+                    auto &v = trial(j).value;
+                    if (!peak)
+                        v += share;
+                    else if (share > v)
+                        v = share;
+                }
             }
-        }
+            return true;
+        };
+        if (!shares(true))
+            return false;
         // Several columns can require larger radii at once. First
         // move all radii together, including those below the common
         // radius. Retain one equal share per column to keep even
@@ -332,6 +339,57 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
             const auto x = magnitude(static_cast<double>(trial(i).bound));
             trial(i).value =
                 std::max(radius, ratio * (radius + 16 * guard * x));
+        }
+        if (verify())
+            return true;
+        // Inverse column sums give row-scale invariant radii.
+        // A bounded number of in-place sweeps raises the largest term
+        // in each weak row. This is only a proposal: require strict
+        // dominance and distinct columns in the original equations.
+        if (!shares(false))
+            return false;
+        scale = std::numeric_limits<double>::max();
+        for (index_t j = 0; j < n; ++j) {
+            const auto x = magnitude(static_cast<double>(trial(j).bound));
+            const double share = trial(j).value;
+            if (share == 0)
+                return false;
+            scale = std::min(scale, (float_midpoint_gap(x) / 4) * share);
+        }
+        if (scale == 0)
+            return false;
+        for (index_t j = 0; j < n; ++j)
+            trial(j).value = scale / trial(j).value;
+        for (int sweep = 0; sweep < 4; ++sweep) {
+            bool changed = false;
+            for (index_t i = 0; i < n; ++i) {
+                index_t col = 0;
+                double largest = 0, sum = 0;
+                for (index_t j = 0; j < n; ++j) {
+                    const double a = entry(i, j);
+                    const double w = trial(j).value;
+                    const auto v = magnitude(a * w);
+                    sum += v;
+                    if (v > largest) {
+                        largest = v;
+                        col = j;
+                    }
+                }
+                if (2 * largest <= sum) {
+                    // Aim just beyond equality to leave room for
+                    // residuals. This sweep can only enlarge radii.
+                    auto &t = trial(col);
+                    if (largest == 0)
+                        return false;
+                    t.value *= (1 + 0x1p-6) * ((sum - largest) / largest);
+                    if (!same_float_rounding(static_cast<double>(t.bound),
+                                             static_cast<double>(t.value)))
+                        return false;
+                    changed = true;
+                }
+            }
+            if (!changed)
+                break;
         }
     }
     return verify();
@@ -1159,7 +1217,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     // directly against the original equations. Keep the ordinary column
     // path and every unresolved retry independent of this proposal.
     const auto certify_mixed = [&](col_t col) {
-        const auto *data = rows.data();
+        auto *data = rows.data();
         double lo = std::numeric_limits<double>::max(), hi = 0;
         for (index_t i = 0; i < n; ++i) {
             const auto mag = magnitude(static_cast<double>(data[i].value));
@@ -1169,23 +1227,38 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         const double cutoff = float_roundoff * hi;
         if (!(lo > 0x1p-126 && hi < 0x1p126 && lo <= cutoff))
             return false;
-        // Give every smaller component four times the relative slack
-        // of a peak, including tails just above the screening cutoff.
-        // Equal relative weights cannot prove strict dominance in a
-        // homogeneous row. Verify all proposed intervals below.
+        // Give smaller components extra relative slack. In a homogeneous
+        // row equal relative weights cannot prove strict dominance.
+        // A second tier of tails (e.g. d^2 in a star inverse) needs
+        // slack relative to the first tier too. Increase it with the
+        // exponent drop past the screening cutoff. Check every row
+        // against the original RHS, even if its scaled entries are mixed.
         const double guard = float_tail_guard(n);
+        // Compute each radius once. Borrow the unit row weights as in
+        // tail_cutoff(), retaining the unrounded solution in place.
+        for (index_t j = 0; j < n; ++j) {
+            const auto mag = magnitude(data[j].value);
+            double units = mag < hi ? 32 : 8;
+            if (mag < cutoff) {
+                const auto exponent = [](double v) {
+                    return std::bit_cast<std::uint64_t>(v) >> 52;
+                };
+                units += 4 * (exponent(cutoff) - exponent(mag));
+            }
+            data[j].weight = mag * (units * guard);
+        }
         const auto trial = [&](index_t j) {
-            const double x = data[j].value;
-            const auto mag = magnitude(x);
-            const double weight = mag * ((mag < hi ? 32 : 8) * guard);
-            return correction{weight, x};
+            return correction{data[j].weight, data[j].value};
         };
-        return verify_float_tail<false>(
+        const bool certified = verify_float_tail<false>(
             n, trial,
             [&](index_t i, index_t j) {
                 return input(a(data[i].source, variable(j)));
             },
             [&](index_t i) { return input(rhs(data[i].source, col)); });
+        for (index_t j = 0; j < n; ++j)
+            data[j].weight = 1;
+        return certified;
     };
     // A signed basis vector can be certified in linear time: its
     // corresponding signed matrix column must equal the original RHS.
@@ -2192,8 +2265,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             const bool mixed_rhs = smallest <= float_roundoff * largest;
             bool mixed = mixed_rows != 0 || mixed_rhs;
             if constexpr (check && std::same_as<Calc, float> && !wide_rhs) {
-                if (mixed_rows && !mixed_rhs && !growth && !sensitive &&
-                    !tiny && n > cap && certify_mixed(col))
+                if (mixed_rows && !growth && !sensitive && !tiny &&
+                    n > cap && certify_mixed(col))
                     return true;
             }
             smallest = std::numeric_limits<T>::max();
@@ -2256,7 +2329,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         if (correct_if_needed(col, require_exact))
                             return !growth || verify(col, factor);
                     }
-                    if (normal && !growth && !mixed) {
+                    if (normal && !growth && !mixed_rhs) {
                         auto &trial = workspace();
                         if (certify_float_tail(
                                 lu, rows, trial,
@@ -2322,11 +2395,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                             needs_correction = false;
                         else if (active_mixed) {
                             // A mixed block may have a non-representable
-                            // solution. Preserve its full retry. Reuse the
-                            // other blocks only if no other warning applies
-                            // and the original column passes verification
-                            // without any changes to its values.
-                            if (!needs_correction && !growth && n > cap &&
+                            // solution. Preserve its full retry. Resolve
+                            // warnings in independent uniform blocks just
+                            // as for a normal column, then verify every
+                            // equation without further refinement.
+                            if (!growth && n > cap &&
+                                (!needs_correction ||
+                                 correct_if_needed(col, false)) &&
                                 verify(col, factor, false))
                                 mixed_only |= 1u << pending;
                             return true;

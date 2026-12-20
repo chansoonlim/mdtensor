@@ -34,29 +34,55 @@ if [[ $CI_HEADERS == single ]]; then
     args+=(--config=single-header)
 fi
 
-# On stabilization pushes, keep the same toolchain and cache keys as
-# main. Static assertions compile at the normal GCC constexpr limit.
+# Keep the arithmetic probes isolated from third-party code and enable
+# float-cast checks explicitly (GCC's undefined group does not include them).
+casts=(
+    //tests/creation/{copy,full,full_like}:main
+    //tests/manipulation/{copyto,concatenate}:main //tests/util/fill:main
+)
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
+        '--per_file_copt=tests/.*[.]cpp$@-fsanitize=float-cast-overflow,-fsanitize=signed-integer-overflow,-fno-sanitize-recover=all' \
+        --linkopt=-fsanitize=float-cast-overflow --linkopt=-fsanitize=signed-integer-overflow \
+        "${casts[@]}" //tests/core/shape_range:main
+fi
+
+# Compare the same numerical cases with and without relaxed arithmetic.
+# The tests switch DAZ and FTZ independently where supported.
+numeric=(
+    //tests/linalg/{contracts,inv,solve,lu,norm}:main //tests/linalg/solve:retries
+    //tests/math/{denormal,divide,reduction_contract}:main
+)
+parallel=(
+    --cxxopt=-fopenmp --linkopt=-fopenmp
+    --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE
+)
+
+# On stabilization pushes, use the same toolchain and cache keys as main.
+# Static assertions compile at the normal GCC constexpr limit.
 if [[ ${CI_SUITE:-full} == stabilize ]]; then
-    numeric=(
-        //tests/linalg/{contracts,inv,solve}:main //tests/linalg/solve:retries
-        //tests/math/{divide,reduction_contract}:main
-    )
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
         "${numeric[@]}" //tests/core/{elementwise,masked_alias}:main \
-        //tests/logic/array_equiv:main //tests/manipulation/copyto:main \
-        //tests/random/{randint,uniform}:main
-    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
-        --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
+        //tests/logic/{array_equiv,array_equal,isclose,allclose}:main \
+        //tests/random/{randint,uniform}:main //tests/math/sum:main \
         --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
-        "${numeric[@]}" //tests/core/masked_alias:main
-    add=(math/add math/add/raw/none math/add/raw/cpump)
-    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
-        //benchmarks/math/add:main //benchmarks/math/add/raw/{none,cpump}:main
-    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks "${add[@]}"
+        //tests/math/reduction_contract:regions //tests/core/alias:allocations
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
+        --config=fastmath "${parallel[@]}" "${numeric[@]}" \
+        //tests/core/{elementwise,masked_alias}:main //tests/math/sum:main
+    paths=(math/add math/add/raw/none math/add/raw/cpump linalg/solve linalg/lu linalg/norm)
+    targets=()
+    for path in "${paths[@]}"; do targets+=("//benchmarks/$path:main"); done
+    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" "${targets[@]}"
+    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks "${paths[@]}"
     exit 0
 fi
 
 bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
+
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" //tests/core/alias:allocations
+fi
 
 # Check the full benchmark matrix once. The single-header job also builds
 # examples with only the exported root header on its include path.
@@ -75,8 +101,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
-        -c opt --cxxopt=-fopenmp --linkopt=-fopenmp \
-        --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
+        -c opt "${parallel[@]}" \
         //tests/core/{alias,elementwise}:main \
         //tests/linalg/{alias,dot,matmul,norm}:main \
         //tests/logic/{all,any,boolean_reduction}:main \
@@ -85,12 +110,10 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/math/{reduce_alias,sum}:main
 
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
-        --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
-        --test_env=OMP_NUM_THREADS=4 \
+        --config=fastmath "${parallel[@]}" "${numeric[@]}" \
         //tests/common:main //tests/core/shape_range:main \
         //tests/creation/{arange,eye,linspace}:main \
-        //tests/linalg/{cholesky,contracts,inv,solve}:main //tests/linalg/solve:retries \
-        //tests/math/{divide,reduction_contract}:main //tests/core/masked_alias:main
+        //tests/linalg/cholesky:main //tests/math/sum:main //tests/core/masked_alias:main
 fi
 
 # Build from a separate module so the library cannot rely on its dev deps.
@@ -128,10 +151,10 @@ fi
 # Limit code generation flags to the tests so dependency caches stay shared.
 if [[ $CI_MODE == opt && $CI_HEADERS == modular ]] &&
     grep -qw fma /proc/cpuinfo; then
-    sources='tests/(creation/(arange|linspace)|linalg/(contracts|solve))/main[.]cpp$'
+    sources='tests/(creation/(arange|linspace)|linalg/(contracts|solve|lu|norm)|math/denormal)/main[.]cpp$'
     for contract in fast off; do
         bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" \
             "--per_file_copt=${sources}@-O3,-mfma,-ffp-contract=$contract" \
-            //tests/creation/{arange,linspace}:main //tests/linalg/{contracts,solve}:main
+            //tests/creation/{arange,linspace}:main //tests/linalg/{contracts,solve,lu,norm}:main //tests/math/denormal:main
     done
 fi

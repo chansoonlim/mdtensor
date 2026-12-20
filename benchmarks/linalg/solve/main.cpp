@@ -18,14 +18,29 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-enum class Case { single, multi, dense, tridiagonal };
+enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks };
 
 template <Case kind> struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
-    static constexpr auto suffix = kind == Case::single  ? "/single_rhs"
-                                   : kind == Case::multi ? "/multi_rhs"
-                                   : kind == Case::dense ? "/dense_control"
-                                                         : "/tridiagonal";
+    static constexpr auto suffix = [] {
+        switch (kind) {
+        case Case::single: return "/single_rhs";
+        case Case::multi: return "/multi_rhs";
+        case Case::dense: return "/dense_control";
+        case Case::tridiagonal: return "/tridiagonal";
+        case Case::mixed: return "/mixed_rhs";
+        case Case::scaled: return "/scaled_columns";
+        case Case::blocks: return "/independent_blocks";
+        }
+    }();
+
+    static constexpr auto order(std::size_t n) {
+        // Reserve the last two equations for a sensitive independent block.
+        return kind == Case::blocks && n >= 2 ? n - 2 : n;
+    }
+
+    static constexpr long double d = 0x1p-24L;
+    static constexpr long double b_off = 0x1p-27L;
 
     static constexpr auto kernel(std::size_t n) {
         return n == 1 ? "kernel=diagonal" : "kernel=lu";
@@ -34,21 +49,29 @@ template <Case kind> struct Target {
     template <typename T>
     static void validate(const auto &a, const auto &b, const auto &x,
                          std::size_t n, std::size_t k) {
-        // These systems have condition number at most 3 in the infinity
-        // norm. Allow roundoff to grow with the substitution length, but
-        // keep a fixed bound for the three-term tridiagonal equations.
+        // Compare each component with its analytic solution. The small
+        // mixed-RHS components require a relative bound even near zero.
         constexpr bool banded = kind == Case::tridiagonal;
         const auto steps = banded ? 16.L : std::max(16.L, 2.L * n + 1);
         const auto tolerance = steps * std::numeric_limits<T>::epsilon();
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = 0; j < k; ++j) {
                 const auto value = x(i, j);
-                if (!md::core::is_finite_value(value) || std::abs(value) > 1)
+                if (!md::core::is_finite_value(value) ||
+                    (kind != Case::mixed && std::abs(value) > 1))
                     throw std::runtime_error("solve result out of range");
-                if constexpr (!banded) {
-                    const auto expected = kind == Case::dense
-                                              ? 2 * (i == j) - 1
-                                              : (i == j) - (i == (j + 1) % n);
+                if constexpr (kind == Case::mixed) {
+                    // A=(1-d)I+dJ, B=(1-b)I+bJ, where every entry of J is 1.
+                    const auto off = (b_off - d) / ((1 - d) * (1 + (n - 1) * d));
+                    const auto want = off + (i == j ? (1 - b_off) / (1 - d) : 0);
+                    if (!(std::abs(value - want) <= tolerance * std::abs(want)))
+                        throw std::runtime_error("solve mixed RHS mismatch");
+                } else if constexpr (!banded) {
+                    int expected = 2 * (i == j) - 1;
+                    if constexpr (kind == Case::single || kind == Case::multi)
+                        expected = (i == j) - (i == (j + 1) % n);
+                    if (i >= order(n))
+                        expected = i == order(n) ? 3 : -3;
                     if (!(std::abs(3.L * value - expected) <= tolerance))
                         throw std::runtime_error("solve forward check failed");
                 }
@@ -98,6 +121,20 @@ template <Case kind> struct Target {
             for (std::size_t j = 0; j < n; ++j) {
                 if constexpr (kind == Case::tridiagonal) {
                     a(i, j) = i == j ? 4 : i + 1 == j || j + 1 == i ? -1 : 0;
+                } else if constexpr (kind == Case::mixed) {
+                    a(i, j) = i == j ? 1 : d;
+                } else if constexpr (kind == Case::scaled || kind == Case::blocks) {
+                    // 3TC with T=tridiag(1,17/8,1) and periodic column scales.
+                    if (i < order(n) && j < order(n)) {
+                        const auto t = i == j ? T{2.125}
+                                      : i + 1 == j || j + 1 == i ? T{1} : T{0};
+                        a(i, j) = 3 * t * (j % 3 ? T{0.75} : T{1});
+                    } else if (i >= order(n) && j >= order(n)) {
+                        a(i, j) = i + 1 == n && j + 1 == n ? 1 - d : 1;
+                    } else {
+                        a(i, j) = 0;
+                    }
+                    sum += a(i, j);
                 } else {
                     const auto r = (31 * i + 29 * j + 5 * i * j) % 13;
                     a(i, j) = i == j ? 6 * T(n) : r < 6 ? 3 : -3;
@@ -107,7 +144,11 @@ template <Case kind> struct Target {
             for (std::size_t j = 0; j < k; ++j) {
                 if constexpr (kind == Case::tridiagonal)
                     b(i, j) = i == j;
-                else if constexpr (kind == Case::dense)
+                else if constexpr (kind == Case::mixed)
+                    b(i, j) = i == j ? 1 : b_off;
+                else if (i >= order(n))
+                    b(i, j) = i == order(n) ? 0 : d;
+                else if constexpr (kind != Case::single && kind != Case::multi)
                     b(i, j) = (2 * a(i, j) - sum) / 3;
                 else
                     b(i, j) = (a(i, j) - a(i, (j + 1) % n)) / 3;
@@ -138,6 +179,8 @@ int main(int argc, char **argv) {
     settings.defaults.range_end = 64;
 
     return benchmarking::run<Target<Case::single>, Target<Case::multi>,
-                             Target<Case::dense>, Target<Case::tridiagonal>>(
+                             Target<Case::dense>, Target<Case::tridiagonal>,
+                             Target<Case::mixed>, Target<Case::scaled>,
+                             Target<Case::blocks>>(
         argc, argv, std::move(settings));
 }

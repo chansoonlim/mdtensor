@@ -27,7 +27,9 @@ tan_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    out = std::tan(static_cast<calc_t>(in));
+    const auto x = core::detail::fp_cast<calc_t>(in);
+    // For a subnormal argument the cubic correction is below half an ulp.
+    out = core::detail::subnormal(x) ? x : std::tan(x);
 }
 
 } // namespace ufunc

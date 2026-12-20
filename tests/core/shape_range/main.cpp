@@ -26,6 +26,8 @@
 #else
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/manipulation/concatenate.hpp"
+#include "mdtensor/manipulation/reshape.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
 #include "mdtensor/math/add.hpp"
 #endif
 
@@ -227,6 +229,69 @@ TEST(ShapeRange, LogicalSizeExcludesPaddingAndSpareStorage) {
 }
 
 namespace ex = md::core::stdex;
+
+TEST(ShapeRange, EmptyDenseSpanChecksForwardArithmetic) {
+    using E = md::dims<3, std::int32_t>;
+    using Right = md::tensor<int, E>;
+    using Fixed = md::tensor<int, md::extents<std::int32_t, 50000, 50000, 0>>;
+    using Left = md::core::mdarray<int, E, ex::layout_left>;
+    using Padded = md::core::mdarray<int, E, ex::layout_right_padded<8>>;
+    // The suffix products all fit, but Kokkos evaluates the prefix first.
+    EXPECT_THROW(static_cast<void>(Right(50000, 50000, 0)), std::length_error);
+    EXPECT_THROW(static_cast<void>(Fixed{}), std::length_error);
+    EXPECT_THROW(static_cast<void>(Padded(50000, 50000, 0)), std::length_error);
+    std::vector<int> storage{42};
+    EXPECT_THROW(static_cast<void>(Right(E{50000, 50000, 0},
+                                         std::move(storage))),
+                 std::length_error);
+    ASSERT_EQ(storage.size(), 1u);
+    EXPECT_EQ(storage.front(), 42);
+    const Right x(50000, 0, 50000);
+    EXPECT_THROW(static_cast<void>(md::reshape(x, E{50000, 50000, 0})),
+                 std::length_error);
+    static_assert(Left(0, 50000, 50000).mapping().required_span_size() == 0);
+    static_assert(Right(46340, 46340, 0).mapping().required_span_size() == 0);
+
+    // Small integers promote to int, then narrow after each multiplication.
+    using Narrow = md::tensor<int, md::dims<4, std::uint16_t>>;
+    static_assert(Narrow(256, 256, 65535, 0).mapping().required_span_size() == 0);
+    if constexpr (std::numeric_limits<int>::digits == 31) {
+        EXPECT_THROW(static_cast<void>(Narrow(65535, 65535, 1, 0)),
+                     std::length_error);
+    }
+}
+
+TEST(ShapeRange, EmptyRemappingChecksStridesAndPartialSpan) {
+    using Scalar = md::extents<int>;
+    // A scalar has no strides to query when converting a dense mapping.
+    using Target = md::core::mdarray<int, Scalar, ex::layout_stride>;
+    static_assert(Target(ex::layout_right::mapping<Scalar>{}).size() == 1);
+
+    constexpr md::tensor<int, md::extents<int, 2, 3, 0>> src{};
+    constexpr auto reversed = md::transpose(src);
+    static_assert(reversed.extent(0) == 0 && reversed.stride(0) == 1);
+    static_assert(reversed.stride(1) == 1 && reversed.stride(2) == 3);
+    // Keep separate stride chains when two empty axes change position.
+    const md::tensor<int, md::dims<4, std::int32_t>> split(50000, 0, 50000, 0);
+    const auto t = md::transpose<0, 2, 1, 3>(split);
+    EXPECT_EQ(t.stride(0), 1);
+    EXPECT_EQ(t.stride(1), 1);
+    EXPECT_EQ(t.stride(2), 50000);
+    EXPECT_EQ(t.mapping().required_span_size(), 0);
+    using E = md::dims<3, std::int32_t>;
+    using Strided = md::core::mdarray<int, E, ex::layout_stride>;
+    constexpr auto n = 1'500'000'000;
+    const md::tensor<int, E> a(n, 0, n);
+    EXPECT_THROW(static_cast<void>(md::transpose<0, 2, 1>(a)),
+                 std::length_error);
+    // A legal permutation can still overflow the partial span before
+    // required_span_size reaches the zero axis.
+    const Strided::mapping_type map{E{n, n, 0}, std::array{1, 1, n}};
+    EXPECT_THROW(static_cast<void>(Strided(map)), std::length_error);
+    const auto ok = md::transpose<1, 0, 2>(a);
+    EXPECT_EQ(ok.mapping().required_span_size(), 0);
+    EXPECT_EQ(ok.stride(0), n);
+}
 
 TEST(ShapeRange, ValidatesPaddingBeforeMappingOrTransfer) {
     using Right = md::core::mdarray<int, Small, ex::layout_right_padded<64>>;

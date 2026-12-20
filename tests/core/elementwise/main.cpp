@@ -22,7 +22,11 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/bitwise/bitwise_and.hpp"
+#include "mdtensor/bitwise/bitwise_or.hpp"
 #include "mdtensor/bitwise/left_shift.hpp"
+#include "mdtensor/logic/allclose.hpp"
+#include "mdtensor/logic/array_equiv.hpp"
+#include "mdtensor/logic/less.hpp"
 #include "mdtensor/logic/equal.hpp"
 #include "mdtensor/logic/logical_not.hpp"
 #include "mdtensor/math/absolute.hpp"
@@ -34,6 +38,15 @@
 
 namespace {
 namespace md = mdtensor;
+
+TEST(Elementwise, CharacterPromotionPreservesBothOrders) {
+    constexpr auto a = md::add(char8_t{255}, std::uint8_t{1});
+    constexpr auto b = md::add(std::uint8_t{1}, char8_t{255});
+    static_assert(std::same_as<decltype(a), const int>);
+    static_assert(std::same_as<decltype(b), const int>);
+    static_assert(a == 256 && b == 256);
+}
+
 using Row = md::tensor<int, md::extents<std::size_t, 3>>;
 
 template <typename Out, typename Mask = bool>
@@ -184,6 +197,97 @@ TEST(Elementwise, ReadByValueIsAnInputOnly) {
     int raw[]{1, 2, 3};
     View input{raw, Layout::mapping<E>{}, ByValue{}};
     EXPECT_MD_EQ(md::multiply(input, 2), (Row{{2, 4, 6}}));
+}
+
+template <class T, class Reference, class Storage> struct Reader {
+    using element_type = const T;
+    using reference = Reference;
+    using data_handle_type = const Storage *;
+    using offset_policy = Reader;
+
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return static_cast<reference>(p[i]);
+    }
+    constexpr auto offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+template <class T, class Reference, class Storage, std::size_t N>
+constexpr auto read_as(const Storage (&data)[N]) {
+    using E = md::extents<std::size_t, N>;
+    using Layout = md::core::stdex::layout_right;
+    using Access = Reader<T, Reference, Storage>;
+    using View = md::mdspan<const T, E, Layout, Access>;
+    return View(data, typename View::mapping_type{}, Access{});
+}
+
+template <md::AliasMode mode> constexpr bool compare_as_declared() {
+    // NumPy 2.3.5 compares int64 operands exactly and rounds the float32
+    // subtraction before comparing to the explicit float64 tolerance.
+    constexpr std::int64_t n = std::int64_t{1} << 60;
+    const std::int64_t data[]{n};
+    const auto x = read_as<std::int64_t, double>(data);
+    const float values[]{-1.f};
+    const auto y = read_as<float, double>(values);
+    md::tensor<bool, md::extents<std::size_t, 1>> out{{true}};
+    const auto dst = md::with_alias_mode<mode>(out);
+    static_cast<void>(md::equal(x, n + 1, dst));
+    if (out(0) || !md::less(x, n + 1)(0) || md::array_equiv(x, n + 1))
+        return false;
+    static_cast<void>(md::isclose(y, 0x1p24f, 0., 0x1p24, dst));
+    return out(0) && md::allclose(y, 0x1p24f, 0., 0x1p24);
+}
+
+TEST(Elementwise, ComparisonsKeepDeclaredDtypeAcrossSnapshots) {
+    using A = md::AliasMode;
+    static_assert(compare_as_declared<A::AUTO>());
+    static_assert(compare_as_declared<A::NO_ALIAS>());
+    static_assert(compare_as_declared<A::ALWAYS_COPY>());
+    EXPECT_TRUE(compare_as_declared<A::AUTO>());
+    EXPECT_TRUE(compare_as_declared<A::NO_ALIAS>());
+    EXPECT_TRUE(compare_as_declared<A::ALWAYS_COPY>());
+}
+
+TEST(Elementwise, ConvertWidenedReadsBeforeUsingOrStaging) {
+    volatile double tiny = 0x1p-149;
+    const double data[]{tiny};
+    const auto x = read_as<float, double>(data);
+    md::tensor<float, md::extents<std::size_t, 1>> out{};
+    const auto check = [&](auto &&dst) {
+        static_cast<void>(md::multiply(x, 0x1p127f, dst));
+        EXPECT_EQ(out(0), 0x1p-22f);
+    };
+    check(out);
+    check(md::noalias(out));
+    check(md::always_copy(out));
+
+    const double large[]{0x1p63};
+    const auto invalid = read_as<std::int64_t, double>(large);
+    EXPECT_THROW(static_cast<void>(md::equal(invalid, 0)), std::invalid_argument);
+    EXPECT_NO_THROW(
+        static_cast<void>(md::equal(invalid, 0, std::nullopt, false)));
+#ifdef MDTENSOR_USE_OPENMP
+    EXPECT_THROW(
+        static_cast<void>(md::isclose<md::Backend::OPENMP>(invalid, 0)),
+        std::invalid_argument);
+#endif
+}
+
+struct Proxy {
+    int value;
+    constexpr operator int() const { return value; }
+};
+
+TEST(Elementwise, ArithmeticAndComparisonAcceptProxyReaders) {
+    const int data[]{1, 2, 3};
+    const auto x = read_as<int, Proxy>(data);
+    const Row row{{1, 2, 3}};
+    EXPECT_MD_EQ(md::add(x, row), (Row{{2, 4, 6}}));
+    EXPECT_MD_EQ(md::bitwise_or(x, row), row);
+    EXPECT_TRUE(md::array_equal(x, row));
+    EXPECT_TRUE(md::allclose(x, row));
+    EXPECT_TRUE(md::allclose(row, row, x, x));
 }
 
 TEST(Elementwise, FalseMaskDoesNotReadRankZero) {

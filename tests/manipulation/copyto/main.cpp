@@ -10,7 +10,9 @@
 #include "tests/common/gtest.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -195,3 +197,69 @@ TEST(CopytoDtype, MixedIntegerWidthsDoNotRoundThroughDouble) {
     EXPECT_EQ(dst, static_cast<std::int64_t>(exact));
 }
 } // namespace
+
+namespace {
+struct CountedFloat {
+    using element_type = const double;
+    using reference = double;
+    using data_handle_type = const double *;
+    using offset_policy = CountedFloat;
+    int *reads;
+    double access(data_handle_type p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+
+TEST(CopytoDtype, ValidateSelectedValuesBeforeWriting) {
+    using E = md::extents<std::size_t, 3>;
+    using L = md::core::stdex::layout_right;
+    const double values[]{200.25, std::numeric_limits<double>::infinity(), -2.5};
+    md::tensor<double, E> dst{{9., 9., 9.}};
+    int reads = 0;
+    const md::mdspan<const double, E, L, CountedFloat> src{
+        values, L::mapping<E>{}, CountedFloat{&reads}};
+    EXPECT_THROW(md::copyto<std::int8_t>(dst, src), std::invalid_argument);
+    EXPECT_MD_EQ(dst, 9.);
+    const md::tensor<bool, E> mask{{true, false, true}};
+    reads = 0;
+    md::copyto<std::int8_t>(dst, src, mask);
+    EXPECT_EQ(reads, 2);
+    EXPECT_EQ(dst(0), -56.);
+    EXPECT_EQ(dst(1), 9.);
+    EXPECT_EQ(dst(2), -2.);
+    reads = 0;
+    md::copyto<std::int8_t>(md::noalias(dst), src, mask);
+    EXPECT_EQ(reads, 2);
+    EXPECT_EQ(dst(1), 9.);
+    reads = 0;
+    md::copyto<std::int8_t>(md::always_copy(dst), src, mask);
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(dst(1), 9.);
+    const md::mdspan<const double, E> direct(values);
+#ifdef MDTENSOR_USE_OPENMP
+    EXPECT_THROW((md::copyto<int, md::Backend::OPENMP>(dst, direct)),
+                 std::invalid_argument);
+#else
+    EXPECT_THROW(md::copyto<int>(dst, direct), std::invalid_argument);
+#endif
+    EXPECT_EQ(dst(0), -56.);
+}
+} // namespace
+
+TEST(CopytoDtype, PreserveTinyFloatingIntermediates) {
+    volatile float input = std::numeric_limits<float>::denorm_min();
+    const float tiny = input;
+    double wide = 0.;
+    md::copyto(wide, tiny);
+    EXPECT_EQ(wide, 0x1p-149);
+    volatile double source = 0x1p-149;
+    const double value = source;
+    float narrow = 0.f;
+    md::copyto(narrow, value);
+    EXPECT_EQ(std::bit_cast<std::uint32_t>(narrow), 1u);
+    wide = 0.;
+    md::copyto<float>(wide, value);
+    EXPECT_EQ(wide, 0x1p-149);
+}

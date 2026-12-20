@@ -67,12 +67,8 @@ inline void split_batch(const auto &run, const auto &first,
 #pragma omp parallel
     {
         const std::size_t workers = omp_get_num_threads();
-        const std::size_t id = omp_get_thread_num();
         const auto tasks = split_count<Axes>(first.extents(), workers);
-        const auto chunk = tasks / workers;
-        const auto extra = tasks % workers;
-        const auto begin = id * chunk + std::min(id, extra);
-        const auto end = begin + chunk + (id < extra);
+        const auto [begin, end] = worker_interval(tasks, workers);
         if (begin < end) {
             split_range<Axes>(tasks, begin, end, run, first, rest...);
         }

@@ -56,7 +56,7 @@ constexpr void matvec_float_rows_impl(const auto &a, const auto &b,
 template <int Rows, class Index>
 constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
                                  Index i) {
-    if (protect_product_range())
+    if (core::detail::protect_subnormals())
         matvec_float_rows_impl<Rows, true>(a, b, out, i);
     else
         matvec_float_rows_impl<Rows, false>(a, b, out, i);

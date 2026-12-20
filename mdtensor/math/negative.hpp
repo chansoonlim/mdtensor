@@ -28,7 +28,7 @@ negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    const auto value = static_cast<calc_t>(in);
+    const auto value = core::detail::fp_cast<calc_t>(in);
 
     if constexpr (core::integral_c<calc_t>) {
         using unsigned_t = std::make_unsigned_t<decltype(-value)>;
