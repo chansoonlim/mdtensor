@@ -9,7 +9,9 @@
 
 #include "tests/common/property.hpp"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -191,16 +193,69 @@ TEST(Inverse, CyclicTailAboveSubnormalMidpoint) {
     constexpr int n = 33;
     float data[n * n]{};
     md::mdspan<float, md::dims<2>> a(data, n, n);
-    for (int i = 0; i < n; ++i) {
-        a(i, i) = 64;
-        a(i, (i + 1) % n) = -1;
+    // Compare bits. With DAZ, the minimum subnormal can compare equal
+    // to zero even when their bit patterns differ.
+    for (float sign : {1.f, -1.f}) {
+        for (int i = 0; i < n; ++i) {
+            a(i, i) = sign * 64;
+            a(i, (i + 1) % n) = -sign;
+        }
+        const auto [x, valid] = md::linalg::inv(a);
+        ASSERT_TRUE(valid);
+        const auto s = sign < 0 ? 0x80000000u : 0u;
+        for (int i = 0; i < n; ++i) {
+            const auto bits = [&](int k) {
+                return std::bit_cast<std::uint32_t>(x(i, (i + k) % n));
+            };
+            EXPECT_EQ(bits(0), std::bit_cast<std::uint32_t>(sign / 64));
+            EXPECT_EQ(bits(24), s | 1u);
+            EXPECT_EQ(bits(25), s);
+        }
     }
-    const auto [x, valid] = md::linalg::inv(a);
-    ASSERT_TRUE(valid);
-    constexpr auto tiny = std::numeric_limits<float>::denorm_min();
+}
+
+TEST(Inverse, NormalTailsInTridiagonalSystems) {
+    // D_k is the determinant of the k-by-k leading principal minor.
+    // All integer products in the cofactor formula fit in 53 bits.
+    constexpr int n = 24;
+    double d[n + 1]{1, 4};
+    for (int i = 2; i <= n; ++i)
+        d[i] = 4 * d[i - 1] - d[i - 2];
+    float matrix[n * n]{};
+    md::mdspan<float, md::dims<2>> a(matrix, n, n);
     for (int i = 0; i < n; ++i) {
-        EXPECT_EQ(x(i, (i + 24) % n), tiny);
-        EXPECT_EQ(x(i, (i + 25) % n), 0.f);
+        a(i, i) = 4;
+        if (i)
+            a(i - 1, i) = a(i, i - 1) = -1;
+    }
+    const auto [x, ok] = md::linalg::inv(a);
+    ASSERT_TRUE(ok);
+    for (int i = 0; i < n; ++i) {
+        for (int j = i; j < n; ++j) {
+            const auto expected = float(d[i] * d[n - 1 - j] / d[n]);
+            EXPECT_EQ(x(i, j), expected);
+            EXPECT_EQ(x(j, i), expected);
+        }
+    }
+}
+
+TEST(Inverse, SubnormalTiesRoundToEven) {
+    // All inputs are normal or zero. The off-diagonal inverse entry is
+    // k * 2^-150. For |k| = 1 it rounds to signed zero. For |k| = 3 or 5
+    // it rounds to two units of the least subnormal, with the same sign.
+    using M = md::tensor<float, md::extents<std::size_t, 2, 2>>;
+    constexpr auto check = [](float k, std::uint32_t expected) {
+        const M a{{0x1p127f, -k * 0x1p104f, 0, 0x1p127f}};
+        const auto [x, ok] = md::linalg::inv(a);
+        return ok && std::bit_cast<std::uint32_t>(x(0, 0)) == 0x00400000u &&
+               std::bit_cast<std::uint32_t>(x(0, 1)) == expected;
+    };
+    static_assert(check(3, 2) && check(-5, 0x80000002u));
+    EXPECT_TRUE(check(1, 0));
+    EXPECT_TRUE(check(-1, 0x80000000u));
+    for (float k : {3.f, 5.f}) {
+        EXPECT_TRUE(check(k, 2));
+        EXPECT_TRUE(check(-k, 0x80000002u));
     }
 }
 
@@ -556,6 +611,11 @@ TEST(Inverse, InferOnlySmallSquareWorkspacesFromValidatedAxes) {
                       std::declval<Large>(), x))::rank_dynamic() == 2);
     static_assert(decltype(solve_workspace_extents<double, md::dyn>(
                       std::declval<Tall>(), x))::rank_dynamic() == 2);
+
+    // A retry tile also consumes space when the LU order is static.
+    using Medium = md::mdspan<const float, md::extents<std::size_t, 83, 83>>;
+    static_assert(decltype(solve_workspace_extents<double, md::dyn, 6144>(
+                      std::declval<Medium>(), x))::rank_dynamic() == 2);
 
     const auto [inverse, ok] = md::linalg::inv(ar);
     static_assert(

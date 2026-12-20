@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -811,6 +813,95 @@ TEST(Solve, MixedScalesRefineThroughZero) {
     }
 }
 
+TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
+    // The first two rows force x0+x1=0 and x2=1. The third then gives
+    // x0=-t/g. Extra rows are independent or coupled through x0+x1.
+    constexpr float u = 0x1p-23f, p = 1 + u;
+    const auto check = [&](int n, float q, float h, float g, float t) {
+        SCOPED_TRACE(n);
+        SCOPED_TRACE(t);
+        std::array<int, 3> c{0, 1, 2};
+        do {
+            SCOPED_TRACE(::testing::PrintToString(c));
+            std::array<float, 12 * 12> matrix{};
+            md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+            a(0, c[0]) = a(0, c[1]) = 1;
+            a(0, c[2]) = p;
+            a(1, c[0]) = a(1, c[1]) = q - u;
+            a(1, c[2]) = q;
+            a(2, c[0]) = h + g;
+            a(2, c[1]) = h;
+            for (int i = 3; i < n; ++i) {
+                a(i, i) = 1;
+                if (n == 12)
+                    a(i, c[0]) = a(i, c[1]) = 1;
+            }
+            std::array<float, 12> values{p, q, -t};
+            std::fill(values.begin() + 3, values.end(), t / 8);
+            md::mdspan<float, md::dims<1>> b(values.data(), n);
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(x(c[0]), -t / g);
+            EXPECT_EQ(x(c[1]), t / g);
+            EXPECT_EQ(x(c[2]), 1.f);
+            for (int i = 3; i < n; ++i)
+                EXPECT_EQ(x(i), t / 8);
+        } while (std::next_permutation(c.begin(), c.end()));
+    };
+    for (int n : {3, 6, 12}) {
+        // x2 can stay above the relative cutoff even after refinement.
+        check(n, p + 6 * u, 2, 3, 0x1p25f);
+        // The initial estimate hides the small component at larger scales.
+        for (float t : {0x1p64f, 0x1p96f, -0x1p126f})
+            check(n, p + 100000 * u, 1, 5, t);
+    }
+}
+
+TEST(Solve, SparseFloatMatrixRhs) {
+    // A is strictly diagonally dominant. Solving for consecutive column
+    // differences should fit GCC's default constant evaluation budget.
+    constexpr auto check = [] {
+        constexpr int n = 18;
+        Fixed<float, n, n> a{}, b{};
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                const int v = (31 * i + 29 * j + 5 * i * j) % 13;
+                a(i, j) = 3 * (i == j ? 2 * n : (v < 6 ? 1 : -1));
+            }
+            for (int j = 0; j < n; ++j)
+                b(i, j) = (a(i, j) - a(i, (j + 1) % n)) / 3;
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        return ok && x(0, 0) == 1.f / 3 && x(1, 0) == -1.f / 3 &&
+               x(2, 0) == 0 && x(0, n - 1) == -1.f / 3;
+    };
+    static_assert(check());
+
+    // For A=3(nI+J), where J is all ones, the inverse is (I-J/(2n))/(3n).
+    // Alternate sparse solutions with similar RHS columns perturbed by
+    // different powers of two. A nonzero tail must not be discarded.
+    constexpr int n = 24;
+    std::array<float, n * n> matrix{}, values{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    md::mdspan<float, md::dims<2>> b(values.data(), n, n);
+    constexpr float delta[]{0, 0x1p-30f, -0x1p-80f};
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i)
+            a(i, j) = 3 * (i == j ? n + 1 : 1);
+        b(j, j) = n;
+        b((j + 1) % n, j) = -n;
+        b((j + 2) % n, j) = delta[j % 3];
+    }
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    for (int j = 0; j < n; ++j) {
+        SCOPED_TRACE(j);
+        const double mean = double(delta[j % 3]) / (2 * n);
+        for (int i = 0; i < n; ++i)
+            EXPECT_EQ(x(i, j), float((b(i, j) - mean) / (3 * n))) << i;
+    }
+}
+
 TEST(Solve, FloatEndpointKeepsSmallComponentsAfterRefinement) {
     // Exact x = (1, 1 - F/2, -F/2, F/2, F/2, -F, 0).
     // A small correction can look negligible relative to a huge
@@ -888,6 +979,47 @@ TEST(Solve, FloatMixedScaleMidpoint) {
         ASSERT_TRUE(ok);
         EXPECT_EQ(x(0), d > 0 ? 1.f + 0x1p-23f : 1.f);
     }
+}
+
+TEST(Solve, FloatCycleStraddlesSubnormalMidpoints) {
+    // Every component is k * 2^-150 / (1 +/- 2^-67). Binary64 loses
+    // the offset from a binary32 midpoint, even with all normal inputs.
+    for (int n : {2, 5}) {
+        float matrix[25]{}, rhs[5]{};
+        md::mdspan<float, md::dims<2>> a(matrix, n, n);
+        md::mdspan<float, md::dims<1>> b(rhs, n);
+        for (float k : {1.f, -1.f, 3.f, 5.f}) {
+            for (int i = 0; i < n; ++i) {
+                a(i, i) = 0x1p127f;
+                a(i, (i + 1) % n) = k == 3 ? 0x1p60f : -0x1p60f;
+                b(i) = k * 0x1p-23f;
+            }
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            const auto bits = k < 0 ? 0x80000001u : k == 5 ? 3u : 1u;
+            for (int i = 0; i < n; ++i)
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(x(i)), bits);
+        }
+    }
+}
+
+TEST(Solve, ExplicitDtypeKeepsSubnormalInputsAndWiderOutput) {
+    // The smallest binary32 subnormal is normal in binary64. Comparing
+    // in the wider output type also catches conversion to zero under DAZ.
+    constexpr double tiny = 0x1p-149;
+    Fixed<double, 1> out{};
+    const Fixed<double, 1> b{{tiny}};
+    for (double d : {1., tiny}) {
+        const Fixed<double, 1, 1> a{{d}};
+        const auto [x, ok] = md::linalg::solve<float>(a, b, out);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0), d == 1 ? tiny : 1.);
+    }
+    const Fixed<float, 1, 1> a{{1}};
+    const Fixed<float, 1> rhs{{0x1p-149f}};
+    const auto [x, ok] = md::linalg::solve<double>(a, rhs, out);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(x(0), tiny);
 }
 
 TEST(Solve, ExplicitFloatRoundsInputsBeforeElimination) {

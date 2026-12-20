@@ -60,6 +60,16 @@ for target in "${targets[@]}"; do
         creation/empty) kernel=allocation ;;
         creation/linspace) kernel=linspace ;;
         linalg/inv) kernel=lu ;;
+        linalg/solve)
+            regular=() diagonal=() empty=()
+            for v in single_rhs multi_rhs dense_control tridiagonal; do
+                regular+=("auto/$v/32 kernel=lu")
+                diagonal+=("native/$v/1 kernel=diagonal")
+                empty+=("auto/$v/0 kernel=empty")
+            done
+            expect all 32 32 "${regular[@]}"
+            expect native 1 1 "${diagonal[@]}"
+            ;;
         linalg/matvec|linalg/vecmat) kernel=contraction ;;
         linalg/norm) kernel=pairwise ;;
         logic/allclose|logic/array_equal|logic/array_equiv) kernel=short_circuit ;;
@@ -128,7 +138,7 @@ for target in "${targets[@]}"; do
             expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp"
             expect native 0 1 "native/0 kernel=empty" "native/1 selected=native"
             ;;
-        math/sum|linalg/matmul|random/rand|logic/isclose)
+        math/sum|linalg/matmul|linalg/solve|random/rand|logic/isclose)
             if error=$("$exe" --backend=simd --benchmark_list_tests 2>&1) ||
                [[ $error != *backend=simd* ]]; then
                 echo "$target must reject an unsupported SIMD request" >&2

@@ -35,9 +35,15 @@ struct exact_float_block {
         constexpr word *get(size_type count) {
             if (count <= N)
                 return local;
-            extra.resize(count);
+            if (count > extra.size())
+                extra.resize(count);
             return extra.data();
         }
+    };
+
+    struct workspace {
+        buffer<16> scales;
+        buffer<768> work;
     };
 
     // v = (-1)^sign * significand(v) * 2^(exponent(v) - 149).
@@ -49,16 +55,18 @@ struct exact_float_block {
         return (v & 0x7fffffu) | ((v & 0x7f800000u) ? 0x800000u : 0u);
     }
 
-    // Each row loses its common power of two. A Cramer determinant
-    // contains exactly one RHS entry, so charge the excess width once.
+    // Scale each row across A and all RHS columns. Each Cramer
+    // determinant uses just one RHS entry per product, so the largest
+    // excess width over all columns need only be charged once.
     // Hadamard bounds the remaining factor by n^(n/2).
-    static constexpr size_type bound(const word *a, size_type n, word *low) {
+    static constexpr size_type bound(const word *a, size_type n,
+                                     size_type width, word *low) {
         size_type bits = 1 + (n * std::bit_width(n - 1) + 1) / 2;
         word excess = 0;
         for (size_type i = 0; i < n; ++i) {
             word top = 0;
             low[i] = 277;
-            for (size_type j = 0; j <= n; ++j) {
+            for (size_type j = 0; j < width; ++j) {
                 const word v = *a++, m = significand(v);
                 if (!m)
                     continue;
@@ -113,9 +121,9 @@ struct exact_float_block {
 
     // A zero pivot column modulo p only rules out this prime. Keep the
     // determinant (including row swaps), and solve the augmented system.
-    static constexpr word eliminate(word *a, size_type n, word p) {
+    static constexpr word eliminate(word *a, size_type n, size_type stride,
+                                    word p) {
         word det = 1;
-        const auto stride = n + 1;
         for (size_type i = 0; i < n; ++i) {
             auto *row = a + i * stride;
             if (!row[i]) {
@@ -129,21 +137,27 @@ struct exact_float_block {
             }
             det = wide(det) * row[i] % p;
             const wide inv = inverse(row[i], p);
-            for (auto j = i + 1; j <= n; ++j)
+            for (auto j = i + 1; j < stride; ++j)
                 row[j] = row[j] * inv % p;
             for (auto k = i + 1; k < n; ++k) {
                 auto *r = a + k * stride;
                 if (!r[i])
                     continue;
                 const wide factor = p - r[i];
-                for (auto j = i + 1; j <= n; ++j)
+                for (auto j = i + 1; j < stride; ++j)
                     r[j] = (r[j] + factor * row[j]) % p;
             }
         }
         for (auto i = n; i-- > 0;) {
             auto *row = a + i * stride;
-            for (auto j = i + 1; j < n; ++j)
-                row[n] = (row[n] + wide(p - row[j]) * a[j * stride + n]) % p;
+            for (auto j = i + 1; j < n; ++j) {
+                if (!row[j])
+                    continue;
+                const wide factor = p - row[j];
+                const auto *solved = a + j * stride;
+                for (auto k = n; k < stride; ++k)
+                    row[k] = (row[k] + factor * solved[k]) % p;
+            }
         }
         return det;
     }
@@ -280,24 +294,32 @@ struct exact_float_block {
         return 0;
     }
 
-    // Input is a row-major augmented matrix of binary32 bit patterns.
-    // On success the first n words hold the rounded solution.
-    static constexpr bool solve(word *input, size_type n) {
-        buffer<16> scales;
-        auto *low = scales.get(n);
-        const auto bits = bound(input, n, low);
+    // Row-major binary32 bits [A | B]. On success the first n * cols
+    // words hold the rounded solution, also in row-major order.
+    static constexpr bool solve(word *input, size_type n, size_type cols,
+                                workspace &scratch) {
+        constexpr auto max = std::numeric_limits<size_type>::max();
+        if (!n || !cols || cols > max - n || n > max / (n + cols))
+            return false;
+        const auto pitch = n + cols;
+        const auto area = n * pitch;
+        const auto count = n * cols;
+        auto *low = scratch.scales.get(n);
+        const auto bits = bound(input, n, pitch, low);
         if (!bits)
             return false;
-        const auto area = n * (n + 1);
         const auto stride = (bits + 31) / 32 + 2;
-        if (stride > (std::numeric_limits<size_type>::max() - area) / (n + 3))
+        if (count > max - 3 || stride > (max - area) / (count + 3))
             return false;
-        buffer<768> work;
-        auto *a = work.get(area + (n + 3) * stride);
+        auto *a = scratch.work.get(area + (count + 3) * stride);
         auto *m = a + area;
         auto *den = m + stride;
         auto *num = den + stride;
+        // Start each representative at zero. Each append writes its
+        // carry word, so the remaining limbs need no initialization.
         m[0] = 1;
+        for (size_type i = 0; i <= count; ++i)
+            den[i * stride] = 0;
         size_type len = 1, skipped = 0;
         word p = 0;
         for (size_type step = 0; width(m, len) <= bits; ++step) {
@@ -305,10 +327,10 @@ struct exact_float_block {
             if (!p)
                 return false;
             for (size_type i = 0; i < n; ++i) {
-                for (auto j = i * (n + 1); j < (i + 1) * (n + 1); ++j)
+                for (auto j = i * pitch; j < (i + 1) * pitch; ++j)
                     a[j] = residue(input[j], low[i], p);
             }
-            const word det = eliminate(a, n, p);
+            const word det = eliminate(a, n, pitch, p);
             if (!det) {
                 // All skipped primes divide det(A). Once their product
                 // exceeds the determinant bound the system is singular.
@@ -323,22 +345,34 @@ struct exact_float_block {
                 add_multiple(x, m, len, k);
             };
             append(den, det);
-            for (size_type i = 0; i < n; ++i)
-                append(num + i * stride, wide(det) * a[i * (n + 1) + n] % p);
+            auto *next = num;
+            for (size_type i = 0; i < n; ++i) {
+                for (auto j = n; j < pitch; ++j) {
+                    append(next, wide(det) * a[i * pitch + j] % p);
+                    next += stride;
+                }
+            }
             add_multiple(m, m, len, p - 1);
             if (m[len])
                 ++len;
         }
         const bool sign = absolute(den, m, len);
-        auto *copy = num + n * stride;
-        for (size_type i = 0; i < n; ++i) {
+        auto *copy = num + count * stride;
+        for (size_type i = 0; i < count; ++i) {
             auto *v = num + i * stride;
             const bool negative = absolute(v, m, len) != sign;
-            std::copy_n(den, len + 1, copy);
+            // quotient() uses one extra word for normalization.
+            v[len] = copy[len] = 0;
+            std::copy_n(den, len, copy);
             if (!quotient(v, copy, len + 1, negative, input[i]))
                 return false;
         }
         return true;
+    }
+
+    static constexpr bool solve(word *input, size_type n) {
+        workspace scratch;
+        return solve(input, n, 1, scratch);
     }
 };
 

@@ -1,0 +1,6 @@
+load("//:macro.bzl", "mdtensor_benchmark")
+
+mdtensor_benchmark(
+    name = "main",
+    srcs = ["main.cpp"],
+)
