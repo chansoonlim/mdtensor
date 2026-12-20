@@ -18,6 +18,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../core/ufunc/parallel_rows.hpp"
 #include "../manipulation/transpose.hpp"
 #include "add.hpp"
 #include "detail/pairwise_sum.hpp"
@@ -315,19 +316,37 @@ template <bool scalar_mask, core::integral_c Calc>
     return seed;
 }
 
+#ifdef MDTENSOR_USE_OPENMP
+
+template <core::Backend backend, std::size_t brank>
+[[nodiscard]] inline bool parallel_sum_rows(const auto &src) {
+    const auto axis = core::detail::split_axis<brank>(src.extents());
+    if (axis == brank || src.extent(axis) < 2 || src.empty()) return false;
+    if constexpr (backend == core::Backend::OPENMP) {
+        return !omp_in_parallel() && omp_get_max_threads() > 1;
+    } else {
+        return core::detail::select_elementwise_backend(
+                   backend, src.extent(axis), src.extent(brank),
+                   core::extents_size(src.extents())) == core::Backend::OPENMP;
+    }
+}
+
+#endif
+
 template <core::Backend backend, std::size_t brank, bool integer_rows>
 constexpr void sum_batch(auto &&op, const auto &src, const auto &...rest) {
 #ifdef MDTENSOR_USE_OPENMP
-    // Only the direct integer kernel can opt into automatic parallelism.
-    // Test the work for the entire reduction, then split the outer batch once.
-    if constexpr (integer_rows && brank > 0 && backend == core::Backend::AUTO) {
+    if constexpr (integer_rows && brank > 0 &&
+                  (backend == core::Backend::AUTO ||
+                   backend == core::Backend::OPENMP)) {
         if (!std::is_constant_evaluated() &&
-            core::detail::select_elementwise_backend(
-                backend, src.extent(0), src.extent(brank),
-                core::extents_size(src.extents())) == core::Backend::OPENMP) {
-            return core::detail::batch_impl<core::Backend::OPENMP, brank>(
-                op, src, rest...);
+            parallel_sum_rows<backend, brank>(src)) {
+            return core::detail::split_batch<brank>(
+                [&]<std::size_t Rank>(const auto &...views) {
+                    core::detail::batch_impl_openmp<Rank, false>(op, views...);
+                }, src, rest...);
         }
+        return core::detail::batch_impl_native<brank, false>(op, src, rest...);
     }
 #endif
     core::detail::batch_impl<backend, brank>(op, src, rest...);

@@ -448,3 +448,28 @@ TEST(SumRows, BackendsPreserveModularArithmetic) {
 #endif
 }
 } // namespace
+
+TEST(SumRows, SkipLeadingSingletonsBeforeSplitting) {
+    using Shape = md::extents<std::size_t, 1, 1, md::core::dyn, 256>;
+    auto src = md::ones<int>(Shape{512});
+    for (int i = 0; i < 512; ++i) src(0, 0, i, 0) = i;
+    const auto check = [&]<md::Backend backend>() {
+        const auto sums = md::sum<void, true, backend>(src, md::axes<-1>{});
+        static_assert(decltype(sums)::static_extent(0) == 1);
+        static_assert(decltype(sums)::static_extent(3) == 1);
+        for (int i = 0; i < 512; ++i) {
+            EXPECT_EQ(sums(0, 0, i, 0), 255 + i);
+        }
+    };
+    check.template operator()<md::Backend::AUTO>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+    const auto in = md::core::to_mdspan(src);
+    EXPECT_EQ((md::detail::parallel_sum_rows<md::Backend::AUTO, 3>(in)),
+              !omp_in_parallel() && omp_get_max_threads() > 1 &&
+                  omp_get_max_threads() <= 4);
+    const auto one = md::ones<int>(md::dims<3>{1, 1, 256});
+    EXPECT_FALSE((md::detail::parallel_sum_rows<md::Backend::OPENMP, 2>(
+        md::core::to_mdspan(one))));
+#endif
+}

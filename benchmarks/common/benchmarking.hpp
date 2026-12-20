@@ -13,9 +13,11 @@
 #include <cctype>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -53,6 +55,9 @@ struct Options {
     std::size_t range_start = 1;
     std::size_t range_end = 1'000'000;
     std::size_t range_step = 10;
+    // Additional default arguments, e.g. points around dispatch thresholds.
+    // Any explicit --range_* option requests just the caller's range.
+    std::span<const std::int64_t> extra_sizes{};
 };
 
 struct Settings {
@@ -118,14 +123,17 @@ option_value(std::string_view argument, std::string_view option_name,
 
         } else if (const auto value = option_value(argument, "--range_start",
                                                    read_index, argc, argv)) {
+            options.extra_sizes = {};
             options.range_start = parse_integer(*value, "--range_start");
 
         } else if (const auto value = option_value(argument, "--range_end",
                                                    read_index, argc, argv)) {
+            options.extra_sizes = {};
             options.range_end = parse_integer(*value, "--range_end");
 
         } else if (const auto value = option_value(argument, "--range_step",
                                                    read_index, argc, argv)) {
+            options.extra_sizes = {};
             options.range_step = parse_integer(*value, "--range_step");
 
         } else {
@@ -168,8 +176,9 @@ register_one(const Options &options, const Settings &settings,
     if constexpr (!target_supports<Target, dtype, backend>()) {
         return 0;
     } else {
-        const std::string name =
+        std::string name =
             make_benchmark_name(settings, dtype_name, mpmode_name);
+        if constexpr (requires { Target::suffix; }) name += Target::suffix;
 
         auto *registered = benchmark::RegisterBenchmark(
             name.c_str(), [](benchmark::State &state) {
@@ -186,6 +195,8 @@ register_one(const Options &options, const Settings &settings,
             registered->DenseRange(options.range_start, options.range_end,
                                    options.range_step);
         }
+
+        for (const auto n : options.extra_sizes) registered->Arg(n);
 
         if (settings.use_real_time) {
             registered->UseRealTime();
@@ -274,7 +285,7 @@ inline void add_context(const Options &options, const Settings &settings) {
 
 } // namespace detail
 
-template <typename Target>
+template <typename... Targets>
 [[nodiscard]] inline int run(int argc, char **argv, Settings settings = {}) {
     benchmark::MaybeReenterWithoutASLR(argc, argv);
 
@@ -282,8 +293,9 @@ template <typename Target>
         const Options options =
             detail::parse_options(argc, argv, std::move(settings.defaults));
 
-        const std::size_t registered_count =
-            detail::register_benchmarks<Target>(options, settings);
+        std::size_t registered_count = 0;
+        ((registered_count +=
+              detail::register_benchmarks<Targets>(options, settings)), ...);
         if (registered_count == 0) {
             std::cerr << "No benchmark combination matched dtype="
                       << options.dtype << ", backend=" << options.backend

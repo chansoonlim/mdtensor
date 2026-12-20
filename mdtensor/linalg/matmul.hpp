@@ -13,6 +13,7 @@
 #include <limits>
 #include <type_traits>
 
+#include "../core/ufunc/parallel_rows.hpp"
 #include "detail/contract.hpp"
 #include "dot.hpp"
 #include "matvec.hpp"
@@ -55,8 +56,10 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
 // Estimate work in scalar products, saturating before multiplication.
 template <core::Backend backend, class C>
 [[nodiscard]] bool parallel_matmul(std::size_t n, const C &out) {
-    const std::size_t outer = out.extent(0);
-    if (outer < 2 || !n || !out.is_unique()) return false;
+    constexpr auto rows = C::rank() - 2;
+    const auto axis = core::detail::split_axis<rows>(out.extents());
+    const std::size_t outer = out.extent(axis);
+    if (outer < 2 || !n || out.empty() || !out.is_unique()) return false;
     const auto count = core::extents_size(out.extents());
     constexpr auto max = std::numeric_limits<std::size_t>::max();
     const auto work = count > max / n ? max : count * n;
@@ -68,7 +71,7 @@ template <core::Backend backend, class C>
                    backend, outer, n, work) == core::Backend::OPENMP;
     } else {
         // Keep the existing explicit batch path for small matrices.
-        return (C::rank() > 2 || work >= 32768) && !omp_in_parallel() &&
+        return (axis < rows || work >= 32768) && !omp_in_parallel() &&
                omp_get_max_threads() > 1;
     }
 }
@@ -145,31 +148,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), std::index_sequence<2, 2>{},
             uout_exts, in1_mds, in2_mds);
 
-#ifdef MDTENSOR_USE_OPENMP
-        // Resolve the full output type before capture by reference. Each
-        // batch slice has rank two even when the full result is batched.
-        using result_type = std::remove_cvref_t<decltype(out_md)>;
-#endif
-        // Alias staging and broadcast validation precede the parallel loop.
-        const auto run = [&]<core::Backend selected>() {
-            core::batch<selected, core::alias_mode_v<out_t, mode>>(
-                [](const auto &a, const auto &b, const auto &dst) {
-#ifdef MDTENSOR_USE_OPENMP
-                    if constexpr (selected == core::Backend::OPENMP &&
-                                  result_type::rank() == 2) {
-#pragma omp parallel for schedule(static)
-                        for (std::size_t i = 0; i < std::size_t(dst.extent(0));
-                             ++i) {
-                            detail::matmul_row<calc_t>(a, b, dst, i);
-                        }
-                        return;
-                    }
-#endif
-                    ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
-                },
-                std::index_sequence<2, 2, 2>{},
-                std::integer_sequence<bool, true, true, false>{}, in1_mds,
-                in2_mds, out_md);
+        constexpr auto policy = core::alias_mode_v<out_t, mode>;
+        constexpr std::index_sequence<2, 2, 2> ranks{};
+        constexpr std::integer_sequence<bool, true, true, false> flags{};
+        const auto product = [](const auto &a, const auto &b, const auto &dst) {
+            ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
         };
 #ifdef MDTENSOR_USE_OPENMP
         if constexpr ((backend == core::Backend::AUTO ||
@@ -180,7 +163,31 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             if (!std::is_constant_evaluated() &&
                 detail::parallel_matmul<backend>(uin1_exts.extent(1),
                                                   core::to_mdspan(out_md))) {
-                run.template operator()<core::Backend::OPENMP>();
+                // Use the full output rank before reference capture. Stage
+                // aliases before removing any singleton broadcast axes.
+                using result_type = std::remove_cvref_t<decltype(out_md)>;
+                const auto split = [&]<std::size_t Rank>(
+                    const auto &a, const auto &b, const auto &dst) {
+                    if constexpr (Rank > 0) {
+                        core::detail::batch_impl_openmp<Rank, false>(
+                            product, a, b, dst);
+                    } else {
+#pragma omp parallel for schedule(static)
+                        for (std::size_t i = 0; i < std::size_t(dst.extent(0));
+                             ++i) {
+                            detail::matmul_row<calc_t>(a, b, dst, i);
+                        }
+                    }
+                };
+                const auto staged = [&](auto &&...args) {
+                    const auto views = core::broadcast(ranks, flags, args...);
+                    const auto &items = std::get<0>(views);
+                    core::detail::split_batch<result_type::rank() - 2>(
+                        split, std::get<0>(items), std::get<1>(items),
+                        std::get<2>(items));
+                };
+                core::detail::with_safe_ios<false, policy>(
+                    flags, staged, in1_mds, in2_mds, out_md);
                 return out_md;
             }
         }
@@ -189,7 +196,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #else
         constexpr auto fallback = backend;
 #endif
-        run.template operator()<fallback>();
+        core::batch<fallback, policy>(product, ranks, flags, in1_mds, in2_mds,
+                                      out_md);
 
         return out_md;
     }

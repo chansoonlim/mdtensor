@@ -32,13 +32,9 @@ struct Target {
             benchmark::ClobberMemory();
         }
 
-#if defined(_OPENMP)
-        constexpr bool simd = backend == md::Backend::SIMD;
-#else
-        constexpr bool simd = false;
-#endif
-        benchmarking::label_backend(
-            state, simd ? md::Backend::SIMD : md::Backend::NATIVE);
+        // The name records the requested mode. All modes use the same
+        // pairwise kernel. Compiler vectorization is not guaranteed.
+        state.SetLabel(len ? "kernel=pairwise" : "kernel=empty");
         state.SetComplexityN(state.range(0));
     }
 };

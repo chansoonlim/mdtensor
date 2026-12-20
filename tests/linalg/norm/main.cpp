@@ -95,6 +95,20 @@ TEST(Norm, PromoteIntegersBeforeSquaring) {
     STATIC_ASSERT_MD_NEAR(md::linalg::norm<int>(v), 1.4142135623730951, 1e-14);
 }
 
+namespace {
+template <typename T>
+concept has_norm = requires(const T &x) { md::linalg::norm(x); };
+} // namespace
+
+TEST(Norm, RequireLastAxis) {
+    // NumPy 2.3.5, axis=-1 requires a vector axis, even if it is empty.
+    static_assert(!has_norm<md::mdspan<float, md::dims<0>>>);
+    static_assert(!has_norm<float>);
+    static_assert(has_norm<md::mdspan<const float, md::extents<std::size_t, 0>>>);
+    static_assert(has_norm<md::mdspan<const float, md::dims<1>>>);
+    static_assert(has_norm<md::tensor<int, md::extents<std::size_t, 2, 3>>>);
+}
+
 TEST(Norm, ReduceOnlyLastAxis) {
     // NumPy 2.3.5, np.linalg.norm(x, axis=-1) with x.dtype == int32.
     const md::tensor<std::int32_t, md::dims<3>> x{

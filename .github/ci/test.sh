@@ -37,9 +37,17 @@ fi
 bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
 
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
-    # Instantiate matmul with the benchmark's dtype and backend dispatcher.
-    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
-        //benchmarks/linalg/matmul:main
+    # Verify OpenMP registration and include both sides of the work cutoffs.
+    cases=$(bazelisk --output_user_root=/ci/bazel-root run -c opt "${cache_args[@]}" \
+        //benchmarks/linalg/matmul:main -- --dtype=ps --backend=openmp --benchmark_list_tests)
+    for n in 31 32 33 101 102 128; do
+        grep -Fq "matmul/ps/openmp/$n/" <<< "$cases"
+    done
+    grep -Fq 'matmul/ps/openmp/singleton/128/' <<< "$cases"
+    cases=$(bazelisk --output_user_root=/ci/bazel-root run -c opt "${cache_args[@]}" \
+        //benchmarks/math/sum:main -- --dtype=i32 --backend=openmp --benchmark_list_tests)
+    grep -Fq 'sum_rows/i32/openmp/1024/' <<< "$cases"
+    grep -Fq 'sum_rows/i32/openmp/singleton/1024/' <<< "$cases"
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \

@@ -1228,6 +1228,65 @@ TEST(Cholesky, GramPivotSignIsScaleInvariant) {
     }
 }
 
+TEST(Cholesky, CoupledGramPivotUsesLeadingMinors) {
+    // NumPy 2.3.5 float64 may reject even the positive case. Before
+    // scaling, the determinant is exactly a00 - n*n. The preceding
+    // pivot contains a rounded division, so use the original minors.
+    using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    constexpr auto make = [](double n, int sign, double s) {
+        return Matrix{{s*(n*n + sign), s*n, 0, s*n, s*(n*n + 1), s*n,
+                       0, s*n, s}};
+    };
+    constexpr auto f = md::linalg::cholesky(make(0x1p24, 1, 1.));
+    static_assert(f.second && f.first(2, 2) > 0x1p-49 && f.first(2, 2) < 0x1p-48);
+    for (double n : {0x1p24, 0x1p26}) {
+        for (double s : {0x1p-800, 1., 2., 0x1p800}) {
+            for (bool upper : {false, true}) {
+                for (int sign : {-1, 0, 1}) {
+                    const auto [g, ok] = md::linalg::cholesky(make(n, sign, s), upper);
+                    ASSERT_EQ(static_cast<bool>(ok), sign > 0);
+                    if (ok) {
+                        EXPECT_DOUBLE_EQ(g(2, 2), std::sqrt(s / (n*n*n*n + n*n + 1)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(Cholesky, ProportionalColumnPreservesSchurEntry) {
+    // NumPy 2.3.5 float64 can lose the last off-diagonal. With B=I+11^T,
+    // x=B*e_r/16 and y=(1-e_r)/16, y^T*inv(B)*x = y_r/16 = 0.
+    // Check both orientations, including beyond the bounded minor size.
+    constexpr double s = 0x1p256, t = 0x1p128;
+    for (int k : {16, 17, 23}) {
+        md::tensor<double, md::dims<2>> a(k + 2, k + 2);
+        for (int i = 0; i < k; ++i) {
+            for (int j = 0; j < k; ++j) a(i, j) = s * (1 + (i == j));
+        }
+        a(k, k) = a(k + 1, k + 1) = s;
+        for (int r : {0, k - 1}) {
+            for (int offset : {0, 1}) {
+                const int x = k + offset, y = k + 1 - offset;
+                for (int i = 0; i < k; ++i) {
+                    a(x, i) = a(i, x) = a(i, r) / 16;
+                    a(y, i) = a(i, y) = i == r ? 0. : s / 16;
+                }
+                const double update = x == k ? 1. / 128 : (k - 1.) / (128 * (k + 1));
+                for (double cross : {-t, 0., t}) {
+                    a(x, y) = a(y, x) = cross;
+                    for (bool upper : {false, true}) {
+                        const auto [g, ok] = md::linalg::cholesky(a, upper);
+                        ASSERT_TRUE(ok);
+                        EXPECT_DOUBLE_EQ(upper ? g(k, k + 1) : g(k + 1, k),
+                                         cross / std::sqrt(s * (1 - update)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
     using Small = md::mdspan<float, md::extents<std::size_t, 16, 16>>;
     using Large = md::mdspan<float, md::extents<std::size_t, 1024, 1024>>;

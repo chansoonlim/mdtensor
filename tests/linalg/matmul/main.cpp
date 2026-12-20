@@ -307,3 +307,52 @@ TEST(Matmul, BroadcastAcrossIndependentBatches) {
         EXPECT_EQ(c(i, 63, 63), 64);
     }
 }
+
+TEST(Matmul, SingletonBatchesSplitOnceAfterAliasStaging) {
+    // Only one actual batch: the original right operand must survive all
+    // row updates, including those performed by other workers.
+    constexpr int n = 128;
+    const auto a = md::ones<int>(md::dims<2>{n, n});
+    auto b = md::ones<int>(md::dims<3>{1, n, n});
+    auto check = [&]<md::Backend backend>() {
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) b(0, i, j) = j ? 1 : i;
+        }
+        static_cast<void>(md::linalg::matmul<void, backend>(a, b, b));
+        for (int i = 0; i < n; ++i) {
+            EXPECT_EQ(b(0, i, 0), n * (n - 1) / 2);
+            EXPECT_EQ(b(0, i, n - 1), n);
+        }
+    };
+    check.template operator()<md::Backend::AUTO>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+    using md::linalg::detail::parallel_matmul;
+    const auto out = md::core::to_mdspan(b);
+    const bool workers = omp_get_max_threads() > 1 && !omp_in_parallel();
+    EXPECT_EQ(parallel_matmul<md::Backend::OPENMP>(n, out), workers);
+    EXPECT_EQ(parallel_matmul<md::Backend::AUTO>(n, out),
+              workers && omp_get_max_threads() <= 64);
+    const auto small = md::ones<int>(md::dims<3>{1, 31, 31});
+    EXPECT_FALSE(parallel_matmul<md::Backend::OPENMP>(
+        31, md::core::to_mdspan(small)));
+#endif
+}
+
+TEST(Matmul, LeadingSingletonKeepsIndependentBatches) {
+    const auto a = md::ones<int>(md::dims<2>{64, 64});
+    auto b = md::ones<int>(md::dims<4>{1, 4, 64, 64});
+    for (int k = 0; k < 4; ++k) b(0, k, 0, 0) = k;
+    const auto c = md::linalg::matmul(a, b);
+    for (int k = 0; k < 4; ++k) {
+        EXPECT_EQ(c(0, k, 0, 0), 63 + k);
+        EXPECT_EQ(c(0, k, 63, 0), 63 + k);
+        EXPECT_EQ(c(0, k, 63, 63), 64);
+    }
+#ifdef MDTENSOR_USE_OPENMP
+    EXPECT_EQ(md::linalg::detail::parallel_matmul<md::Backend::AUTO>(
+                  64, md::core::to_mdspan(c)),
+              !omp_in_parallel() && omp_get_max_threads() > 1 &&
+                  omp_get_max_threads() <= 4);
+#endif
+}

@@ -322,6 +322,41 @@ struct cholesky_pair {
         }
     };
 
+    // If x = c B[:,r] for the positive definite leading block B, then
+    // y^T inv(B) x = c y_r. Cauchy-Schwarz puts the maximum of x_k^2/B_kk
+    // at r. A rounded score only proposes a column. Verify each quotient
+    // exactly before using the identity, even beyond the minor budget.
+    template <class Index>
+    static constexpr std::optional<cholesky_pair> column_update(
+        Index x, Index y, Index order, const auto &element) {
+        const auto at = [&](Index i, Index j) {
+            return cholesky_pair{element(i, j)}.normalized();
+        };
+        Index r = 0;
+        cholesky_pair best{};
+        for (Index k = 0; k < order; ++k) {
+            const auto v = at(x, k);
+            if (v.hi == 0) continue;
+            const auto score = update(v, v, at(k, k));
+            if (best.hi == 0 || score.blocks > best.blocks ||
+                (score.blocks == best.blocks && score.hi > best.hi)) {
+                r = k;
+                best = score;
+            }
+        }
+        if (best.hi == 0) return at(x, y);
+        const auto u = at(x, r), d = at(r, r);
+        for (Index k = 0; k < order; ++k) {
+            if (k == r) continue;
+            const auto q = update(u, at(r, k), d);
+            const auto v = at(x, k);
+            if (!q.exact || q.hi != v.hi || q.blocks != v.blocks) return {};
+        }
+        fraction result(at(x, y));
+        if (!result.subtract(u, at(y, r), d)) return {};
+        return result.value();
+    }
+
     // Coupled columns can contain rounded divisions already. A bordered
     // minor divided by its leading minor gives the original Schur entry
     // without intermediate division. Limit the order of this O(m^4)
@@ -331,13 +366,17 @@ struct cholesky_pair {
     static constexpr std::optional<cholesky_pair> bordered(
         Index i, Index j, const auto &ld, const auto &element,
         eigen_prefix<Index> &prefix) {
-        if (prefix.orthogonal(i, j, element)) {
+        if (i != j && prefix.orthogonal(i, j, element)) {
             const T a = element(i, j);
             if (a == 0) {
                 prefix.row = i;
                 prefix.order = j + 1;
             }
             return cholesky_pair{a}.normalized();
+        }
+        if (i != j) {
+            if (auto r = column_update(i, j, j, element)) return r;
+            if (auto r = column_update(j, i, j, element)) return r;
         }
         constexpr unsigned limit = 17;
         Index active[limit - 1]{};
@@ -541,13 +580,20 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                 if (possible) {
                     r = exact.value();
                     proven = true;
-                } else if (i != j) {
+                } else {
                     if (auto rem = pair::bordered(i, j, ld,
                             [&](index_t row, index_t col) {
                                 return static_cast<calc_t>(entry(
                                     src, std::max(row, col), std::min(row, col)));
                             }, prefix)) {
                         r = rem->scaled(scale(j));
+                        if (i == j) {
+                            // A ratio of consecutive principal minors gives
+                            // the pivot in original units. Apply S^-1 on
+                            // both sides separately to avoid squaring S.
+                            r = r.scaled(scale(i));
+                            proven = true;
+                        }
                     }
                 }
             }

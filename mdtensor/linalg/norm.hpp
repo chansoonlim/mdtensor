@@ -58,7 +58,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto norm(auto &&in,
-                                  out_t &&out = out_t{std::nullopt}) {
+                                  out_t &&out = out_t{std::nullopt})
+    requires(decltype(core::to_mdspan(in))::rank() >= 1)
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     // Promote integers before squaring, including on the SIMD path.

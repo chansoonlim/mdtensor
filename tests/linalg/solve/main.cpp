@@ -209,6 +209,135 @@ TEST(Solve, MixedScalesPreserveSmallComponents) {
     EXPECT_MD_EQ(x, (Fixed<double, 4>{{k, 0, -1, 0}}));
 }
 
+TEST(Solve, MixedScalesInIndependentBlocks) {
+    // NumPy 2.3.5, float32. Subtracting the first two equations gives
+    // 7*x1 = 0. Rounding x0 = h/3 must never affect x2 = 1. Add a dense
+    // independent block both within and beyond the small-system limit.
+    constexpr float h = 0x1p90f;
+    for (int m : {4, 5}) {
+        const int n = m + 3;
+        for (int k : {0, m}) {
+            std::array<float, 8 * 8> data{};
+            std::array<float, 8 * 2> values{};
+            md::mdspan<float, md::dims<2>> a(data.data(), n, n);
+            md::mdspan<float, md::dims<2>> b(values.data(), n, 2);
+            a(k, k) = a(k + 1, k) = 3;
+            a(k, k + 1) = 4;
+            a(k + 1, k + 1) = -3;
+            a(k + 2, k + 1) = a(k + 2, k + 2) = 1;
+            b(k, 0) = b(k + 1, 0) = h;
+            b(k + 2, 0) = 1;
+            b(k, 1) = b(k + 1, 1) = -h;
+            b(k + 2, 1) = -1;
+            const int r = k == 0 ? 3 : 0;
+            for (int i = r; i < r + m; ++i) {
+                for (int j = r; j < r + m; ++j) a(i, j) = 1 + (i == j);
+                b(i, 1) = m + 1;
+            }
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            for (int c : {0, 1}) {
+                EXPECT_EQ(x(k, c), (c ? -h : h) / 3);
+                EXPECT_EQ(x(k + 1, c), 0);
+                EXPECT_EQ(x(k + 2, c), c ? -1 : 1);
+                for (int i = r; i < r + m; ++i) EXPECT_EQ(x(i, c), c);
+            }
+            // Rank validation still applies to the entire matrix.
+            a(r, r) = a(r + 1, r) = 1;
+            a(r, r + 1) = a(r + 1, r + 1) = 1;
+            EXPECT_FALSE(md::linalg::solve(a, b).second);
+        }
+    }
+}
+
+TEST(Solve, MixedScalesInCoupledFourByFour) {
+    // The last equation extends the 3x3 chain by x2+x3=2. NumPy 2.3.5
+    // also loses the small components for some permutations, so use the
+    // analytic solution for every independent row and column ordering.
+    constexpr float h = 0x1p90f;
+    constexpr Fixed<float, 4, 4> a{{3, 4, 0, 0, 3, -3, 0, 0,
+                                    0, 1, 1, 0, 0, 0, 1, 1}};
+    constexpr Fixed<float, 4> b{{h, h, 1, 2}}, expected{{h / 3, 0, 1, 1}};
+    std::array<int, 4> p{0, 1, 2, 3}, q = p;
+    do {
+        do {
+            Fixed<float, 4, 4> m{};
+            Fixed<float, 4> rhs{};
+            for (int i = 0; i < 4; ++i) {
+                rhs(i) = b(p[i]);
+                for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+            }
+            const auto [x, ok] = md::linalg::solve(m, rhs);
+            ASSERT_TRUE(ok);
+            for (int j = 0; j < 4; ++j) ASSERT_EQ(x(j), expected(q[j]));
+        } while (std::next_permutation(q.begin(), q.end()));
+    } while (std::next_permutation(p.begin(), p.end()));
+}
+
+TEST(Solve, MixedScalesInLongSingletonChains) {
+    // Extra singleton columns extend the same system without changing
+    // the exact x1 = 0 used by the tail, which gives x2 = x3 = ... = 1.
+    constexpr float h = 0x1p90f;
+    for (int n : {5, 8, 16}) {
+        std::array<float, 16 * 16> data{};
+        std::array<float, 16> values{};
+        md::mdspan<float, md::dims<2>> a(data.data(), n, n);
+        md::mdspan<float, md::dims<1>> b(values.data(), n);
+        a(0, 0) = a(1, 0) = 3;
+        a(0, 1) = 4;
+        a(1, 1) = -3;
+        b(0) = b(1) = h;
+        for (int i = 2; i < n; ++i) {
+            a(i, i - 1) = a(i, i) = 1;
+            b(i) = i == 2 ? 1 : 2;
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0), h / 3);
+        EXPECT_EQ(x(1), 0);
+        for (int i = 2; i < n; ++i) EXPECT_EQ(x(i), 1);
+    }
+}
+
+TEST(Solve, UniformRhsScaleCanStillLoseComponents) {
+    // b = H*(col0 + col3)/3. All nonzero entries of b have the same
+    // magnitude, yet rounding both quotients can pollute the exact zeros.
+    constexpr float h = 0x1p90f;
+    constexpr Fixed<float, 4, 4> a{{0, -3, 0, 6, -3, -4, 4, -3,
+                                    0, -4, 4, 0, 6, -4, -1, -12}};
+    constexpr Fixed<float, 4> b{{2 * h, -2 * h, 0, -2 * h}};
+    constexpr auto r = md::linalg::solve(a, b);
+    static_assert(r.second && r.first(0) == h / 3 && r.first(1) == 0 &&
+                  r.first(2) == 0 && r.first(3) == h / 3);
+}
+
+TEST(Solve, FourByFourComparesBeforeRounding) {
+    // The last three diagonal coefficients have full significands. The
+    // tiny perturbation in x0 cannot survive a rounded product of three
+    // factors. Test both sides of an endpoint and of a rounding midpoint.
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr float d = 0x1.fffffep0f;
+    for (float delta : {-0x1p-90f, 0.f, 0x1p-90f}) {
+        Fixed<float, 4, 4> a{{.5f, delta, 0, 0, 0, d, -1, 0,
+                              0, 0, d, -1, 0, 0, 0, d}};
+        const Fixed<float, 4> b{{top / 2, 0, 0, d}};
+        const auto [x, valid] = md::linalg::solve(a, b);
+        ASSERT_EQ(bool(valid), delta >= 0);
+        if (valid) {
+            EXPECT_EQ(x(0), top);
+        }
+
+        // x1=x2=1 and x3=0, so x0 = 1 + 2^-24 - delta.
+        a(0, 0) = 1;
+        a(0, 1) = -0x1p-24f;
+        a(0, 2) = delta;
+        const Fixed<float, 4> rhs{{1, d - 1, d, 0}};
+        const auto [y, ok] = md::linalg::solve(a, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(y(0), delta < 0 ? 0x1.000002p0f : 1.f);
+    }
+}
+
 TEST(Solve, FloatEndpointIsIndependentOfEquationAndVariableOrder) {
     // Eliminating x1 - x2 from the first two rows gives x0 = top.
     // A rounded c/3 cannot certify all rows exactly. The range decision
