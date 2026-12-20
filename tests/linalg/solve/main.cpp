@@ -666,6 +666,151 @@ TEST(Solve, FloatEndpointWithIndependentDenominators) {
     }
 }
 
+TEST(Solve, FloatEndpointBeforeRoundingSensitiveSystems) {
+    // det(A) = (p-q)*u. Equal RHS entries give x0 = x1 = b0/u.
+    // LU can err by several float ulps in either direction near max().
+    constexpr float u = 0x1p-23f, p = 1 + 10 * u;
+    constexpr float f = std::numeric_limits<float>::max();
+    for (float q : {p + 10 * u, p + 1000 * u}) {
+        const Fixed<float, 2, 2> a{{p, u - p, q, u - q}};
+        for (float s : {-1.f, 1.f}) {
+            const Fixed<float, 2> b{{s * (u * f), s * (u * f)}};
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(x(0), s * f);
+            EXPECT_EQ(x(1), s * f);
+            const Fixed<float, 2> over{{s * 0x1p105f, s * 0x1p105f}};
+            EXPECT_FALSE(md::linalg::solve(a, over).second);
+        }
+    }
+}
+
+TEST(Solve, FloatBlockSkipsSingularModulus) {
+    // det(A) = 2^31-1, zero modulo the first prime but nonzero over
+    // the reals. The second column has an exact integer solution.
+    constexpr Fixed<float, 5, 5> a{{
+        64, -1, 0, 0, 0, 0,  64, -1, 0, 0, 0, 0,   64,
+        -1, 0,  0, 0, 0, 64, -1, -1, 0, 0, 0, 128,
+    }};
+    constexpr Fixed<float, 5, 2> b{{-1, -1, 63, 63, 63, 63, 63, 63, 127, 128}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(x(0, 0), -0x1p-31f);
+    EXPECT_EQ(x(0, 1), 0.f);
+    // x1 = 1 - 64/(2^31-1) is just below the midpoint to 1.
+    // Rounding through double would turn it into a tie.
+    constexpr float expected[]{0, 0x1.fffffep-1f, 1 - 0x1p-19f, 1 - 0x1p-13f,
+                               1 - 0x1p-7f};
+    for (int i = 1; i < 5; ++i) {
+        EXPECT_EQ(x(i, 0), expected[i]);
+        EXPECT_EQ(x(i, 1), 1.f);
+    }
+}
+
+TEST(Solve, FloatEndpointWithZeroEliminationWeight) {
+    // w = (-3,-1,0,18,15) gives w^T A = (24,0,0,0,0). Before
+    // mirroring the RHS, x0 = F + (1-t)/8 and x4 = 1 - 83*(t-1)/128.
+    // The three x0 values all round to F. Their range decisions differ.
+    constexpr float f = std::numeric_limits<float>::max();
+    constexpr Fixed<float, 5, 5> a{{
+        0,  5, 2, 3,  -4, 3, -9, -3, 0, 0,  2,  -7, 1,
+        -4, 0, 4, -3, 1,  3, -4, -3, 4, -1, -3, 4,
+    }};
+    constexpr Fixed<float, 5> endpoint{{1, -3, -3, f / 2, f}};
+    constexpr auto exact = md::linalg::solve(a, endpoint);
+    static_assert(exact.second && exact.first(0) == f && exact.first(4) == 1);
+    constexpr int orders[][5]{
+        {0, 1, 2, 3, 4}, {0, 1, 2, 4, 3}, {0, 4, 3, 1, 2}};
+    for (const auto &p : orders) {
+        SCOPED_TRACE(::testing::PrintToString(p));
+        Fixed<float, 5, 5> m{};
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j)
+                m(i, j) = a(i, p[j]);
+        }
+        for (float s : {-1.f, 1.f}) {
+            for (float t : {0.f, 1.f, 2.f}) {
+                const Fixed<float, 5> b{
+                    {s * t, -3 * s, -3 * s, s * (f / 2), s * f}};
+                const auto [x, ok] = md::linalg::solve(m, b);
+                ASSERT_EQ(bool(ok), t >= 1) << "t=" << t << " sign=" << s;
+                if (!ok)
+                    continue;
+                const float ref[]{f, f / 2, -f / 2, -f / 2,
+                                  1 - 83 * (t - 1) / 128};
+                for (int j = 0; j < 5; ++j)
+                    EXPECT_EQ(x(j), s * ref[p[j]]);
+            }
+        }
+    }
+}
+
+TEST(Solve, FloatEndpointWithThreeRowDenominators) {
+    // s_i*(x_i+x_{i+1})=b_i, x6+c*x0=b6. Before mirroring the RHS,
+    // x0 = F + delta for delta = d*(2/p+1/q+1/r)/(1+c).
+    // For d != 0 the common denominators need 54, 55, 68 or 70 bits.
+    constexpr float f = std::numeric_limits<float>::max();
+    const auto check = [&](float h, int z, float c) {
+        SCOPED_TRACE(::testing::Message()
+                     << "h=" << h << " z=" << z << " c=" << c);
+        const float p = 1 + h, q = 1 + 3 * h, r = 1 + z * h;
+        const float scales[]{1, p, 1, q, r, 1};
+        Fixed<float, 7, 7> a{};
+        for (int i = 0; i < 6; ++i)
+            a(i, i) = a(i, i + 1) = scales[i];
+        a(6, 6) = 1;
+        a(6, 0) = c;
+        const float g = c == .5f ? f / 2 : f;
+        for (float s : {-1.f, 1.f}) {
+            for (float d : {-1.f, 0.f, 1.f}) {
+                const Fixed<float, 7> b{{s * f, -2 * s * d, s * g, -s * d,
+                                         s * d, 0,
+                                         c == .5f ? 0.f : s * (f / 2)}};
+                const auto [x, ok] = md::linalg::solve(a, b);
+                ASSERT_EQ(bool(ok), d <= 0) << "d=" << d << " sign=" << s;
+                if (!ok)
+                    continue;
+                const auto delta = d * (2. / p + 1. / q + 1. / r) / (1 + c);
+                constexpr float tol = 4 * std::numeric_limits<float>::epsilon();
+                EXPECT_EQ(x(0), s * f);
+                EXPECT_NEAR(x(1), -s * delta, tol);
+                EXPECT_NEAR(x(2), s * (delta - 2. * d / p), tol);
+                for (int i = 3; i < 7; ++i)
+                    EXPECT_EQ(x(i), i % 2 ? s * g : -s * g);
+            }
+        }
+    };
+    for (float h : {0x1p-18f, 0x1p-23f}) {
+        for (int z : {-5, 5}) {
+            for (float c : {.5f, 1.5f})
+                check(h, z, c);
+        }
+    }
+}
+
+TEST(Solve, MixedScalesRefineThroughZero) {
+    // Exact x = (t, t/2, 1-t/2, 1-t/2, 1, 0). A correction to zero
+    // can be 100% of an already tiny component. It must not cause the
+    // solver to retain a much earlier iterate. F/2 and 2^127 are adjacent.
+    constexpr float f = std::numeric_limits<float>::max();
+    const Fixed<float, 6, 6> a{{
+        0,  0,  1, -1, 1,  -4, -4, 3, -3, -2, 6, -2, 2, 1,  2, 3, -2, -3,
+        -2, 10, 2, 4,  -8, 1,  -1, 2, 0,  -2, 2, -2, 3, -2, 0, 3, -3, 2,
+    }};
+    for (float t : {0x1p100f, f / 2, 0x1p127f, 0x1.8p127f, f}) {
+        SCOPED_TRACE(t);
+        const Fixed<float, 6> b{{1, 1, 3, -2, t, t / 2}};
+        const auto [x, valid] = md::linalg::solve(a, b);
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(x(0), t);
+        EXPECT_EQ(x(1), t / 2);
+        EXPECT_EQ(x(2), -t / 2);
+        EXPECT_EQ(x(3), -t / 2);
+        EXPECT_NEAR(x(4), 1.f, std::numeric_limits<float>::epsilon());
+        EXPECT_NEAR(x(5), 0.f, std::numeric_limits<float>::epsilon());
+    }
+}
+
 TEST(Solve, FloatEndpointKeepsSmallComponentsAfterRefinement) {
     // Exact x = (1, 1 - F/2, -F/2, F/2, F/2, -F, 0).
     // A small correction can look negligible relative to a huge

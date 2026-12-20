@@ -184,6 +184,26 @@ TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     }
 }
 
+TEST(Inverse, CyclicTailAboveSubnormalMidpoint) {
+    // For A = 64 I - P with P a cyclic shift, the coefficient of P^24
+    // in the inverse is 2^-150 / (1 - 2^-198). It rounds up, although
+    // rounding through double first would give the exact midpoint.
+    constexpr int n = 33;
+    float data[n * n]{};
+    md::mdspan<float, md::dims<2>> a(data, n, n);
+    for (int i = 0; i < n; ++i) {
+        a(i, i) = 64;
+        a(i, (i + 1) % n) = -1;
+    }
+    const auto [x, valid] = md::linalg::inv(a);
+    ASSERT_TRUE(valid);
+    constexpr auto tiny = std::numeric_limits<float>::denorm_min();
+    for (int i = 0; i < n; ++i) {
+        EXPECT_EQ(x(i, (i + 24) % n), tiny);
+        EXPECT_EQ(x(i, (i + 25) % n), 0.f);
+    }
+}
+
 TEST(Inverse, RejectsSingularNonfiniteAndUnrepresentableResults) {
     using M = md::tensor<float, md::extents<std::size_t, 3, 3>>;
     constexpr M singular{{5, 6, 6, 4, 4, 0, 3, 3, 0}};
