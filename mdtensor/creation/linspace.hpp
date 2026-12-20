@@ -89,7 +89,7 @@ template <std::floating_point F>
 
 template <typename Result, std::floating_point F, typename Index>
 [[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
-                                               bool endpoint, bool scale_index) {
+                                              bool endpoint, bool scale_index) {
     const Index intervals = endpoint ? num - 1 : num;
     // NumPy evaluates start + 0 * step even for a single sample. Preserve
     // its zero sign and handle nonfinite offsets without evaluating 0 * inf.
@@ -145,8 +145,8 @@ template <std::int64_t axis = 0, typename dtype = void,
         core::to_const_mdspan(std::forward<decltype(start)>(start));
     const auto stop_mds =
         core::to_const_mdspan(std::forward<decltype(stop)>(stop));
-    const auto bexts = core::get_broadcast_extents(
-        std::index_sequence<0, 0>{}, start_mds, stop_mds);
+    const auto bexts = core::get_broadcast_extents(std::index_sequence<0, 0>{},
+                                                   start_mds, stop_mds);
 
     constexpr auto rank = decltype(bexts)::rank();
     constexpr auto baxis =
@@ -155,14 +155,15 @@ template <std::int64_t axis = 0, typename dtype = void,
     // Infer interpolation precision from the endpoints. Integer pairs
     // use double. A wider floating dtype can also recover a finite
     // interval whose length would overflow the endpoint type.
-    using calc_t = core::divide_calc_type_t<void, decltype(start_mds),
-                                            decltype(stop_mds)>;
+    using calc_t =
+        core::divide_calc_type_t<void, decltype(start_mds), decltype(stop_mds)>;
     using result_t = core::calc_type_t<dtype, calc_t>;
 
     auto out_md = core::resolve_output<result_t>(
         core::forward_output<out_t>(out),
-        core::compose_extents(core::slice_extents_from_left<baxis>(bexts), exts,
-                              core::slice_extents_from_right<rank - baxis>(bexts)));
+        core::compose_extents(
+            core::slice_extents_from_left<baxis>(bexts), exts,
+            core::slice_extents_from_right<rank - baxis>(bexts)));
 
     if (out_md.size() == 0) {
         return out_md;
@@ -175,8 +176,8 @@ template <std::int64_t axis = 0, typename dtype = void,
             return core::to_output_mdspan(out_md);
         } else {
             return mdtensor::transpose(
-                out_md, std::index_sequence<(Is < baxis ? Is : Is + 1)...,
-                                            baxis>{});
+                out_md,
+                std::index_sequence<(Is < baxis ? Is : Is + 1)..., baxis>{});
         }
     }(std::make_index_sequence<rank>{});
 
@@ -217,7 +218,7 @@ template <std::int64_t axis = 0, typename dtype = void,
 
     const auto samples = [=](auto a, auto b) {
         return detail::linspace_samples<result_t>(a, b, num, endpoint,
-                                                   scale_index);
+                                                  scale_index);
     };
     if constexpr (core::integral_c<result_t>) {
         // The interpolated sequence is monotone. Check its extremes and any

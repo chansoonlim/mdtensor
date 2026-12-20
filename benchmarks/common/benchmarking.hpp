@@ -48,7 +48,8 @@ enum class Dispatch { elementwise, batch, rows, single, fixed };
 template <typename T>
 [[nodiscard]] auto input(const auto &shape, std::uint64_t seed = 1) {
     if constexpr (std::is_floating_point_v<T>) {
-        return md::random::rand<T>(shape, std::nullopt, md::random::seed_t{seed});
+        return md::random::rand<T>(shape, std::nullopt,
+                                   md::random::seed_t{seed});
     } else {
         return md::random::randint<T>(shape, std::nullopt, std::nullopt,
                                       std::nullopt, md::random::seed_t{seed});
@@ -168,7 +169,8 @@ option_value(std::string_view argument, std::string_view option_name,
     // Validate the merged options, so a single override is checked against
     // the benchmark's default for the other endpoint.
     if (options.range_start > options.range_end) {
-        throw std::invalid_argument("--range_start must not exceed --range_end");
+        throw std::invalid_argument(
+            "--range_start must not exceed --range_end");
     }
     if (!std::in_range<std::int64_t>(options.range_end)) {
         throw std::invalid_argument("--range_end must fit in int64_t");
@@ -177,7 +179,8 @@ option_value(std::string_view argument, std::string_view option_name,
         throw std::invalid_argument("--range_step must be a positive int");
     }
     if (options.range_multiplier && options.range_step == 1) {
-        throw std::invalid_argument("--range_step must be at least 2 for powers");
+        throw std::invalid_argument(
+            "--range_step must be at least 2 for powers");
     }
     // Google Benchmark indexes the instances of one family with an int.
     if (!options.range_multiplier &&
@@ -223,29 +226,36 @@ inline void measure(benchmark::State &state) {
     if constexpr (path == Dispatch::rows) {
         // The operation's own decision needs the actual multidimensional view.
         const auto selected = Target::template run<dtype, backend>(state);
-        if (n) label_backend(state, selected);
+        if (n)
+            label_backend(state, selected);
     } else if constexpr (path == Dispatch::fixed || path == Dispatch::single) {
         if constexpr (path == Dispatch::fixed) {
             Target::template run<dtype>(state);
         } else {
             Target::template run<dtype, backend>(state);
         }
-        if (n) state.SetLabel(Target::kernel(n));
+        if (n)
+            state.SetLabel(Target::kernel(n));
     } else {
         Target::template run<dtype, backend>(state);
         if constexpr (path == Dispatch::elementwise) {
             // Packed 1-D built-ins follow run_builtin with these extents.
-            if (n) label_backend(state, md::core::detail::select_elementwise_backend(
-                                            backend, n, n, n));
+            if (n)
+                label_backend(state,
+                              md::core::detail::select_elementwise_backend(
+                                  backend, n, n, n));
         } else {
             static_assert(path == Dispatch::batch);
             // Generic batch_impl uses its ordered loop unless explicitly
             // asked for OpenMP. All these targets have positive batch rank.
-            if (n) label_backend(state, backend == md::Backend::AUTO
-                                            ? md::Backend::NATIVE : backend);
+            if (n)
+                label_backend(state, backend == md::Backend::AUTO
+                                         ? md::Backend::NATIVE
+                                         : backend);
         }
     }
-    if (!n) state.SetLabel("kernel=empty");
+    if (!n)
+        state.SetLabel("kernel=empty");
     state.SetComplexityN(state.range(0));
 }
 
@@ -258,7 +268,8 @@ register_one(const Options &options, const Settings &settings,
     } else {
         std::string name =
             make_benchmark_name(settings, dtype_name, mpmode_name);
-        if constexpr (requires { Target::suffix; }) name += Target::suffix;
+        if constexpr (requires { Target::suffix; })
+            name += Target::suffix;
 
         auto *registered = benchmark::RegisterBenchmark(
             name.c_str(), &measure<Target, dtype, backend>);
@@ -274,11 +285,13 @@ register_one(const Options &options, const Settings &settings,
             // when that argument is INT64_MAX. Stop before the addition.
             for (auto n = options.range_start;; n += options.range_step) {
                 registered->Arg(static_cast<std::int64_t>(n));
-                if (options.range_end - n < options.range_step) break;
+                if (options.range_end - n < options.range_step)
+                    break;
             }
         }
 
-        for (const auto n : options.extra_sizes) registered->Arg(n);
+        for (const auto n : options.extra_sizes)
+            registered->Arg(n);
 
         if (settings.use_real_time) {
             registered->UseRealTime();
@@ -286,8 +299,8 @@ register_one(const Options &options, const Settings &settings,
         // BigO and RMS inherit the first label. Never fit across runtime
         // dispatch paths, and never feed a zero size to a complexity fit.
         constexpr bool varies = Target::dispatch == Dispatch::rows ||
-            (Target::dispatch == Dispatch::elementwise &&
-             backend == md::Backend::AUTO);
+                                (Target::dispatch == Dispatch::elementwise &&
+                                 backend == md::Backend::AUTO);
         if (!varies && options.range_start != 0 &&
             settings.complexity != benchmark::oNone) {
             registered->Complexity(settings.complexity);
@@ -394,7 +407,8 @@ template <typename... Targets>
 
         std::size_t registered_count = 0;
         ((registered_count +=
-              detail::register_benchmarks<Targets>(options, settings)), ...);
+          detail::register_benchmarks<Targets>(options, settings)),
+         ...);
         if (registered_count == 0) {
             std::cerr << "No benchmark combination matched dtype="
                       << options.dtype << ", backend=" << options.backend

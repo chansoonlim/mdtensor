@@ -449,9 +449,7 @@ TEST(IsClose, BroadcastInputsToOutput) {
 
 namespace {
 template <typename T>
-concept can_isclose_to = requires(T &out) {
-    md::isclose(1., 1., 0., 0., out);
-};
+concept can_isclose_to = requires(T &out) { md::isclose(1., 1., 0., 0., out); };
 
 TEST(IsClose, OutputRequiresWritableStorage) {
     using Shape = md::extents<std::size_t, 2>;

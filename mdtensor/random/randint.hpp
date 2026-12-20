@@ -66,7 +66,7 @@ template <std::integral T, bool upper>
 
 template <std::integral T>
 [[nodiscard]] constexpr auto randint_interval(const auto &low,
-                                               const auto &high) {
+                                              const auto &high) {
     const auto bounds = [](auto start, auto stop) {
         return std::pair{randint_bound<T, false>(start),
                          randint_bound<T, true>(stop)};

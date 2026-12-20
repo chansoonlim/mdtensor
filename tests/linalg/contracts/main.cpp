@@ -98,19 +98,13 @@ TEST(FactorizationShape, RhsColumnCountUsesItsOwnIndexType) {
 }
 
 template <typename D, typename A, typename B>
-concept can_matmul = requires(const A &a, const B &b) {
-    md::matmul<D>(a, b);
-};
+concept can_matmul = requires(const A &a, const B &b) { md::matmul<D>(a, b); };
 
 template <typename D, typename A, typename B>
-concept can_matvec = requires(const A &a, const B &b) {
-    md::matvec<D>(a, b);
-};
+concept can_matvec = requires(const A &a, const B &b) { md::matvec<D>(a, b); };
 
 template <typename D, typename A, typename B>
-concept can_vecmat = requires(const A &a, const B &b) {
-    md::vecmat<D>(a, b);
-};
+concept can_vecmat = requires(const A &a, const B &b) { md::vecmat<D>(a, b); };
 
 template <typename A, typename B, typename Out = std::nullopt_t>
 concept has_dot = requires(const A &a, const B &b, Out &&out) {
@@ -227,10 +221,8 @@ TEST(Contraction, PreserveAccessorValuesAndReferences) {
         const Fixed<T, 2, 2> square{{7, 10, 15, 22}};
         Fixed<T, 2> out{};
         Fixed<T, 2, 2> matrix{};
-        EXPECT_MD_EQ(md::matvec(a, v, md::noalias(out)),
-                     (Fixed<T, 2>{{3, 7}}));
-        EXPECT_MD_EQ(md::vecmat(v, a, md::noalias(out)),
-                     (Fixed<T, 2>{{4, 6}}));
+        EXPECT_MD_EQ(md::matvec(a, v, md::noalias(out)), (Fixed<T, 2>{{3, 7}}));
+        EXPECT_MD_EQ(md::vecmat(v, a, md::noalias(out)), (Fixed<T, 2>{{4, 6}}));
         EXPECT_MD_EQ(md::matmul(a, a, md::noalias(matrix)), square);
         EXPECT_MD_EQ(md::dot(a, a, md::noalias(matrix)), square);
         EXPECT_MD_EQ(md::dot(a, 1.), a);
@@ -245,9 +237,10 @@ TEST(Contraction, ValidateThroughAccessorBeforeWriting) {
     using Entry = ReadOnlyEntry<double>;
     using Reader = ProductReader<double, false>;
     using Shape = md::extents<std::size_t, 2>;
-    using View = md::mdspan<const double, Shape,
-                             md::core::stdex::layout_right, Reader>;
-    const Entry data[]{Entry(2.5), Entry(std::numeric_limits<double>::infinity())};
+    using View =
+        md::mdspan<const double, Shape, md::core::stdex::layout_right, Reader>;
+    const Entry data[]{Entry(2.5),
+                       Entry(std::numeric_limits<double>::infinity())};
     const View a(data, typename View::mapping_type{}, Reader{});
     Fixed<int, 2> out{{11, 12}};
     EXPECT_THROW((void)md::dot<int>(a, 1., out), std::invalid_argument);
@@ -284,8 +277,8 @@ TEST(Contraction, FiniteProductsCanHideCancellation) {
     static_assert(md::dot(x, y) == -1.);
     check_products(x, y, -1.);
     md_test::for_cases(0xfa91u, 32, [=](auto &rng) {
-        const double scale = std::ldexp(rng.integer(0, 1) ? 1. : -1.,
-                                        rng.integer(-900, 900));
+        const double scale =
+            std::ldexp(rng.integer(0, 1) ? 1. : -1., rng.integer(-900, 900));
         const Fixed<double, 2> u{{scale * (1 + e), -scale}}, v{{1 - e, 1}};
         check_products(u, v, -scale * 0x1p-54);
     });
@@ -300,8 +293,8 @@ TEST(Contraction, FiniteRemainderCanHaveTheWrongSign) {
     check_products(x, y, -.5);
 
     md_test::for_cases(0xc01du, 48, [&](auto &rng) {
-        const double s = std::ldexp(rng.integer(0, 1) ? 1. : -1.,
-                                    rng.integer(-950, 950));
+        const double s =
+            std::ldexp(rng.integer(0, 1) ? 1. : -1., rng.integer(-950, 950));
         const double tail = s * rng.integer(1, 15) / 8;
         const Fixed<double, 3> a{{-m * s, m * s * (1 + e), tail}};
         check_products(a, y, tail - s);
@@ -329,7 +322,8 @@ TEST(Contraction, SmallFiniteResidualAcrossProductScales) {
     // A representable subnormal total can consist of rounded products.
     constexpr Fixed<double, 3> a{{0x1p-1022, 0x1p-1022, 0x1p-1022}};
     constexpr Fixed<double, 3> b{{0x1p-53, 0x1p-53, 0x1p-49}};
-    static_assert(md::dot(a, b) == 9 * std::numeric_limits<double>::denorm_min());
+    static_assert(md::dot(a, b) ==
+                  9 * std::numeric_limits<double>::denorm_min());
 }
 
 TEST(Contraction, FloatCancellationWithNonzeroTail) {
@@ -337,16 +331,15 @@ TEST(Contraction, FloatCancellationWithNonzeroTail) {
     constexpr Fixed<float, 4> x{{m, 1, -m, -.5f}}, ones{{1, 1, 1, 1}};
     static_assert(md::dot(x, ones) == .5f);
     // Four interleaved rows plus a scalar remainder exercise both paths.
-    constexpr Fixed<float, 5, 4> rows{{m, 1, -m, -.5f, 0, 1, 2, 3,
-                                      -m, -1, m, .5f, 0, 0, 0, 0,
-                                      m, 1, -m, -.5f}};
+    constexpr Fixed<float, 5, 4> rows{{m, 1,   -m, -.5f, 0, 1, 2, 3, -m, -1,
+                                       m, .5f, 0,  0,    0, 0, m, 1, -m, -.5f}};
     constexpr Fixed<float, 5> expected{{.5f, 6, -.5f, 0, .5f}};
     STATIC_ASSERT_MD_EQ(md::matvec(rows, ones), expected);
     EXPECT_MD_EQ(md::matvec(rows, ones), expected);
 
     md_test::for_cases(0xc01eu, 48, [&](auto &rng) {
-        const float s = std::ldexp(rng.integer(0, 1) ? 1.f : -1.f,
-                                   rng.integer(-100, 60));
+        const float s =
+            std::ldexp(rng.integer(0, 1) ? 1.f : -1.f, rng.integer(-100, 60));
         const Fixed<float, 4> a{{m * s, s, -m * s, -.5f * s}};
         const Fixed<float, 1, 4> row{{m * s, s, -m * s, -.5f * s}};
         const Fixed<float, 4, 1> col{{1, 1, 1, 1}};
@@ -365,16 +358,16 @@ TEST(Contraction, FloatCancellationWithNonzeroTail) {
 TEST(Contraction, RoundDirectlyToFloatAtMidpoints) {
     constexpr float top = std::numeric_limits<float>::max();
     constexpr float unit = std::numeric_limits<float>::denorm_min();
-    constexpr Fixed<float, 6> x{{0x1p80f, -0x1p80f, top, 0x1p103f,
-                                  -0x1.8p74f, 0x1p73f}};
+    constexpr Fixed<float, 6> x{
+        {0x1p80f, -0x1p80f, top, 0x1p103f, -0x1.8p74f, 0x1p73f}};
     constexpr Fixed<float, 6> y{{0x1p80f, 0x1p80f, 1, 1, 1, 1}};
     // Just below the overflow midpoint. Rounding to double first loses
     // the -2^74 remainder and a second rounding would return infinity.
     static_assert(md::dot(x, y) == top);
-    constexpr Fixed<float, 6> u{{0x1p-60f, -0x1p-60f, 0x1p-75f,
-                                  0x1.8p-102f, -0x1p-102f, 0}};
-    constexpr Fixed<float, 6> v{{0x1p-60f, 0x1p-60f, 0x1p-75f,
-                                  0x1p-101f, 0x1p-102f, 1}};
+    constexpr Fixed<float, 6> u{
+        {0x1p-60f, -0x1p-60f, 0x1p-75f, 0x1.8p-102f, -0x1p-102f, 0}};
+    constexpr Fixed<float, 6> v{
+        {0x1p-60f, 0x1p-60f, 0x1p-75f, 0x1p-101f, 0x1p-102f, 1}};
     static_assert(md::dot(u, v) == unit);
     const auto check = [](auto a, const auto &b, float expected) {
         Fixed<float, 1, 6> row{};
@@ -393,7 +386,8 @@ TEST(Contraction, RoundDirectlyToFloatAtMidpoints) {
     };
     check(x, y, top);
     const volatile float tiny = unit;
-    if (tiny != 0.f) check(u, v, unit);
+    if (tiny != 0.f)
+        check(u, v, unit);
     const Fixed<float, 6> ones{{1, 1, 1, 1, 1, 1}};
     for (float tail : {-0x1p-54f, 0.f, 0x1p-54f}) {
         const Fixed<float, 6> a{{0x1p30f, -0x1p30f, 1, 0x1p-24f, tail, 0}};
@@ -411,7 +405,8 @@ TEST(Contraction, FloatRoundingChecksDoNotRaiseExceptions) {
     for (float v : {1.f, 0x1p-120f}) {
         const Fixed<float, 2> x{{v, v == 1.f ? v : -v}};
         std::fenv_t saved;
-        if (std::feholdexcept(&saved) != 0) GTEST_SKIP();
+        if (std::feholdexcept(&saved) != 0)
+            GTEST_SKIP();
         const volatile float result = md::dot(x, y);
         const auto raised = std::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
         ASSERT_EQ(std::fesetenv(&saved), 0);
@@ -433,7 +428,8 @@ TEST(Contraction, DoubleRoundingChecksDoNotRaiseExceptions) {
                      0x1.0000000000001p0}) {
         const Fixed<double, 9> x{{v}};
         std::fenv_t saved;
-        if (std::feholdexcept(&saved) != 0) GTEST_SKIP();
+        if (std::feholdexcept(&saved) != 0)
+            GTEST_SKIP();
         const volatile double result = md::dot(x, y);
         const auto raised = std::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
         ASSERT_EQ(std::fesetenv(&saved), 0);
@@ -465,10 +461,10 @@ TEST(Contraction, PaddingDotKeepsOnePass) {
     // Padding must not change the cancellation threshold at 8 or
     // effectively double the length in the error bound at powers of two.
     for (std::size_t n : {8, 9, 64, 65, 65536, 65537}) {
-        const double tail = n <= 9 ? 0x1p-25
-                                   : n <= 65 ? 0x1.8p-25 : 0x1.8p-15;
+        const double tail = n <= 9 ? 0x1p-25 : n <= 65 ? 0x1.8p-25 : 0x1.8p-15;
         auto x = md::full(Shape{n}, 0.);
-        for (int i = 0; i < 8; ++i) x(i) = i % 2 ? -1. : 1.;
+        for (int i = 0; i < 8; ++i)
+            x(i) = i % 2 ? -1. : 1.;
         x(7) += tail;
         const auto y = md::full(Shape{n}, 1.);
         std::size_t reads = 0;
@@ -489,7 +485,8 @@ TEST(Contraction, ZeroPaddingAcrossTheLengthBound) {
         const auto y = md::full(md::dims<1>{n}, 1.);
         x(0) = 0x1p26;
         for (int i = 1; i < 31; ++i) {
-            if (i != 16) x(i) = 0x1p-27;
+            if (i != 16)
+                x(i) = 0x1p-27;
         }
         x(31) = -0x1p26 + 1. + 0x1p-6;
         const md::mdspan<const double, md::dims<2>> a(x.data(), 1, n);
@@ -509,7 +506,8 @@ TEST(Contraction, ACancelledLeadingSumCanUseTheSignedRemainder) {
     constexpr std::size_t n = 8191;
     auto x = md::full(Shape{n}, 1.f);
     const auto y = md::full(Shape{n}, 1.f);
-    for (std::size_t i = 2; i < n; i += 2) x(i) = -1;
+    for (std::size_t i = 2; i < n; i += 2)
+        x(i) = -1;
     for (const float tail : {0x1p-55f, -0x1p-55f}) {
         x(1) = tail;
         std::size_t reads = 0;
@@ -531,11 +529,14 @@ TEST(Contraction, LongAlternatingDotKeepsOnePass) {
         if constexpr (std::same_as<T, float>) {
             // A lost addend is far too small to affect float rounding.
             x(1) = 0x1p-55f;
-            for (std::size_t i = 2; i < n; i += 2) x(i) = -1;
+            for (std::size_t i = 2; i < n; i += 2)
+                x(i) = -1;
         } else {
             // Padding a bounded partial sum with zero changes no product.
-            for (std::size_t i = 1; i < n; i += 2) x(i) = -1;
-            if (n % 2 == 0) x(n - 1) = 0;
+            for (std::size_t i = 1; i < n; i += 2)
+                x(i) = -1;
+            if (n % 2 == 0)
+                x(n - 1) = 0;
         }
         std::size_t reads = 0;
         const View a(x.data(), typename View::mapping_type{Shape{n}},
@@ -577,7 +578,8 @@ TEST(Contraction, ExactOrthogonalityWithinConstantEvaluationBudget) {
     constexpr auto b = [] {
         auto m = md::full(md::extents<std::size_t, 24, 24>{}, 1.f);
         for (int i = 1; i < 24; i += 2)
-            for (int j = 0; j < 24; ++j) m(i, j) = -1.f;
+            for (int j = 0; j < 24; ++j)
+                m(i, j) = -1.f;
         return m;
     }();
     constexpr auto zeros = md::matmul(a, b);
@@ -593,7 +595,8 @@ TEST(Contraction, ReassociationCannotHidePartialOverflow) {
         Fixed<double, 32> x{{peak, peak}}, y{};
         x(j) = t;
         x(j + 1) = x(j + 2) = -peak;
-        for (int i = 0; i < 32; ++i) y(i) = 1.;
+        for (int i = 0; i < 32; ++i)
+            y(i) = 1.;
         check_products(x, y, t);
     };
     check(2, 1.);
@@ -612,10 +615,12 @@ TEST(Contraction, RoundAcrossSeparatedExponentRanges) {
     static_assert(md::dot(tie, weights) == 1.);
     constexpr Fixed<double, 4> tiny{{peak, -peak, 0x1p-1022, 0x1p-1022}};
     constexpr Fixed<double, 4> scale{{2., 2., 0x1p-53, 0x1p-53}};
-    static_assert(md::dot(tiny, scale) == std::numeric_limits<double>::denorm_min());
+    static_assert(md::dot(tiny, scale) ==
+                  std::numeric_limits<double>::denorm_min());
     md_test::for_cases(0xfa93u, 32, [&](auto &rng) {
         const bool above = rng.integer(0, 1) != 0;
-        const double tail = std::ldexp(above ? 1. : -1., -rng.integer(55, 1000));
+        const double tail =
+            std::ldexp(above ? 1. : -1., -rng.integer(55, 1000));
         const Fixed<double, 5> x{{peak, -peak, 1., 0x1p-53, tail}};
         check_products(x, weights, above ? 0x1.0000000000001p0 : 1.);
     });
@@ -680,16 +685,16 @@ TEST(Contraction, DoubleRecoversOverflowingProductsAndPartialSums) {
     constexpr double m = std::numeric_limits<double>::max();
     constexpr Fixed<double, 2> x{{-m, m}}, y{{1., 2.}};
     constexpr Fixed<double, 16> terms{{m, m, -m, -m}};
-    constexpr Fixed<double, 16> ones{{1, 1, 1, 1, 1, 1, 1, 1,
-                                     1, 1, 1, 1, 1, 1, 1, 1}};
+    constexpr Fixed<double, 16> ones{
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
     static_assert(md::dot(x, y) == m);
     static_assert(md::matmul(terms, ones) == 0.);
     EXPECT_EQ(md::dot(x, y), m);
     EXPECT_EQ(md::dot(terms, ones), 0.);
 
     const Fixed<double, 1, 16> row{{m, m, -m, -m}};
-    const Fixed<double, 16, 1> col{{1, 1, 1, 1, 1, 1, 1, 1,
-                                    1, 1, 1, 1, 1, 1, 1, 1}};
+    const Fixed<double, 16, 1> col{
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
     EXPECT_EQ(md::matvec(row, ones)(0), 0.);
     EXPECT_EQ(md::vecmat(terms, col)(0), 0.);
     EXPECT_EQ(md::matmul(row, col)(0, 0), 0.);
@@ -768,8 +773,8 @@ TEST(Contraction, OppositeFloatProductsPreserveExactMiddleTerm) {
 }
 
 TEST(Contraction, FloatMatvecIndependentRowsAndRemainders) {
-    constexpr Fixed<float, 5, 3> a{{0x1p28f, 1, -0x1p28f, 0, 2, 0, 0, 3,
-                                   0, 0, 4, 0, 0x1p28f, 5, -0x1p28f}};
+    constexpr Fixed<float, 5, 3> a{{0x1p28f, 1, -0x1p28f, 0, 2, 0, 0, 3, 0, 0,
+                                    4, 0, 0x1p28f, 5, -0x1p28f}};
     constexpr Fixed<float, 3> ones{{1, 1, 1}};
     constexpr Fixed<float, 5> expected{{1, 2, 3, 4, 5}};
     STATIC_ASSERT_MD_EQ(md::matvec(a, ones), expected);
@@ -861,7 +866,8 @@ constexpr bool modular_contractions(std::int32_t x) {
     return md::dot(m, m)(0, 0) == product &&
            md::matmul(m, m)(0, 0) == product &&
            md::matvec(m, v)(0) == product && md::vecmat(v, m)(0) == product &&
-           md::matmul(row, col)(0, 0) == sum && md::matvec(row, ones)(0) == sum &&
+           md::matmul(row, col)(0, 0) == sum &&
+           md::matvec(row, ones)(0) == sum &&
            md::vecmat(ones, md::transpose(row))(0) == sum;
 }
 

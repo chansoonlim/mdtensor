@@ -80,9 +80,9 @@ struct promote_type_impl<I1, I2> {
     // uint8 + uint16, which C++ would otherwise promote to int.
     using common_t = std::common_type_t<I1, I2>;
     using wider_t = std::conditional_t<(sizeof(I1) > sizeof(I2)), I1, I2>;
-    using type = std::conditional_t<
-        (sizeof(I1) != sizeof(I2) && sizeof(common_t) > sizeof(wider_t)),
-        wider_t, common_t>;
+    using type = std::conditional_t<(sizeof(I1) != sizeof(I2) &&
+                                     sizeof(common_t) > sizeof(wider_t)),
+                                    wider_t, common_t>;
 };
 
 template <typename S, typename U>

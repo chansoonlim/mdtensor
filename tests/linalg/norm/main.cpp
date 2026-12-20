@@ -80,7 +80,8 @@ TEST(Norm, PromoteIntegersBeforeSquaring) {
         {16, 0, 12, 16}};
     constexpr auto n = md::linalg::norm(x);
     static_assert(std::is_same_v<typename decltype(n)::value_type, double>);
-    static_assert(decltype(n)::rank() == 1 && decltype(n)::static_extent(0) == 2);
+    static_assert(decltype(n)::rank() == 1 &&
+                  decltype(n)::static_extent(0) == 2);
     static_assert(n(0) == 16. && n(1) == 20.);
     STATIC_ASSERT_MD_EQ((md::linalg::norm<void, md::Backend::SIMD>(x)), n);
 
@@ -138,7 +139,8 @@ TEST(Norm, CheckOutputConstraints) {
     static_assert(!norm_into<Matrix, Tagged>);
 
     // An explicit integral dtype still computes the norm in double.
-    static_assert(!norm_into<Matrix, Narrow> && !norm_into<Matrix, Narrow, int>);
+    static_assert(!norm_into<Matrix, Narrow> &&
+                  !norm_into<Matrix, Narrow, int>);
     static_assert(norm_into<Matrix, Narrow, float>);
     static_assert(norm_into<Matrix, Narrow, const float &>);
     static_assert(norm_into<Matrix, View, float>);
@@ -174,7 +176,8 @@ TEST(Norm, RequireLastAxis) {
     // NumPy 2.3.5, axis=-1 requires a vector axis, even if it is empty.
     static_assert(!has_norm<md::mdspan<float, md::dims<0>>>);
     static_assert(!has_norm<float>);
-    static_assert(has_norm<md::mdspan<const float, md::extents<std::size_t, 0>>>);
+    static_assert(
+        has_norm<md::mdspan<const float, md::extents<std::size_t, 0>>>);
     static_assert(has_norm<md::mdspan<const float, md::dims<1>>>);
     static_assert(has_norm<md::tensor<int, md::extents<std::size_t, 2, 3>>>);
 }
@@ -307,7 +310,7 @@ TEST(Norm, ReadEachAccessorValueOnce) {
     const md::mdspan<const float, E, L, ScaledReader> x(
         data.data(), L::mapping<E>{}, ScaledReader{&reads});
     const auto n = md::linalg::norm<void, md::Backend::SIMD,
-                                     md::core::AliasMode::NO_ALIAS>(x);
+                                    md::core::AliasMode::NO_ALIAS>(x);
     EXPECT_EQ(n, 10.f);
     EXPECT_EQ(reads, data.size());
 }

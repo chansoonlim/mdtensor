@@ -11,12 +11,9 @@
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::fixed;
-    static constexpr auto kernel(std::size_t) {
-        return "kernel=short_circuit";
-    }
+    static constexpr auto kernel(std::size_t) { return "kernel=short_circuit"; }
 
-    template <typename dtype>
-    static inline void run(benchmark::State &state) {
+    template <typename dtype> static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto in1 = benchmarking::input<dtype>(len);

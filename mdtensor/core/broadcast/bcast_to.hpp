@@ -21,8 +21,8 @@ template <mdspan_c View, typename Index, std::size_t... Dims>
 broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
     constexpr auto rank = sizeof...(Dims);
     constexpr auto leading = rank - View::rank();
-    using source_t = std::conditional_t<View::rank() == 0, Index,
-                                         typename View::index_type>;
+    using source_t =
+        std::conditional_t<View::rank() == 0, Index, typename View::index_type>;
     using index_t = derived_index_t<rank, source_t, Index>;
     using shape_t = extents<index_t, Dims...>;
     (void)checked_size<index_t>(shape);
@@ -97,7 +97,7 @@ template <mdspan_c View, extents_c Shape>
 // once, including when its offset policy has a different handle type.
 template <mdspan_c View, typename Mapping>
 [[nodiscard]] constexpr auto remap_view(const View &view,
-                                       const Mapping &mapping) {
+                                        const Mapping &mapping) {
     using source_t = typename View::layout_type;
     using layout_t = typename Mapping::layout_type;
     using shape_t = typename Mapping::extents_type;
@@ -117,8 +117,8 @@ template <mdspan_c View, typename Mapping>
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto
-broadcast_to(detail::borrowed_source auto &&in, auto &&shape) {
+[[nodiscard]] constexpr auto broadcast_to(detail::borrowed_source auto &&in,
+                                          auto &&shape) {
     const auto in_mds = to_const_mdspan(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 

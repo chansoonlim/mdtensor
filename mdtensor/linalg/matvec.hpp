@@ -25,7 +25,8 @@ constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
     const auto accumulate = [&](auto &sums, col_t first, col_t last) {
         for (col_t j = first; j < last; ++j) {
             const auto y = b(j);
-            for (int r = 0; r < Rows; ++r) sums[r].add(a(i + r, j), y);
+            for (int r = 0; r < Rows; ++r)
+                sums[r].add(a(i + r, j), y);
         }
     };
     acc_t sums[Rows]{};
@@ -34,15 +35,18 @@ constexpr void matvec_float_rows(const auto &a, const auto &b, const auto &out,
     accumulate(sums, 0, first);
     while (first < n) {
         acc_t part[Rows]{};
-        const auto count = std::min(acc_t::block_size, len - std::size_t(first));
+        const auto count =
+            std::min(acc_t::block_size, len - std::size_t(first));
         const auto last = static_cast<col_t>(first + count);
         accumulate(part, first, last);
-        for (int r = 0; r < Rows; ++r) sums[r].merge(part[r]);
+        for (int r = 0; r < Rows; ++r)
+            sums[r].merge(part[r]);
         first = last;
     }
     for (int r = 0; r < Rows; ++r) {
-        out(i + r) = sums[r].value(n, [&](auto j) { return a(i + r, j); },
-                                   b, acc_t::blocked_depth(len));
+        out(i + r) = sums[r].value(
+            n, [&](auto j) { return a(i + r, j); }, b,
+            acc_t::blocked_depth(len));
     }
 }
 

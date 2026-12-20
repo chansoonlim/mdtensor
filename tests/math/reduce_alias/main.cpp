@@ -165,13 +165,13 @@ TEST(ReduceAlias, ExplicitModes) {
 TEST(ReduceAlias, ParallelStridedOutputsShareInputMaskAndSeed) {
     constexpr auto backend = md::Backend::OPENMP;
     tensor<int, 2, 3, 2> x{{1, 2, 3, 4, 5, 6, 7, 8, 0, 10, 11, 12}};
-    auto out = md::submdspan(x, md::slice<1, 2>{}, md::full_extent,
-                             md::slice<0, 1>{});
+    auto out =
+        md::submdspan(x, md::slice<1, 2>{}, md::full_extent, md::slice<0, 1>{});
     auto mask = md::submdspan(x, 1, 1, md::full_extent);
     // The first output supplies the seed and the second controls selection
     // for all three slices. Only the odd-indexed elements are selected.
-    static_cast<void>(md::sum<int, true, backend>(
-        x, md::axes<-1, 0>{}, out, out(0, 0, 0), mask));
+    static_cast<void>(md::sum<int, true, backend>(x, md::axes<-1, 0>{}, out,
+                                                  out(0, 0, 0), mask));
     EXPECT_MD_EQ(out, (tensor<int, 1, 3, 1>{{17, 21, 25}}));
 }
 

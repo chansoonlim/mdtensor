@@ -79,8 +79,8 @@ TEST(compile_time, 2) {
     static_assert(
         md::is_same_extents(u1.extents(), md::extents<index_t, 3, 2, 4, 8>{}));
 
-    STATIC_ASSERT_MD_NEAR(
-        a, md::linalg::matmul(p1, md::linalg::matmul(l1, u1)), 1e-5);
+    STATIC_ASSERT_MD_NEAR(a, md::linalg::matmul(p1, md::linalg::matmul(l1, u1)),
+                          1e-5);
 
     constexpr auto out2 = md::linalg::lu<true>(a);
     constexpr auto pl2 = std::get<0>(out2);

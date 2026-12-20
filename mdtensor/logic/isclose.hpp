@@ -25,8 +25,8 @@ namespace detail {
 // np.result_type(b, 1.) keeps a floating reference and converts integers
 // (including bool) to float64 before both subtraction and equality.
 template <typename B>
-using close_reference_t = std::conditional_t<core::integral_c<B>, double,
-                                             std::remove_cvref_t<B>>;
+using close_reference_t =
+    std::conditional_t<core::integral_c<B>, double, std::remove_cvref_t<B>>;
 
 // NumPy's defaults are Python floats. They adopt the dtype of the operand
 // at each step. Explicit C++ scalars and tensors retain their own dtype.
@@ -46,9 +46,8 @@ template <typename T, typename Tol>
 
 // Infer dtypes from the views so adapters only need to_mdspan(). Keep
 // default tolerance values alive for the entire batch.
-[[nodiscard]] constexpr auto with_close_inputs(auto &in1, auto &in2,
-                                                auto &rtol, auto &atol,
-                                                auto &&run) {
+[[nodiscard]] constexpr auto with_close_inputs(auto &in1, auto &in2, auto &rtol,
+                                               auto &atol, auto &&run) {
     const auto in1_mds = core::to_const_mdspan(in1);
     const auto in2_mds = core::to_const_mdspan(in2);
     using ref_t = close_reference_t<typename decltype(in2_mds)::value_type>;
@@ -174,8 +173,8 @@ isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
     const auto run = [&](const auto &x, const auto &y, const auto &r,
                          const auto &a) {
         auto out_md = core::resolve_broadcasted_output<bool>(
-            core::forward_output<out_t>(out), core::extents<std::uint8_t>{},
-            x, y, r, a, out);
+            core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, x,
+            y, r, a, out);
 
         core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
             [equal_nan](auto &&...elems) {

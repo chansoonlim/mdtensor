@@ -123,8 +123,8 @@ to_output_mdspan(core::writable_view_source_c auto &&out) {
 }
 
 using core::submdspan;
-using core::submdspan_with_space;
 using core::submdspan_from_left;
 using core::submdspan_from_right;
+using core::submdspan_with_space;
 
 } // namespace mdtensor

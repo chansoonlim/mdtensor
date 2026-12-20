@@ -37,9 +37,10 @@ constexpr auto backend = md::Backend::OPENMP;
 constexpr auto first = md::axes<0>{};
 } // namespace
 
-extern "C" void __real_GOMP_parallel(void (*)(void *), void *, unsigned, unsigned);
+extern "C" void __real_GOMP_parallel(void (*)(void *), void *, unsigned,
+                                     unsigned);
 extern "C" void __wrap_GOMP_parallel(void (*fn)(void *), void *arg,
-                                      unsigned workers, unsigned flags) {
+                                     unsigned workers, unsigned flags) {
     ++regions;
     __real_GOMP_parallel(fn, arg, workers, flags);
 }
@@ -52,14 +53,14 @@ TEST(NumericReduction, OneRegionPerPass) {
         auto mask = md::ones<bool>(md::dims<2>{rows, 1});
         for (int i = 0; i < rows; ++i) {
             mask(i, 0) = i % 2;
-            for (int j = 0; j < cols; ++j) x(i, j) = i + j;
+            for (int j = 0; j < cols; ++j)
+                x(i, j) = i + j;
         }
         auto out = md::ones<int>(md::dims<1>{cols});
         const unsigned passes = cols == 0 ? 0 : 1;
 
         regions = 0;
-        static_cast<void>(
-            md::sum<int, false, backend>(x, first, out, 7, mask));
+        static_cast<void>(md::sum<int, false, backend>(x, first, out, 7, mask));
         EXPECT_EQ(regions.load(), passes);
         // Sum of the first 256 odd numbers plus one offset per selected row.
         for (int j = 0; j < cols; ++j) {
@@ -69,7 +70,8 @@ TEST(NumericReduction, OneRegionPerPass) {
         regions = 0;
         const auto hi = md::max<int, false, backend>(x, first);
         EXPECT_EQ(regions.load(), passes);
-        for (int j = 0; j < cols; ++j) EXPECT_EQ(hi(j), rows - 1 + j);
+        for (int j = 0; j < cols; ++j)
+            EXPECT_EQ(hi(j), rows - 1 + j);
 
         // A supplied output requires checking all selections before writing.
         regions = 0;
@@ -77,7 +79,8 @@ TEST(NumericReduction, OneRegionPerPass) {
             md::min<int, false, backend>(x, first, out, std::nullopt, mask));
         EXPECT_GE(regions.load(), passes);
         EXPECT_LE(regions.load(), 2 * passes);
-        for (int j = 0; j < cols; ++j) EXPECT_EQ(out(j), 1 + j);
+        for (int j = 0; j < cols; ++j)
+            EXPECT_EQ(out(j), 1 + j);
     }
 }
 
@@ -128,8 +131,10 @@ TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
     md::detail::sum_batch<backend, 2, false>(
         [&](const auto &, auto &out) {
             out = omp_get_thread_num();
-            if (out == 0) team = omp_get_num_threads();
-        }, md::core::to_const_mdspan(x), md::core::to_mdspan(owner));
+            if (out == 0)
+                team = omp_get_num_threads();
+        },
+        md::core::to_const_mdspan(x), md::core::to_mdspan(owner));
     // A contiguous block of outputs belongs to each active worker.
     EXPECT_EQ(owner(0, 0), 0);
     for (int i = 1; i < rows; ++i) {
@@ -140,9 +145,11 @@ TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
 
     regions = 0;
     const auto sums = md::sum<float, false, backend>(x, md::axes<2>{});
-    const bool parallel = omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
+    const bool parallel =
+        omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
     EXPECT_EQ(regions.load(), parallel ? 1u : 0u);
-    for (int i = 0; i < rows; ++i) EXPECT_EQ(sums(0, i), 128.f);
+    for (int i = 0; i < rows; ++i)
+        EXPECT_EQ(sums(0, i), 128.f);
 }
 
 TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
@@ -155,10 +162,11 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
 
     const auto empty = md::ones<float>(md::dims<3>{1, 8, 0});
     regions = 0;
-    const auto seeded = md::sum<float, false, backend>(
-        empty, md::axes<2>{}, std::nullopt, 7.f);
+    const auto seeded =
+        md::sum<float, false, backend>(empty, md::axes<2>{}, std::nullopt, 7.f);
     EXPECT_EQ(regions.load(), 0u);
-    for (int i = 0; i < 8; ++i) EXPECT_EQ(seeded(0, i), 7.f);
+    for (int i = 0; i < 8; ++i)
+        EXPECT_EQ(seeded(0, i), 7.f);
 
     // A caller may already be distributing work across an OpenMP team.
     auto out = md::ones<float>(md::dims<2>{1, 8});
@@ -167,9 +175,11 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
 #pragma omp single
         {
             regions = 0;
-            static_cast<void>(md::sum<float, false, backend>(x, md::axes<2>{}, out));
+            static_cast<void>(
+                md::sum<float, false, backend>(x, md::axes<2>{}, out));
         }
     }
     EXPECT_EQ(regions.load(), 0u);
-    for (int i = 0; i < 8; ++i) EXPECT_EQ(out(0, i), 16.f);
+    for (int i = 0; i < 8; ++i)
+        EXPECT_EQ(out(0, i), 16.f);
 }

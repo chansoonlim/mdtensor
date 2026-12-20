@@ -91,9 +91,9 @@ TEST(CoreAlias, RejectPartialOutputCollisionBeforeKernel) {
                  std::invalid_argument);
     EXPECT_THROW(md::core::batch(kernel, flags, x, a, md::always_copy(b)),
                  std::invalid_argument);
-    EXPECT_THROW(md::core::reduce(kernel, md::axes<0>{}, flags, x,
-                                  dst[0], dst[0]),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        md::core::reduce(kernel, md::axes<0>{}, flags, x, dst[0], dst[0]),
+        std::invalid_argument);
     EXPECT_FALSE(called);
 }
 
@@ -197,12 +197,12 @@ TEST(CoreAlias, RandomForwardsOutputTags) {
     Row b{{4, 0, 2}};
     static_cast<void>(
         md::random::uniform(Shape{}, a(0), 10.0, md::always_copy(a), seed));
-    EXPECT_MD_EQ(
-        a, md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed));
+    EXPECT_MD_EQ(a,
+                 md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed));
     static_cast<void>(
         md::random::randint<int>(Shape{}, b(0), 10, md::always_copy(b), seed));
-    EXPECT_MD_EQ(
-        b, md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed));
+    EXPECT_MD_EQ(b,
+                 md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed));
     static_cast<void>(md::random::rand(Shape{}, md::noalias(a), seed));
     EXPECT_MD_EQ(a, md::random::rand(Shape{}, std::nullopt, seed));
 }

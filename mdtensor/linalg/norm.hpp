@@ -27,7 +27,9 @@ template <typename T>
 concept norm_view_source_c =
     (core::mdspan_c<T> &&
      std::constructible_from<std::remove_cvref_t<T>, T &>) ||
-    requires(T &x) { { x.to_mdspan() } -> core::mdspan_c; };
+    requires(T &x) {
+        { x.to_mdspan() } -> core::mdspan_c;
+    };
 
 // Check the original destination's lifetime before inspecting its view.
 // This preserves lvalue adapters with a to_mdspan() member. Unknown
@@ -83,8 +85,7 @@ template <core::floating_c calc_t,
 template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto norm(auto &&in,
-                                  out_t &&out = out_t{std::nullopt})
+[[nodiscard]] constexpr auto norm(auto &&in, out_t &&out = out_t{std::nullopt})
     requires detail::norm_view_source_c<decltype(in)> &&
              detail::norm_inputs_c<dtype, decltype(core::to_mdspan(in)), out_t>
 {
@@ -105,8 +106,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             out = ufunc::norm_ufunc_native<calc_t, backend>(
                 std::forward<decltype(in)>(in));
         },
-        std::index_sequence<1, 0>{},
-        std::integer_sequence<bool, true, false>{}, in_mds, out_md);
+        std::index_sequence<1, 0>{}, std::integer_sequence<bool, true, false>{},
+        in_mds, out_md);
 
     return out_md;
 }

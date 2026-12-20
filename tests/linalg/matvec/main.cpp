@@ -60,10 +60,12 @@ TEST(Matvec, InterleavedFloatRowsUseTheSameBoundAsTheRemainder) {
     for (std::size_t j = 0; j < n; ++j) {
         b(j) = 1;
         const auto v = j == 0 ? 1.f : j == 1 ? 0x1p-55f : j % 2 ? 1.f : -1.f;
-        for (std::size_t r = 0; r < 5; ++r) a(r, j) = v * (r % 2 ? -1 : 1);
+        for (std::size_t r = 0; r < 5; ++r)
+            a(r, j) = v * (r % 2 ? -1 : 1);
     }
     const auto y = md::linalg::matvec(a, b);
-    for (std::size_t r = 0; r < 5; ++r) EXPECT_EQ(y(r), r % 2 ? -1.f : 1.f);
+    for (std::size_t r = 0; r < 5; ++r)
+        EXPECT_EQ(y(r), r % 2 ? -1.f : 1.f);
 
     // Count vector reads, including any re-reads from a refinement.
     std::size_t reads = 0;
@@ -75,7 +77,8 @@ TEST(Matvec, InterleavedFloatRowsUseTheSameBoundAsTheRemainder) {
     md::linalg::detail::matvec_float_rows<4>(
         a, counted, md::mdspan<float, md::dims<1>>(storage, 4), 0);
     EXPECT_EQ(reads, n);
-    for (int i = 0; i < 4; ++i) EXPECT_EQ(storage[i], y(i));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(storage[i], y(i));
 }
 
 TEST(Matvec, FloatBlockBoundaryIsConstexpr) {

@@ -50,8 +50,8 @@ TEST(BoolCount, MaskedAxesInitialAndKeepdims) {
     const md::tensor<bool, md::dims<2>> where{
         {false, false, false, true, true, false}, md::dims<2>{2, 3}};
 
-    const auto counts = md::sum<void, true>(mask, axis, std::nullopt,
-                                            std::nullopt, where);
+    const auto counts =
+        md::sum<void, true>(mask, axis, std::nullopt, std::nullopt, where);
     static_assert(std::is_same_v<typename decltype(counts)::value_type, Count>);
     EXPECT_EQ(counts.extent(1), 1u);
     EXPECT_EQ(counts(0, 0), 0);
@@ -65,8 +65,8 @@ TEST(BoolCount, MaskedAxesInitialAndKeepdims) {
 }
 
 TEST(BoolCount, ExplicitDtypeOverridesIntegerPromotion) {
-    const md::tensor<bool, md::dims<2>> mask{
-        {false, false, true, true}, md::dims<2>{2, 2}};
+    const md::tensor<bool, md::dims<2>> mask{{false, false, true, true},
+                                             md::dims<2>{2, 2}};
     static_assert(std::is_same_v<decltype(md::sum<bool>(mask)), bool>);
     static_assert(std::is_same_v<decltype(md::sum<int>(mask)), int>);
     EXPECT_EQ(md::sum<int>(mask), 2);
@@ -78,14 +78,15 @@ TEST(BoolCount, ExplicitDtypeOverridesIntegerPromotion) {
     const auto bytes = md::ones<std::int8_t>(128);
     static_assert(std::is_same_v<decltype(md::sum(bytes)), Count>);
     EXPECT_EQ(md::sum(bytes), 128);
-    static_assert(std::is_same_v<decltype(md::sum<std::int8_t>(bytes)),
-                                 std::int8_t>);
+    static_assert(
+        std::is_same_v<decltype(md::sum<std::int8_t>(bytes)), std::int8_t>);
     EXPECT_EQ(md::sum<std::int8_t>(bytes), -128);
 }
 
 TEST(BoolCount, InitialUsesAccumulatorTypeBeforeWidening) {
     const auto x = md::ones<bool>(md::dims<2>{2, 2});
-    const md::tensor<bool, md::dims<2>> where{{false, false, false, true}, 2, 2};
+    const md::tensor<bool, md::dims<2>> where{
+        {false, false, false, true}, 2, 2};
     auto out = md::full<double>(2, -9.);
     const auto ref = md::sum(x, axis, std::nullopt, 0.75, where);
     static_cast<void>(md::sum(x, axis, out, 0.75, where));

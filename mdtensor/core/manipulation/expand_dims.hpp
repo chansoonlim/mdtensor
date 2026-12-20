@@ -15,9 +15,8 @@ namespace mdtensor::core {
 namespace detail {
 
 template <mdspan_c View, extents_c Shape, typename Axes>
-[[nodiscard]] constexpr auto expand_strided_view(const View &view,
-                                                 const Shape &shape,
-                                                 Axes positions) {
+[[nodiscard]] constexpr auto
+expand_strided_view(const View &view, const Shape &shape, Axes positions) {
     if (!view.is_strided()) {
         throw std::invalid_argument("expand_dims requires a strided view.");
     }

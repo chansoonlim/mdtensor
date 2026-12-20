@@ -57,15 +57,16 @@ TEST(PropertyCases, InclusiveBoundsAndInvalidInterval) {
 }
 
 TEST(PropertyCases, TensorFailuresIncludeReplayInformation) {
-    EXPECT_NONFATAL_FAILURE(md_test::for_cases(17u, 1, [](auto &) {
-        EXPECT_MD_EQ(a, b);
-    }), "seed=17 case=0");
-    EXPECT_FATAL_FAILURE(md_test::for_cases(42u, 1, [](auto &) {
-        ASSERT_MD_EQ(a, b);
-    }), "seed=42 case=0");
-    EXPECT_FATAL_FAILURE(md_test::for_cases(23u, 1, [](auto &) {
-        throw std::runtime_error("unexpected");
-    }), "seed=23 case=0");
+    EXPECT_NONFATAL_FAILURE(
+        md_test::for_cases(17u, 1, [](auto &) { EXPECT_MD_EQ(a, b); }),
+        "seed=17 case=0");
+    EXPECT_FATAL_FAILURE(
+        md_test::for_cases(42u, 1, [](auto &) { ASSERT_MD_EQ(a, b); }),
+        "seed=42 case=0");
+    EXPECT_FATAL_FAILURE(
+        md_test::for_cases(
+            23u, 1, [](auto &) { throw std::runtime_error("unexpected"); }),
+        "seed=23 case=0");
 }
 
 TEST(TensorAssertions, ElementwiseOrderingAndWholeInequality) {
@@ -144,7 +145,8 @@ TEST(TensorAssertions, LargeIntegerDistances) {
     static_assert(!compare<op::close>(min, min + 1, {0., 0.}).passed());
     STATIC_ASSERT_MD_NEAR(min, min + 1, 1.);
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(n, n + 1, 0.), "abs_error=1");
-    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(n, n + 1, 0., 0.), "abs_error=1");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(n, n + 1, 0., 0.),
+                            "abs_error=1");
 
     for_cases(0x53b17u, 96, [](auto &rng) {
         const auto x = std::uint64_t{1} << rng.integer(53, 63);
@@ -201,8 +203,8 @@ TEST(TensorAssertions, StrictComparisonsPreserveSubnormalBits) {
         const volatile T zero = T{0};
         EXPECT_MD_GT(tiny, zero);
         EXPECT_MD_EQ(zero, -T{0});
-        EXPECT_FALSE(md_test::compare<md_test::op::close>(
-                         tiny, zero, {0., 0.}).passed());
+        EXPECT_FALSE(md_test::compare<md_test::op::close>(tiny, zero, {0., 0.})
+                         .passed());
     };
     check.template operator()<float>();
     check.template operator()<double>();
@@ -262,7 +264,8 @@ TEST(TensorAssertions, TinyReferenceWithLargeRelativeTolerance) {
         const int bit = rng.integer(0, 51);
         const int shift = rng.integer(128, 1023);
         const auto sign = std::uint64_t(rng.integer(0, 1)) << 63;
-        const auto ref = std::bit_cast<double>(sign | (std::uint64_t{1} << bit));
+        const auto ref =
+            std::bit_cast<double>(sign | (std::uint64_t{1} << bit));
         const auto pow2 = [](int e) {
             return std::bit_cast<double>(std::uint64_t(e + 1023) << 52);
         };
@@ -286,8 +289,8 @@ TEST(TensorAssertions, ScaledBoundsAvoidOverflowInConstantEvaluation) {
     static_assert(!compare<op::close>(max, -max / 2, {2., 0.}).passed());
 
     for_cases(0xA110u, 48, [](auto &rng) {
-        const auto x = std::numeric_limits<long double>::max() /
-                       rng.integer(2, 32);
+        const auto x =
+            std::numeric_limits<long double>::max() / rng.integer(2, 32);
         const int k = rng.integer(1, 32);
         EXPECT_EQ(compare<op::close>(x, -x, {k / 8., 0.}).passed(), k >= 16);
         const auto y = std::numeric_limits<double>::max();
@@ -311,7 +314,8 @@ TEST(TensorAssertions, LongDoubleDistances) {
     static_assert(!compare<op::close>(x, x / 2, {0., 0.}).passed());
     STATIC_ASSERT_MD_ALLCLOSE(x, x / 2, 1., 0.);
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(x, x / 2, 0.), "abs_error=");
-    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(x, x / 2, 0.5, 0.), "abs_error=");
+    EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(x, x / 2, 0.5, 0.),
+                            "abs_error=");
 }
 
 TEST(TensorAssertions, PrecisionAndTolerances) {
@@ -348,10 +352,10 @@ TEST(TensorAssertions, ExtremeAndInvalidTolerances) {
     constexpr double max = std::numeric_limits<double>::max();
     constexpr double inf = std::numeric_limits<double>::infinity();
     STATIC_ASSERT_MD_NEAR(max, -max, inf);
-    static_assert(!md_test::compare<md_test::op::close>(
-                       max, -max, {1e-20, max}).passed());
-    static_assert(!md_test::compare<md_test::op::close>(
-                       1., 0., {inf, 0.}).passed());
+    static_assert(!md_test::compare<md_test::op::close>(max, -max, {1e-20, max})
+                       .passed());
+    static_assert(
+        !md_test::compare<md_test::op::close>(1., 0., {inf, 0.}).passed());
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_NEAR(a, a, -1.), "nonnegative");
     EXPECT_NONFATAL_FAILURE(EXPECT_MD_ALLCLOSE(max, -max, 1e-20, max),
                             "index=()");

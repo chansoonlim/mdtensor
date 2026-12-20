@@ -18,10 +18,9 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
           core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
           axes_t... axes, typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto any(auto &&in,
-                                 std::integer_sequence<axes_t, axes...> dims,
-                                 out_t &&out = out_t{std::nullopt},
-                                 where_t &&where = where_t{std::nullopt})
+[[nodiscard]] constexpr auto
+any(auto &&in, std::integer_sequence<axes_t, axes...> dims,
+    out_t &&out = out_t{std::nullopt}, where_t &&where = where_t{std::nullopt})
     requires(core::reduction_input_c<decltype(in), sizeof...(axes)> &&
              core::ufunc_optional_input_c<where_t> &&
              core::ufunc_output_c<out_t, bool>)
@@ -68,9 +67,9 @@ template <core::Backend backend = core::Backend::AUTO,
     requires core::ufunc_optional_input_c<where_t>
 [[nodiscard]] constexpr bool any(core::arithmetic_tensor_c auto &&in,
                                  where_t &&where = where_t{std::nullopt}) {
-    return any<false, backend, mode>(
-        std::forward<decltype(in)>(in), axes<>{}, std::nullopt,
-        std::forward<decltype(where)>(where));
+    return any<false, backend, mode>(std::forward<decltype(in)>(in), axes<>{},
+                                     std::nullopt,
+                                     std::forward<decltype(where)>(where));
 }
 
 } // namespace mdtensor

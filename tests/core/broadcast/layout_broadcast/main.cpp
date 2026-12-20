@@ -27,7 +27,8 @@ namespace ex = md::core::stdex;
 
 constexpr bool scalar_and_empty() {
     int x = 7;
-    const auto repeated = md::broadcast_to(x, md::dims<2, std::uint8_t>{20, 20});
+    const auto repeated =
+        md::broadcast_to(x, md::dims<2, std::uint8_t>{20, 20});
     static_assert(std::is_const_v<typename decltype(repeated)::element_type>);
     static_assert(!decltype(repeated)::is_always_unique());
 
@@ -36,9 +37,9 @@ constexpr bool scalar_and_empty() {
     return repeated.size() == 400 && repeated.stride(0) == 0 &&
            &repeated(19, 19) == &x && !repeated.is_unique() &&
            repeated.is_exhaustive() &&
-           repeated.mapping().required_span_size() == 1 &&
-           empty.is_unique() && empty.is_exhaustive() &&
-           empty.mapping().required_span_size() == 0 && single.is_unique();
+           repeated.mapping().required_span_size() == 1 && empty.is_unique() &&
+           empty.is_exhaustive() && empty.mapping().required_span_size() == 0 &&
+           single.is_unique();
 }
 
 TEST(BroadcastLayout, ScalarSingletonAndEmpty) {
@@ -52,8 +53,8 @@ constexpr bool slices() {
     const auto a = md::broadcast_to(row, md::extents<std::size_t, 3, 4>{});
     const auto r = md::submdspan(a, 1, md::full_extent);
     const auto col = md::submdspan(a, md::full_extent, 2);
-    const auto sub = md::submdspan(a, md::full_extent,
-                                   ex::extent_slice{1, 2, 2});
+    const auto sub =
+        md::submdspan(a, md::full_extent, ex::extent_slice{1, 2, 2});
     const auto last = md::submdspan(sub, 0, 1);
     const auto empty = md::submdspan(a, 1, std::pair{4, 4});
     static_assert(decltype(r)::static_extent(0) == 4);
@@ -62,9 +63,8 @@ constexpr bool slices() {
            &r(3) == &row(3) && !col.is_unique() &&
            col.mapping().required_span_size() == 1 && &col(2) == &row(2) &&
            !sub.is_unique() && !sub.is_exhaustive() &&
-           sub.mapping().required_span_size() == 3 &&
-           sub.extent(1) == 2 && &sub(2, 0) == &row(1) &&
-           last.is_unique() && &last() == &row(3) &&
+           sub.mapping().required_span_size() == 3 && sub.extent(1) == 2 &&
+           &sub(2, 0) == &row(1) && last.is_unique() && &last() == &row(3) &&
            empty.mapping().required_span_size() == 0;
 }
 

@@ -23,10 +23,9 @@ namespace mdtensor {
 
     } else {
         try {
-            const auto [in1_bcast, in2_bcast] = std::get<0>(
-                core::broadcast(std::index_sequence<0, 0>{},
-                                std::integer_sequence<bool, true, true>{},
-                                in1, in2));
+            const auto [in1_bcast, in2_bcast] = std::get<0>(core::broadcast(
+                std::index_sequence<0, 0>{},
+                std::integer_sequence<bool, true, true>{}, in1, in2));
             return array_equal(in1_bcast, in2_bcast);
 
         } catch (const std::exception &e) {

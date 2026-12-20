@@ -83,7 +83,8 @@ TEST(compile_time, 2) {
 }
 
 namespace {
-template <typename D, typename Dst, typename Src, typename Mask = std::nullopt_t>
+template <typename D, typename Dst, typename Src,
+          typename Mask = std::nullopt_t>
 concept can_copyto = requires(Dst &&dst, const Src &src, const Mask &mask) {
     md::copyto<D>(std::forward<Dst>(dst), src, mask);
 };

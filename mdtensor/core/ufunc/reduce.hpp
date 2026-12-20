@@ -72,8 +72,8 @@ batch_reduced(auto &&func, bext_t &&, std::index_sequence<>,
 }
 
 template <bool keepdims, bool has_escape, bool row_major, std::size_t removed,
-          extents_c bext_t, std::size_t axis,
-          std::size_t... axes, bool... is_input, mdspan_c... ios_t>
+          extents_c bext_t, std::size_t axis, std::size_t... axes,
+          bool... is_input, mdspan_c... ios_t>
 [[nodiscard]] constexpr decltype(auto)
 batch_reduced(auto &&func, bext_t &&bext, std::index_sequence<axis, axes...>,
               std::integer_sequence<bool, is_input...>, ios_t &&...ios) {
@@ -241,8 +241,8 @@ reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
         }
     };
 
-    with_safe_ios<false, mode, masked>(
-        flags, run, std::forward<decltype(ios)>(ios)...);
+    with_safe_ios<false, mode, masked>(flags, run,
+                                       std::forward<decltype(ios)>(ios)...);
     if constexpr (has_escape) {
         return completed;
     }

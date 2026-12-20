@@ -148,17 +148,19 @@ using Shape = md::extents<std::size_t, 2>;
 using Row = md::tensor<int, Shape>;
 
 template <class T>
-concept temporary_views = requires(T x) { md::to_mdspan(std::move(x)); } ||
+concept temporary_views =
+    requires(T x) { md::to_mdspan(std::move(x)); } ||
     requires(T x) { md::to_const_mdspan(std::move(x)); } ||
     requires(T x) { md::to_output_mdspan(std::move(x)); } ||
     requires(T x) { md::transpose(std::move(x)); } ||
     requires(T x) { md::broadcast_to(std::move(x), Shape{}); } ||
-    requires(T x) { md::broadcast(std::move(x), x); } ||
-    requires(T x) { md::reshape<md::core::CopyMode::FALSE>(std::move(x),
-                                                          Shape{}); };
+    requires(T x) { md::broadcast(std::move(x), x); } || requires(T x) {
+        md::reshape<md::core::CopyMode::FALSE>(std::move(x), Shape{});
+    };
 
 template <class T>
-concept temporary_slices = requires(T x) { md::submdspan(std::move(x), 0); } ||
+concept temporary_slices =
+    requires(T x) { md::submdspan(std::move(x), 0); } ||
     requires(T x) { md::submdspan_with_space(std::move(x), 0); } ||
     requires(T x) { md::submdspan_from_left(std::move(x), 0); } ||
     requires(T x) { md::submdspan_from_right(std::move(x), 0); };
@@ -177,9 +179,8 @@ TEST(ViewLifetime, RejectsTemporaryOwnersAndBorrowsTemporaryViews) {
 }
 
 template <class T, int... Axes>
-concept transpose_sequence = requires(T &x) {
-    md::transpose(x, md::axes<Axes...>{});
-};
+concept transpose_sequence =
+    requires(T &x) { md::transpose(x, md::axes<Axes...>{}); };
 
 template <class T, int... Axes>
 concept transpose_pack = requires(T &x) { md::transpose<Axes...>(x); };

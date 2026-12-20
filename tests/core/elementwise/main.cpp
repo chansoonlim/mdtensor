@@ -77,8 +77,8 @@ TEST(Elementwise, PreservesOperandTypesAndScalarResults) {
     static_assert(!md::equal(x, y));
     static_assert(std::same_as<decltype(md::equal(x, y)), bool>);
     static_assert(std::same_as<decltype(md::bitwise_and(true, true)), bool>);
-    static_assert(std::same_as<decltype(md::left_shift(true, true)),
-                               std::int8_t>);
+    static_assert(
+        std::same_as<decltype(md::left_shift(true, true)), std::int8_t>);
     static_assert(md::divide(1, 2) == 0.5);
 }
 
@@ -170,7 +170,10 @@ struct ByValue {
 };
 
 template <typename T>
-concept can_tag = requires(T &x) { md::noalias(x); md::always_copy(x); };
+concept can_tag = requires(T &x) {
+    md::noalias(x);
+    md::always_copy(x);
+};
 
 TEST(Elementwise, ReadByValueIsAnInputOnly) {
     using E = md::extents<std::size_t, 3>;
@@ -243,8 +246,8 @@ TEST(Elementwise, LargeMaskedAndShiftedInputs) {
     using V = md::mdspan<int, md::dims<1>>;
     V src(data.data(), n), out(data.data() + 1, n);
     static_cast<void>(md::add(src, 2, out));
-    static_cast<void>(md::add<void, md::Backend::SIMD>(
-        out, 1, out, V(mask.data(), n)));
+    static_cast<void>(
+        md::add<void, md::Backend::SIMD>(out, 1, out, V(mask.data(), n)));
     for (std::size_t i = 0; i < n; ++i) {
         ASSERT_EQ(out(i), static_cast<int>(i) + 2 + mask[i]);
     }

@@ -141,8 +141,10 @@ template <Backend backend, std::size_t brank, bool has_escape = false,
 // For built-in kernels with independent output elements or rows. Callers
 // handle aliasing before dispatch and preserve the order within each reduction.
 // Do not parallelize stateful callbacks or random engines with this selector.
-[[nodiscard]] inline Backend select_elementwise_backend(
-    Backend requested, std::size_t outer, std::size_t inner, std::size_t count) {
+[[nodiscard]] inline Backend select_elementwise_backend(Backend requested,
+                                                        std::size_t outer,
+                                                        std::size_t inner,
+                                                        std::size_t count) {
     if (requested != Backend::AUTO) {
         return requested;
     }
@@ -320,7 +322,8 @@ template <bool Elementwise, typename In, typename Out>
     }
 }
 
-template <bool Masked, bool Elementwise, typename In, typename Tmp, typename Mask>
+template <bool Masked, bool Elementwise, typename In, typename Tmp,
+          typename Mask>
 constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     // The temporary is fresh and packed. Copy representations, including
     // masked-off elements that must not be read as values.
@@ -344,7 +347,8 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
         // A broadcast input is needed if any corresponding mask entry is true.
         // At runtime, reductions must skip masked custom reads even when
         // staged. Preserve the full snapshot for elementwise ALWAYS_COPY.
-        if (std::is_constant_evaluated() || (!Elementwise && !direct_view<In>)) {
+        if (std::is_constant_evaluated() ||
+            (!Elementwise && !direct_view<In>)) {
             const auto shape = broadcast_extents(in.extents(), mask.extents());
             batch_impl_native<decltype(shape)::rank(), false, true>(
                 [data = tmp.data_handle()](const auto &src, const auto &dst,
@@ -398,8 +402,10 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             constexpr auto last = std::tuple_size_v<Views> - 1;
             using mask_t = std::tuple_element_t<last, Views>;
             constexpr bool partial = Masked && i != last && !Elementwise &&
-                                     !direct_view<in_t> && arithmetic_md_c<mask_t>;
-            with_snapshot_storage<value_t, partial>(in.extents(), [&](auto *data) {
+                                     !direct_view<in_t> &&
+                                     arithmetic_md_c<mask_t>;
+            with_snapshot_storage<value_t,
+                                  partial>(in.extents(), [&](auto *data) {
                 using layout_t =
                     std::conditional_t<std::same_as<typename in_t::layout_type,
                                                     stdex::layout_left>,
@@ -504,10 +510,10 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
                 static_assert(Elementwise && !Escape);
                 return run_builtin<backend>(ufunc, bexts, flags, items...);
             } else {
-                return batch_impl<backend,
-                                  std::remove_cvref_t<decltype(bexts)>::rank(),
-                                  Escape, Masked && Escape>(
-                    std::forward<decltype(ufunc)>(ufunc), items...);
+                return batch_impl < backend,
+                       std::remove_cvref_t<decltype(bexts)>::rank(), Escape,
+                       Masked && Escape > (std::forward<decltype(ufunc)>(ufunc),
+                                           items...);
             }
         };
         if constexpr (Escape) {

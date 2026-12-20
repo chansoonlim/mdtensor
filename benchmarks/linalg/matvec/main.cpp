@@ -11,9 +11,7 @@
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
-    static constexpr auto kernel(std::size_t) {
-        return "kernel=contraction";
-    }
+    static constexpr auto kernel(std::size_t) { return "kernel=contraction"; }
 
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {

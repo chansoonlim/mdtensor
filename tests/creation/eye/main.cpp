@@ -95,10 +95,14 @@ TEST(Eye, OffsetRangeOnSignedAndUnsignedShapes) {
 }
 
 template <typename K>
-concept eye_offset = requires(K k) { md::eye(2, k); md::eye<2>(k); };
+concept eye_offset = requires(K k) {
+    md::eye(2, k);
+    md::eye<2>(k);
+};
 
 TEST(Eye, OffsetRetainsTheCallersIntegerWidth) {
-    static_assert(eye_offset<bool> && eye_offset<int> && eye_offset<std::int64_t>);
+    static_assert(eye_offset<bool> && eye_offset<int> &&
+                  eye_offset<std::int64_t>);
     static_assert(!eye_offset<float> && !eye_offset<double>);
     // NumPy 2.3.5, np.eye(2, k=np.int64(2**32), dtype=np.int8).
     constexpr auto far = std::int64_t{1} << 32;

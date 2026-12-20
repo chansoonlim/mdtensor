@@ -51,7 +51,8 @@ multiply_ufunc(const core::arithmetic_c auto &in1,
 namespace detail {
 
 // dot has its own calculation type, including for scalar operands.
-template <typename T> inline constexpr auto multiply_kernel =
+template <typename T>
+inline constexpr auto multiply_kernel =
     [](auto &&...elems) { ufunc::multiply_ufunc<T>(elems...); };
 
 } // namespace detail

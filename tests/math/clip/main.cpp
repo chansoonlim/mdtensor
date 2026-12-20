@@ -151,8 +151,8 @@ TEST(Clip, TypedInputsArePromotedTogether) {
     static_assert(std::same_as<decltype(md::clip(3.f, u, i)), float>);
     static_assert(std::same_as<decltype(md::clip(i, u, 3.)), double>);
     static_assert(std::same_as<decltype(md::clip(i, u)), std::int32_t>);
-    static_assert(std::same_as<decltype(md::clip(std::int32_t{1}, u, 3.f)),
-                               double>);
+    static_assert(
+        std::same_as<decltype(md::clip(std::int32_t{1}, u, 3.f)), double>);
     float out = 0.f;
     static_cast<void>(md::clip(i, u, 3.f, out));
     EXPECT_EQ(out, 2.f);

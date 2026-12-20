@@ -142,8 +142,9 @@ template <extents_c... ins_t>
 
     constexpr std::size_t brank =
         std::max({std::remove_cvref_t<ins_t>::rank()...});
-    using index_t = derived_index_t<
-        brank, typename std::remove_cvref_t<ins_t>::index_type...>;
+    using index_t =
+        derived_index_t<brank,
+                        typename std::remove_cvref_t<ins_t>::index_type...>;
 
     if constexpr (brank == 0) {
         return extents<index_t>{};

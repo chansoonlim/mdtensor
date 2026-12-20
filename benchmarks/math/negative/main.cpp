@@ -14,8 +14,7 @@
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
 
-    template <typename dtype, md::Backend>
-    static consteval bool supports() {
+    template <typename dtype, md::Backend> static consteval bool supports() {
         return !std::is_same_v<dtype, bool>;
     }
 

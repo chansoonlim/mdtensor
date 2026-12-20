@@ -56,8 +56,7 @@ constexpr void copyto(core::ufunc_destination_c auto &&dst,
     constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
     core::elementwise_batch<backend, policy, true>(
         [](auto &&...elems) {
-            ufunc::copyto_ufunc<dtype>(
-                std::forward<decltype(elems)>(elems)...);
+            ufunc::copyto_ufunc<dtype>(std::forward<decltype(elems)>(elems)...);
         },
         std::integer_sequence<bool, false, true, true>{}, dst_mds, src_mds,
         std::forward<decltype(where)>(where));

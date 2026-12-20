@@ -25,7 +25,8 @@ template <core::floating_c calc_t>
     // Generate the identity on demand. Its order also equals the output
     // column count, which can be the only statically known dimension.
     return detail::solve_columns<calc_t, decltype(out_mds)::static_extent(1)>(
-        in_mds, out_mds, [](std::size_t i, std::size_t col) { return i == col; });
+        in_mds, out_mds,
+        [](std::size_t i, std::size_t col) { return i == col; });
 }
 
 } // namespace ufunc

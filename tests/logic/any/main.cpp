@@ -58,8 +58,8 @@ TEST(run_time, 4) {
          std::numeric_limits<value_t>::infinity()},
         md::dims<2>{2, 1}};
 
-    const md::tensor<bool, md::dims<2>> expected{
-        {true, true}, md::dims<2>{2, 1}};
+    const md::tensor<bool, md::dims<2>> expected{{true, true},
+                                                 md::dims<2>{2, 1}};
     EXPECT_MD_EQ(md::any<true>(a, md::axes<1>{}), expected);
 }
 
@@ -130,8 +130,7 @@ TEST(compile_time, 4) {
          std::numeric_limits<value_t>::infinity()}};
 
     std::cout << "a: " << md::to_string(a) << std::endl;
-    std::cout << "any: "
-              << md::to_string(md::any<true>(a, md::axes<0>{}))
+    std::cout << "any: " << md::to_string(md::any<true>(a, md::axes<0>{}))
               << std::endl;
 
     constexpr md::tensor<bool, md::extents<index_t, 2, 1>> expected{
@@ -178,10 +177,8 @@ TEST(AnyColumns, StridedViewsAndBroadcastRowMask) {
     using Layout = md::core::stdex::layout_stride;
     using Input = md::mdspan<int, md::dims<2>, Layout>;
     using Output = md::mdspan<int, md::extents<std::size_t, 5>, Layout>;
-    std::array<int, 30> values{
-        0, 9, -1, 9, 0, 9, 0, 9, 0, 9,
-        1, 9,  1, 9, 1, 9, 1, 9, 1, 9,
-        0, 9,  0, 9, 2, 9, 0, 9, 3, 9};
+    std::array<int, 30> values{0, 9, -1, 9, 0, 9, 0, 9, 0, 9, 1, 9, 1, 9, 1,
+                               9, 1, 9,  1, 9, 0, 9, 0, 9, 2, 9, 0, 9, 3, 9};
     std::array<int, 10> result;
     result.fill(7);
     const Input x(values.data(),

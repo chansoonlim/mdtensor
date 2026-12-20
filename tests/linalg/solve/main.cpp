@@ -67,8 +67,8 @@ TEST(Solve, LargeFiniteIntermediates) {
     constexpr Fixed<float, 2, 2> a{{1, 1, -1, 1}};
     constexpr Fixed<float, 2> b{{big, big}};
     constexpr auto result = md::linalg::solve(a, b);
-    static_assert(std::is_same_v<typename decltype(result.first)::value_type,
-                                 float>);
+    static_assert(
+        std::is_same_v<typename decltype(result.first)::value_type, float>);
     static_assert(result.second && result.first(0) == 0 &&
                   result.first(1) == big);
 
@@ -89,9 +89,8 @@ TEST(Solve, FloatEndpointSurvivesCancellation) {
     // Substitution can leave nonzero components around 1e22 in the other
     // two positions, even when the largest component rounds correctly.
     constexpr float top = std::numeric_limits<float>::max();
-    constexpr Fixed<float, 3, 3> a{{.75f, .25f, .25f,
-                                    -1.25f, 0, .75f,
-                                    -.25f, .5f, -.5f}};
+    constexpr Fixed<float, 3, 3> a{
+        {.75f, .25f, .25f, -1.25f, 0, .75f, -.25f, .5f, -.5f}};
     constexpr Fixed<float, 3> b{{top / 4, 0, top / 2}};
     constexpr auto r = md::linalg::solve(a, b);
     static_assert(r.second && r.first(0) == 0 && r.first(1) == top &&
@@ -106,9 +105,7 @@ TEST(Solve, FloatEndpointSurvivesCancellation) {
     }
 
     // A genuine small component can share a row with a cancelled one.
-    const Fixed<float, 3, 3> coupled{{.25f, -.75f, 0,
-                                      -.25f, -1, 0,
-                                      0, 1, 1}};
+    const Fixed<float, 3, 3> coupled{{.25f, -.75f, 0, -.25f, -1, 0, 0, 1, 1}};
     const Fixed<float, 3> rhs{{top / 4, -top / 4, 1}};
     const auto [x, valid] = md::linalg::solve(coupled, rhs);
     ASSERT_TRUE(valid);
@@ -117,9 +114,8 @@ TEST(Solve, FloatEndpointSurvivesCancellation) {
     // x2 needs rounding, whether independent or dependent on x1.
     // Neither equation for x0 and x1 depends on x2.
     for (const float link : {0.f, 1.f}) {
-        const Fixed<float, 3, 3> block{{.25f, -.75f, 0,
-                                        -.25f, -1, 0,
-                                        0, link, 3}};
+        const Fixed<float, 3, 3> block{
+            {.25f, -.75f, 0, -.25f, -1, 0, 0, link, 3}};
         const auto [y, success] = md::linalg::solve(block, rhs);
         ASSERT_TRUE(success);
         EXPECT_MD_EQ(y, (Fixed<float, 3>{{top, 0, 1.f / 3}}));
@@ -133,11 +129,10 @@ TEST(Solve, FloatEndpointRequiresAnExactCertificate) {
     // The validity mask rejects both unrepresentable solutions even if
     // narrowing a wider solution would round it back to a finite value.
     constexpr float top = std::numeric_limits<float>::max();
-    const Fixed<float, 3, 2, 2> a{{.5f, .25f, -.9375f, -.96875f,
-                                    .5f, -0x1p-30f, 0, 1,
-                                    .25f, .5f, 0, .75f}};
-    const Fixed<float, 3, 2, 1> b{{0, top / 2, top / 2, top,
-                                    top / 2, 0x1.7ffffep126f}};
+    const Fixed<float, 3, 2, 2> a{{.5f, .25f, -.9375f, -.96875f, .5f, -0x1p-30f,
+                                   0, 1, .25f, .5f, 0, .75f}};
+    const Fixed<float, 3, 2, 1> b{
+        {0, top / 2, top / 2, top, top / 2, 0x1.7ffffep126f}};
     const auto [x, valid] = md::linalg::solve(a, b);
     ASSERT_TRUE(valid(0));
     EXPECT_EQ(x(0, 0, 0), top / 2);
@@ -151,8 +146,8 @@ TEST(Solve, RoundedColumnKeepsExactZeroComponents) {
     // binary32, but the two other components are exactly zero.
     constexpr float h = 0x1p126f;
     constexpr float rounded = static_cast<float>(0x1p129 / 3.);
-    constexpr float coeff[] = {.125f, .25f, .375f, .5f, .625f,
-                               .75f, .875f, 1, 1.5f, 2};
+    constexpr float coeff[] = {.125f, .25f,  .375f, .5f,  .625f,
+                               .75f,  .875f, 1,     1.5f, 2};
     for (float c : {.375f, .75f}) {
         const float b = c == .375f ? h : 2 * h;
         const Fixed<float, 3> rhs{{b, b, b}};
@@ -171,9 +166,8 @@ TEST(Solve, RoundedColumnKeepsExactZeroComponents) {
     }
 
     constexpr float half = std::numeric_limits<float>::max() / 2;
-    constexpr Fixed<float, 3, 3> a{{.75f, .25f, .25f,
-                                    -1.25f, 0, .75f,
-                                    -.25f, .5f, -.5f}};
+    constexpr Fixed<float, 3, 3> a{
+        {.75f, .25f, .25f, -1.25f, 0, .75f, -.25f, .5f, -.5f}};
     constexpr Fixed<float, 3> b{{half / 4, 0, half / 2}};
     constexpr auto v = md::linalg::solve(a, b);
     static_assert(v.second && v.first(0) == 0 && v.first(1) == half &&
@@ -201,8 +195,8 @@ TEST(Solve, MixedScalesPreserveSmallComponents) {
     // third equation the relative residual alone can stay at 1 even as
     // both components converge rapidly to zero.
     constexpr double k = 0x1p60;
-    const Fixed<double, 4, 4> m{{0, 1, 5, -3, -4, -3, 0, 3,
-                                  0, 3, 0, -4, -3, 5, 0, 2}};
+    const Fixed<double, 4, 4> m{
+        {0, 1, 5, -3, -4, -3, 0, 3, 0, 3, 0, -4, -3, 5, 0, 2}};
     const Fixed<double, 4> d{{-5, -4 * k, 0, -3 * k}};
     const auto [x, ok] = md::linalg::solve(m, d);
     ASSERT_TRUE(ok);
@@ -231,7 +225,8 @@ TEST(Solve, MixedScalesInIndependentBlocks) {
             b(k + 2, 1) = -1;
             const int r = k == 0 ? 3 : 0;
             for (int i = r; i < r + m; ++i) {
-                for (int j = r; j < r + m; ++j) a(i, j) = 1 + (i == j);
+                for (int j = r; j < r + m; ++j)
+                    a(i, j) = 1 + (i == j);
                 b(i, 1) = m + 1;
             }
             const auto [x, ok] = md::linalg::solve(a, b);
@@ -240,7 +235,8 @@ TEST(Solve, MixedScalesInIndependentBlocks) {
                 EXPECT_EQ(x(k, c), (c ? -h : h) / 3);
                 EXPECT_EQ(x(k + 1, c), 0);
                 EXPECT_EQ(x(k + 2, c), c ? -1 : 1);
-                for (int i = r; i < r + m; ++i) EXPECT_EQ(x(i, c), c);
+                for (int i = r; i < r + m; ++i)
+                    EXPECT_EQ(x(i, c), c);
             }
             // Rank validation still applies to the entire matrix.
             a(r, r) = a(r + 1, r) = 1;
@@ -255,8 +251,8 @@ TEST(Solve, MixedScalesInCoupledFourByFour) {
     // also loses the small components for some permutations, so use the
     // analytic solution for every independent row and column ordering.
     constexpr float h = 0x1p90f;
-    constexpr Fixed<float, 4, 4> a{{3, 4, 0, 0, 3, -3, 0, 0,
-                                    0, 1, 1, 0, 0, 0, 1, 1}};
+    constexpr Fixed<float, 4, 4> a{
+        {3, 4, 0, 0, 3, -3, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1}};
     constexpr Fixed<float, 4> b{{h, h, 1, 2}}, expected{{h / 3, 0, 1, 1}};
     std::array<int, 4> p{0, 1, 2, 3}, q = p;
     do {
@@ -265,11 +261,13 @@ TEST(Solve, MixedScalesInCoupledFourByFour) {
             Fixed<float, 4> rhs{};
             for (int i = 0; i < 4; ++i) {
                 rhs(i) = b(p[i]);
-                for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+                for (int j = 0; j < 4; ++j)
+                    m(i, j) = a(p[i], q[j]);
             }
             const auto [x, ok] = md::linalg::solve(m, rhs);
             ASSERT_TRUE(ok);
-            for (int j = 0; j < 4; ++j) ASSERT_EQ(x(j), expected(q[j]));
+            for (int j = 0; j < 4; ++j)
+                ASSERT_EQ(x(j), expected(q[j]));
         } while (std::next_permutation(q.begin(), q.end()));
     } while (std::next_permutation(p.begin(), p.end()));
 }
@@ -295,7 +293,8 @@ TEST(Solve, MixedScalesInLongSingletonChains) {
         ASSERT_TRUE(ok);
         EXPECT_EQ(x(0), h / 3);
         EXPECT_EQ(x(1), 0);
-        for (int i = 2; i < n; ++i) EXPECT_EQ(x(i), 1);
+        for (int i = 2; i < n; ++i)
+            EXPECT_EQ(x(i), 1);
     }
 }
 
@@ -303,8 +302,8 @@ TEST(Solve, UniformRhsScaleCanStillLoseComponents) {
     // b = H*(col0 + col3)/3. All nonzero entries of b have the same
     // magnitude, yet rounding both quotients can pollute the exact zeros.
     constexpr float h = 0x1p90f;
-    constexpr Fixed<float, 4, 4> a{{0, -3, 0, 6, -3, -4, 4, -3,
-                                    0, -4, 4, 0, 6, -4, -1, -12}};
+    constexpr Fixed<float, 4, 4> a{
+        {0, -3, 0, 6, -3, -4, 4, -3, 0, -4, 4, 0, 6, -4, -1, -12}};
     constexpr Fixed<float, 4> b{{2 * h, -2 * h, 0, -2 * h}};
     constexpr auto r = md::linalg::solve(a, b);
     static_assert(r.second && r.first(0) == h / 3 && r.first(1) == 0 &&
@@ -318,8 +317,8 @@ TEST(Solve, FourByFourComparesBeforeRounding) {
     constexpr float top = std::numeric_limits<float>::max();
     constexpr float d = 0x1.fffffep0f;
     for (float delta : {-0x1p-90f, 0.f, 0x1p-90f}) {
-        Fixed<float, 4, 4> a{{.5f, delta, 0, 0, 0, d, -1, 0,
-                              0, 0, d, -1, 0, 0, 0, d}};
+        Fixed<float, 4, 4> a{
+            {.5f, delta, 0, 0, 0, d, -1, 0, 0, 0, d, -1, 0, 0, 0, d}};
         const Fixed<float, 4> b{{top / 2, 0, 0, d}};
         const auto [x, valid] = md::linalg::solve(a, b);
         ASSERT_EQ(bool(valid), delta >= 0);
@@ -350,23 +349,28 @@ TEST(Solve, DependentRowsDoNotChangeFloatRange) {
             // x0 cannot be represented. Then x2=0 and x3=x4=1.
             const bool cancel = link == 3;
             const float r = cancel ? h : 1, d = cancel ? 1 : .5f;
-            const float a[5][5] = {{3, 4, 0, 0, 0}, {3, -3, 0, 0, 0},
-                                   {link, 0, d, 0, 0}, {0, 0, d, 1, 0},
+            const float a[5][5] = {{3, 4, 0, 0, 0},
+                                   {3, -3, 0, 0, 0},
+                                   {link, 0, d, 0, 0},
+                                   {0, 0, d, 1, 0},
                                    {0, 0, 0, d, 1}};
-            const float b[5] = {r, r, cancel ? h : top / 2,
-                                cancel ? 1.f : 0.f, cancel ? 2.f : 0.f};
+            const float b[5] = {r, r, cancel ? h : top / 2, cancel ? 1.f : 0.f,
+                                cancel ? 2.f : 0.f};
             const float ref[5] = {r / 3, 0, cancel ? 0.f : top,
-                                  cancel ? 1.f : -top / 2, cancel ? 1.f : top / 4};
+                                  cancel ? 1.f : -top / 2,
+                                  cancel ? 1.f : top / 4};
             Fixed<float, 5, 5> m{};
             Fixed<float, 5> rhs{};
             for (int i = 0; i < 5; ++i) {
                 rhs(i) = b[rows[i]];
-                for (int j = 0; j < 5; ++j) m(i, j) = a[rows[i]][cols[j]];
+                for (int j = 0; j < 5; ++j)
+                    m(i, j) = a[rows[i]][cols[j]];
             }
             const auto [x, ok] = md::linalg::solve(m, rhs);
             ASSERT_EQ(bool(ok), link >= 0);
             if (ok) {
-                for (int j = 0; j < 5; ++j) ASSERT_EQ(x(j), ref[cols[j]]);
+                for (int j = 0; j < 5; ++j)
+                    ASSERT_EQ(x(j), ref[cols[j]]);
             }
         }
         std::rotate(cols.begin(), cols.begin() + 1, cols.end());
@@ -378,9 +382,9 @@ TEST(Solve, FloatDependentRowsCarryUnroundedQuotients) {
     // needs x4 = top - link/6, outside the range only for a negative link.
     constexpr float top = std::numeric_limits<float>::max();
     for (float link : {-1.f, 0.f, 1.f}) {
-        const Fixed<float, 5, 5> a{{3, 4, 0, 0, 0, 3, -3, 0, 0, 0,
-                                    -.5f, 0, 1, 0, 0, 0, 0, -.5f, 1, 0,
-                                    0, 0, 0, link, .5f}};
+        const Fixed<float, 5, 5> a{{3, 4,    0, 0, 0, 3,    -3, 0, 0,
+                                    0, -.5f, 0, 1, 0, 0,    0,  0, -.5f,
+                                    1, 0,    0, 0, 0, link, .5f}};
         const Fixed<float, 5> b{{1, 1, 0, 0, top / 2}};
         const auto [x, ok] = md::linalg::solve(a, b);
         ASSERT_EQ(bool(ok), link >= 0);
@@ -410,7 +414,8 @@ TEST(Solve, FloatDependentRowsCarryUnroundedQuotients) {
             a(4, 4) = .5f;
             b(4) = top / 2;
             for (int i = 5; i < 10; ++i) {
-                for (int j = 5; j < 10; ++j) a(i, j) = 1 + (i == j);
+                for (int j = 5; j < 10; ++j)
+                    a(i, j) = 1 + (i == j);
             }
             const auto [x, valid] = md::linalg::solve(a, b);
             ASSERT_EQ(bool(valid), link > 0);
@@ -449,14 +454,14 @@ TEST(Solve, FloatDependentRowsCarryUnroundedQuotients) {
     // Two independent consumers of x0 both cancel before their sum is
     // used. Verify the same property for opposite, overlapping RHS columns.
     constexpr float h = 0x1p90f;
-    const Fixed<float, 5, 5> a{{3, 4, 0, 0, 0, 3, -3, 0, 0, 0,
-                                3, 0, 1, 0, 0, 3, 0, 0, 1, 0,
-                                0, 0, 1, 1, 1}};
+    const Fixed<float, 5, 5> a{{3, 4, 0, 0, 0, 3, -3, 0, 0, 0, 3, 0, 1,
+                                0, 0, 3, 0, 0, 1, 0,  0, 0, 1, 1, 1}};
     Fixed<float, 5, 2> b{{h, -h, h, -h, h, -h, h, -h, 1, -1}};
     const auto [out, ok] = md::linalg::solve(a, b, b);
     ASSERT_TRUE(ok);
     EXPECT_EQ(out.data_handle(), b.data());
-    EXPECT_MD_EQ(b, (Fixed<float, 5, 2>{{h / 3, -h / 3, 0, 0, 0, 0, 0, 0, 1, -1}}));
+    EXPECT_MD_EQ(
+        b, (Fixed<float, 5, 2>{{h / 3, -h / 3, 0, 0, 0, 0, 0, 0, 1, -1}}));
 }
 
 TEST(Solve, CancellationToZeroStillChecksSmallFloatSystem) {
@@ -464,8 +469,8 @@ TEST(Solve, CancellationToZeroStillChecksSmallFloatSystem) {
     // can return zero, and NumPy 2.3.5 also depends on the ordering.
     for (int k : {17, 18, 20, 23}) {
         const float c = 1 + std::ldexp(1.f, -k), h = std::ldexp(1.f, 3 * k);
-        const Fixed<float, 4, 4> a{{1, c, 0, 0, 0, 1, c, 0,
-                                    0, 0, 1, c, 0, 0, 0, 1}};
+        const Fixed<float, 4, 4> a{
+            {1, c, 0, 0, 0, 1, c, 0, 0, 0, 1, c, 0, 0, 0, 1}};
         const Fixed<float, 4> b{{h, 3 * h, 3 * h, h}};
         std::array<int, 4> p{0, 1, 2, 3}, q = p;
         do {
@@ -474,7 +479,8 @@ TEST(Solve, CancellationToZeroStillChecksSmallFloatSystem) {
                 Fixed<float, 4> rhs{};
                 for (int i = 0; i < 4; ++i) {
                     rhs(i) = b(p[i]);
-                    for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+                    for (int j = 0; j < 4; ++j)
+                        m(i, j) = a(p[i], q[j]);
                 }
                 const auto [x, ok] = md::linalg::solve(m, rhs);
                 ASSERT_TRUE(ok);
@@ -490,9 +496,7 @@ TEST(Solve, FloatEndpointIsIndependentOfEquationAndVariableOrder) {
     // A rounded c/3 cannot certify all rows exactly. The range decision
     // for x0 must still be independent of the ordering of the system.
     constexpr float top = std::numeric_limits<float>::max();
-    constexpr Fixed<float, 3, 3> a{{.25f, -.75f, .75f,
-                                    -.25f, -1, 1,
-                                    0, 1, 2}};
+    constexpr Fixed<float, 3, 3> a{{.25f, -.75f, .75f, -.25f, -1, 1, 0, 1, 2}};
     for (float c : {1.f, 3.f}) {
         const Fixed<float, 3> b{{top / 4, -top / 4, c}};
         const Fixed<float, 3> ref{{top, c / 3, c / 3}};
@@ -503,11 +507,13 @@ TEST(Solve, FloatEndpointIsIndependentOfEquationAndVariableOrder) {
                 Fixed<float, 3> rhs{};
                 for (int i = 0; i < 3; ++i) {
                     rhs(i) = b(p[i]);
-                    for (int j = 0; j < 3; ++j) m(i, j) = a(p[i], q[j]);
+                    for (int j = 0; j < 3; ++j)
+                        m(i, j) = a(p[i], q[j]);
                 }
                 const auto [x, ok] = md::linalg::solve(m, rhs);
                 ASSERT_TRUE(ok);
-                for (int j = 0; j < 3; ++j) EXPECT_EQ(x(j), ref(q[j]));
+                for (int j = 0; j < 3; ++j)
+                    EXPECT_EQ(x(j), ref(q[j]));
             } while (std::next_permutation(q.begin(), q.end()));
         } while (std::next_permutation(p.begin(), p.end()));
     }
@@ -528,8 +534,8 @@ TEST(Solve, FloatEndpointBeyondWorkingPrecision) {
         }
 
         // Independent rows must not hide an overflow in this block.
-        const Fixed<float, 4, 4> block{{1, -d, 0, 0, 0, 1, 0, 0,
-                                         0, 0, 1, 0, 0, 0, 0, 1}};
+        const Fixed<float, 4, 4> block{
+            {1, -d, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
         const Fixed<float, 4> rhs{{top, top, 1, 1}};
         const auto [y, valid] = md::linalg::solve(block, rhs);
         ASSERT_EQ(bool(valid), d < 0);
@@ -544,9 +550,8 @@ TEST(Solve, FloatEndpointInCoupledCycles) {
     // (1+c)*x0=b0-b1+b2-b3+b4. NumPy 2.3.5 float32 rounds the first
     // component to top even for top + 1/2. Use the exact range instead.
     constexpr float top = std::numeric_limits<float>::max();
-    constexpr Fixed<float, 5, 5> cycle{{1, 1, 0, 0, 0, 0, 1, 1, 0, 0,
-                                        0, 0, 1, 1, 0, 0, 0, 0, 1, 1,
-                                        1, 0, 0, 0, 1}};
+    constexpr Fixed<float, 5, 5> cycle{{1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1,
+                                        1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1}};
     constexpr Fixed<float, 5> over{{top, 0, top, 0, 1}};
     static_assert(!md::linalg::solve(cycle, over).second);
 
@@ -554,7 +559,8 @@ TEST(Solve, FloatEndpointInCoupledCycles) {
     do {
         Fixed<float, 5, 5> a{};
         for (int i = 0; i < 5; ++i) {
-            for (int j = 0; j < 5; ++j) a(rows[i], cols[j]) = cycle(i, j);
+            for (int j = 0; j < 5; ++j)
+                a(rows[i], cols[j]) = cycle(i, j);
         }
         // Form delta*f directly so reassociation cannot overflow c*f.
         for (float delta : {0.f, -.5f, .5f}) {
@@ -577,9 +583,10 @@ TEST(Solve, FloatEndpointInCoupledCycles) {
                     const auto [x, ok] = md::linalg::solve(a, b, b);
                     ASSERT_EQ(bool(ok), d > 0)
                         << "c=" << c << " sign=" << sign << " d=" << d;
-                    if (!ok) continue;
-                    const float ref[]{f, sign / (1 + c),
-                                      c * sign / (1 + c), f, -f};
+                    if (!ok)
+                        continue;
+                    const float ref[]{f, sign / (1 + c), c * sign / (1 + c), f,
+                                      -f};
                     for (int i = 0; i < 5; ++i) {
                         EXPECT_EQ(x(cols[i], 0), i == 1 || i == 2 ? 0 : ref[i]);
                         EXPECT_EQ(x(cols[i], 1), ref[i]);
@@ -617,9 +624,11 @@ TEST(Solve, FloatEndpointAfterScalingTwoEquations) {
                 const auto [x, ok] = md::linalg::solve(a, b);
                 ASSERT_EQ(bool(ok), valid)
                     << "c=" << c << " b1=" << b1 << " sign=" << sign;
-                if (!ok) continue;
+                if (!ok)
+                    continue;
                 const float ref[]{top, x1, x2, top, -top};
-                for (int i = 0; i < 5; ++i) EXPECT_EQ(x(col(i)), sign * ref[i]);
+                for (int i = 0; i < 5; ++i)
+                    EXPECT_EQ(x(col(i)), sign * ref[i]);
             }
         };
         // x0 differs from top by 0 or ±1/2 for c=1 and 0 or ±2/5 for c=1.5.
@@ -663,15 +672,11 @@ TEST(Solve, FloatEndpointKeepsSmallComponentsAfterRefinement) {
     // earlier iterate, leaving the first and last components wrong.
     constexpr float f = std::numeric_limits<float>::max();
     const Fixed<float, 7, 7> a{{
-         0,   3,  -8,  -5,  0,   0,   0,
-         0,   0,   0,   0,  0,  -1,  -1,
-        29,   0,   0,   0,  0,   0, -29,
-         0,  20, -55, -35,  0,   0,   0,
-         0,   0,   0,   0,  1, .5f,   0,
-         0,   0,   0,   1, -1,   0,   0,
-         1,  -1,   0,   0,  0,   0,   0,
+        0, 3, -8, -5,  0, 0,  0,   0,   0, 0,  0, 0, -1, -1, 29, 0, 0,
+        0, 0, 0,  -29, 0, 20, -55, -35, 0, 0,  0, 0, 0,  0,  0,  1, .5f,
+        0, 0, 0,  0,   1, -1, 0,   0,   1, -1, 0, 0, 0,  0,  0,
     }};
-    const Fixed<float, 7> b{{3, f, 29, 20, 0, 0, f/2}};
+    const Fixed<float, 7> b{{3, f, 29, 20, 0, 0, f / 2}};
     const auto [x, valid] = md::linalg::solve(a, b);
     ASSERT_TRUE(valid);
     EXPECT_NEAR(x(0), 1.f, std::numeric_limits<float>::epsilon());
@@ -692,7 +697,8 @@ TEST(Solve, FloatEndpointInsideLargerSystems) {
             b(k) = top;
             const int start = k == 0 ? 2 : 0;
             for (int i = start; i < start + 4; ++i) {
-                for (int j = start; j < start + 4; ++j) a(i, j) = 1 + (i == j);
+                for (int j = start; j < start + 4; ++j)
+                    a(i, j) = 1 + (i == j);
             }
             const auto [x, ok] = md::linalg::solve(a, b);
             ASSERT_EQ(bool(ok), d < 0);
@@ -704,14 +710,15 @@ TEST(Solve, FloatEndpointInsideLargerSystems) {
 
         // The last equation determines the last component exactly.
         // The penultimate one then requires h*(1+d) before rounding.
-        const Fixed<float, 4, 4> a{{1, -d, 0, 0, 0, 1, -d, 0,
-                                     0, 0, 1, -d, 0, 0, 0, 1}};
+        const Fixed<float, 4, 4> a{
+            {1, -d, 0, 0, 0, 1, -d, 0, 0, 0, 1, -d, 0, 0, 0, 1}};
         std::array<int, 4> p{0, 1, 2, 3}, q{0, 1, 2, 3};
         do {
             do {
                 Fixed<float, 4, 4> m{};
                 for (int i = 0; i < 4; ++i) {
-                    for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+                    for (int j = 0; j < 4; ++j)
+                        m(i, j) = a(p[i], q[j]);
                 }
                 for (float h : {top, -top}) {
                     const Fixed<float, 4> b{{h, h, h, h}};
@@ -792,9 +799,8 @@ TEST(Solve, RankIsIndependentOfTheRightHandSide) {
 
 TEST(Solve, RowScalingPreservesIndependentEquationsPerBatch) {
     // A single float epsilon times the matrix maximum rejects batch 0.
-    const Fixed<float, 3, 2, 2> a{{1, 0, 0, 1.e-8f,
-                                    1, 1, 2, 2,
-                                    0, 1, 1.e-8f, 0}};
+    const Fixed<float, 3, 2, 2> a{
+        {1, 0, 0, 1.e-8f, 1, 1, 2, 2, 0, 1, 1.e-8f, 0}};
     Fixed<float, 2> b{{1, 1.e-8f}};
     const auto [x, ok] = md::linalg::solve(a, b);
     ASSERT_TRUE(ok(0) && !ok(1) && ok(2));
@@ -819,8 +825,8 @@ TEST(Solve, DependentBlockOutsideSmallestPivot) {
     using V = Fixed<double, 4>;
     constexpr double n = 1.e8;
     constexpr V inconsistent{{0, 0, 0, 1}};
-    constexpr M singular{{1, 1.e9, 0, 0, 0, 1, n, 0,
-                          0, 0, 1, n, 0, 1, n + 1, n}};
+    constexpr M singular{
+        {1, 1.e9, 0, 0, 0, 1, n, 0, 0, 0, 1, n, 0, 1, n + 1, n}};
     static_assert(!md::linalg::solve(singular, inconsistent).second);
     for (int m : {1, 2, 3, 4}) {
         auto a = singular;
@@ -870,7 +876,8 @@ TEST(Solve, IndependentRowsAllowSubnormalRounding) {
     static_assert(x.second && x.first(0) == b(0) / .75 && x.first(1) == small);
 
     const volatile double tiny = std::numeric_limits<double>::denorm_min();
-    if (tiny == 0.) return; // Some fast-math runtimes flush subnormals.
+    if (tiny == 0.)
+        return; // Some fast-math runtimes flush subnormals.
     for (const double first : {1., 0x1p1023, -0x1p1023}) {
         const Fixed<double, 2> v{{first, b(1)}};
         const auto [d, ok] = md::linalg::solve(a, v);
@@ -894,8 +901,8 @@ TEST(Solve, PreserveFiniteBoundaryAcrossIndependentBlocks) {
     using M = Fixed<double, 4, 4>;
     using V = Fixed<double, 4>;
     constexpr auto top = std::numeric_limits<double>::max();
-    constexpr M a{{-2, 3, 0, 0, -3, 2, 0, 0,
-                   0, 0, 1, 0x1p-500, 0, 0, 0x1p-600, 1}};
+    constexpr M a{
+        {-2, 3, 0, 0, -3, 2, 0, 0, 0, 0, 1, 0x1p-500, 0, 0, 0x1p-600, 1}};
     constexpr V b{{top, -top, 1, 1}};
     constexpr auto result = md::linalg::solve(a, b);
     static_assert(result.second && result.first(0) == top &&
@@ -911,7 +918,8 @@ TEST(Solve, PreserveFiniteBoundaryAcrossIndependentBlocks) {
         }
         // Halving the leading block would require twice the maximum.
         for (int i = 0; i < 2; ++i)
-            for (int j = 0; j < 2; ++j) matrix(i, j) *= .5;
+            for (int j = 0; j < 2; ++j)
+                matrix(i, j) *= .5;
         EXPECT_FALSE(md::linalg::solve(matrix, b).second);
     }
 }
@@ -960,7 +968,8 @@ TEST(Solve, IsolatedPivotAfterEliminatingLargerCoefficients) {
              double(rng.integer(1, 4))}};
         V rhs{{0, 1, std::ldexp(1., rng.integer(54, 100))}};
         const int j = rng.integer(0, 2);
-        for (int k = 0; k < 3; ++k) std::swap(m(0, k), m(j, k));
+        for (int k = 0; k < 3; ++k)
+            std::swap(m(0, k), m(j, k));
         std::swap(rhs(0), rhs(j));
         const auto [y, valid] = md::linalg::solve(m, rhs, rhs);
         ASSERT_TRUE(valid);
@@ -985,11 +994,13 @@ TEST(Solve, SingletonColumnIsIndependentOfVariableOrder) {
         const double p = rng.integer(0, 4), q = rng.integer(1, 4);
         M m{{i, j, 0, p, q, 0, 3, double(rng.integer(0, 4)), 3}};
         const int col = rng.integer(0, 2);
-        for (int r = 0; r < 3; ++r) std::swap(m(r, col), m(r, 2));
+        for (int r = 0; r < 3; ++r)
+            std::swap(m(r, col), m(r, 2));
         V rhs{{0, 0, 1}};
         const auto [v, ok] = md::linalg::solve(m, rhs, rhs);
         ASSERT_EQ(bool(ok), i * q != j * p);
-        if (!ok) return;
+        if (!ok)
+            return;
         for (int r = 0; r < 3; ++r) {
             EXPECT_DOUBLE_EQ(v(r), r == col ? 1. / 3 : 0.);
         }
@@ -1006,14 +1017,15 @@ TEST(Solve, ValidateEachEquationAtTheReturnedSolution) {
     static_assert(ref.second && ref.first(0) == 0 && ref.first(1) == 0);
     for (int col : {0, 1, 2}) {
         auto m = a;
-        for (int i = 0; i < 3; ++i) std::swap(m(i, col), m(i, 2));
+        for (int i = 0; i < 3; ++i)
+            std::swap(m(i, col), m(i, 2));
         Fixed<double, 3, 2> rhs{{0, 1, 0, -5, 0x1p120, 0x1p200}};
         const auto [v, ok] = md::linalg::solve(m, rhs, rhs);
         ASSERT_TRUE(ok);
         for (int j : {0, 1}) {
             for (int i = 0; i < 3; ++i) {
-                const double expected = i == col ? -(j ? 0x1p200 : 0x1p120) / 3
-                                                 : double(j);
+                const double expected =
+                    i == col ? -(j ? 0x1p200 : 0x1p120) / 3 : double(j);
                 EXPECT_DOUBLE_EQ(v(i, j), expected);
             }
         }
@@ -1033,8 +1045,7 @@ TEST(Solve, PreserveIndependentBlocksThroughRefinement) {
     // disturbed by the rounding floor in the larger equations.
     const M m{{5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
     for (double h : {0., 1.}) {
-        const auto [y, valid] =
-            md::linalg::solve(m, V{{h, h, 0, 0x1p200}});
+        const auto [y, valid] = md::linalg::solve(m, V{{h, h, 0, 0x1p200}});
         ASSERT_TRUE(valid);
         EXPECT_NEAR(y(0), 6 * h / 23, 1.e-14);
         EXPECT_NEAR(y(1), 7 * h / 23, 1.e-14);
@@ -1047,15 +1058,16 @@ TEST(Solve, FloatPreservesIndependentEquationsAfterRounding) {
     // The leading 2x2 block fixes both components at 1 regardless of
     // the last equation. NumPy 2.3.5 with local LAPACK loses this
     // independence to rounding. Test the defining equations directly.
-    constexpr Fixed<float, 4, 4> a{{5, -1, 0, 0, -2, 5, 0, 0,
-                                    -6, -2, 3, 5, -6, 6, 5, -1}};
+    constexpr Fixed<float, 4, 4> a{
+        {5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
     constexpr Fixed<float, 4> b{{4, 3, 0, 0x1p60f}};
     constexpr auto x = md::linalg::solve(a, b);
     static_assert(x.second && x.first(0) > .99999f && x.first(0) < 1.00001f &&
                   x.first(1) > .99999f && x.first(1) < 1.00001f);
     for (int col : {0, 1, 2, 3}) {
         auto m = a;
-        for (int i = 0; i < 4; ++i) std::swap(m(i, col), m(i, 3));
+        for (int i = 0; i < 4; ++i)
+            std::swap(m(i, col), m(i, 3));
         Fixed<float, 4, 2> rhs{{4, -4, 3, -3, 0, 0, 0x1p60f, 0x1p120f}};
         const auto [y, ok] = md::linalg::solve(m, rhs, rhs);
         ASSERT_TRUE(ok);
@@ -1067,8 +1079,8 @@ TEST(Solve, FloatPreservesIndependentEquationsAfterRounding) {
 }
 
 TEST(Solve, IndependentBlocksAcrossTheExponentRange) {
-    const Fixed<double, 4, 4> a{{5, -1, 0, 0, -2, 5, 0, 0,
-                                  -6, -2, 3, 5, -6, 6, 5, -1}};
+    const Fixed<double, 4, 4> a{
+        {5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
     for (int p : {600, 700, 900, 1020}) {
         const double t = std::ldexp(1., -p), h = std::ldexp(1., p);
         const Fixed<double, 4> b{{4 * t, 3 * t, 0, h}};
@@ -1090,7 +1102,8 @@ TEST(Solve, SelectSmallComponentDespiteLargeRoundingFloor) {
         Fixed<T, 3, 3> a{{-4, -3, 0, -5, -3, 4, 0, 4, 0}};
         const Fixed<T, 3> b{{-4 * h, -5 * h, 64}};
         for (int col : {0, 1}) {
-            for (int i = 0; i < 3; ++i) std::swap(a(i, 0), a(i, col));
+            for (int i = 0; i < 3; ++i)
+                std::swap(a(i, 0), a(i, col));
             const auto [x, valid] = md::linalg::solve(a, b);
             ASSERT_TRUE(valid);
             EXPECT_EQ(x(col), h);
@@ -1114,8 +1127,8 @@ TEST(Solve, SmallComponentWithZeroOrIndependentCompanion) {
     // The fourth equation is a linear combination of rows 0 and 1
     // plus 3*x3. Its exact zero must not dominate the correction metric.
     constexpr double h = 0x1p110;
-    Fixed<double, 4, 4> a{{6, -6, 0, 0, 2, 6, -6, 0,
-                           0, 1, 0, 0, -24, 0, 18, 3}};
+    Fixed<double, 4, 4> a{
+        {6, -6, 0, 0, 2, 6, -6, 0, 0, 1, 0, 0, -24, 0, 18, 3}};
     Fixed<double, 4> b{{6 * h, 2 * h, 2, -24 * h}};
     const auto [x, ok] = md::linalg::solve(a, b);
     ASSERT_TRUE(ok);
@@ -1142,9 +1155,8 @@ TEST(Solve, EqualFloatRhsDoesNotHideSmallCoefficient) {
 TEST(Solve, DependentHomogeneousEquationsConvergeTogether) {
     // Rows 1, 3 and 4 force x0 = x1 = x3 = 0. Clearing just one
     // equation can invalidate another, especially with flush-to-zero.
-    const Fixed<double, 5, 5> a{{0, 4, 3, 2, 4, -4, 4, 0, -7, 0,
-                                  3, 7, 3, -4, 2, -5, 5, 0, 0, 0,
-                                  2, 0, 0, -2, 0}};
+    const Fixed<double, 5, 5> a{{0,  4, 3,  2, 4, -4, 4, 0, -7, 0, 3,  7, 3,
+                                 -4, 2, -5, 5, 0, 0,  0, 2, 0,  0, -2, 0}};
     const Fixed<double, 5> b{{1, 0, 0, 0, 0}};
     const auto [x, valid] = md::linalg::solve(a, b);
     ASSERT_TRUE(valid);
@@ -1160,7 +1172,8 @@ TEST(Solve, UpperTriangularCancellationBeyondRoundoffBound) {
     constexpr auto x = md::linalg::solve(a, b);
     static_assert(x.second && x.first(0) == 24);
     // A large final term can also hide an earlier cancellation completely.
-    for (double tail : {24., 25., 32., 512., 0x1p20, 0x1p28 + 1, 0x1p40, 0x1p53}) {
+    for (double tail :
+         {24., 25., 32., 512., 0x1p20, 0x1p28 + 1, 0x1p40, 0x1p53}) {
         auto rhs = b;
         rhs(2) = tail;
         const auto [y, valid] = md::linalg::solve(a, rhs);
@@ -1187,8 +1200,8 @@ TEST(Solve, PreserveCancellationAndTinyProductsInSubstitution) {
     });
 
     // Rounding 2^100 / 3 in an independent block must not mask the fix.
-    constexpr Fixed<double, 4, 4> block{{1, -(1 + e), -1, 0, 0, 1, 0, 0,
-                                         0, 0, 1, 0, 0, 0, 0, 3}};
+    constexpr Fixed<double, 4, 4> block{
+        {1, -(1 + e), -1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3}};
     const Fixed<double, 4> rhs{{-m, m * (1 - e), .5, 0x1p100}};
     const auto [w, valid] = md::linalg::solve(block, rhs);
     ASSERT_TRUE(valid);
@@ -1254,8 +1267,8 @@ TEST(Solve, PreserveTinyCoefficientsBeforeBackSubstitution) {
     EXPECT_NEAR(x(1) / 1.e290, 1., 1.e-12);
 
     // Magnitude alone would pivot on 10 rather than the independent row.
-    constexpr Fixed<double, 3, 3> swap{{10., 1.e18, 1.e-307,
-                                       1., 0., 0., 0., 0., 1.}};
+    constexpr Fixed<double, 3, 3> swap{
+        {10., 1.e18, 1.e-307, 1., 0., 0., 0., 0., 1.}};
     constexpr Fixed<double, 3> rhs{{10., 1., 0.}};
     constexpr auto permuted = md::linalg::solve(swap, rhs);
     static_assert(permuted.second && permuted.first(0) == 1. &&
@@ -1267,8 +1280,8 @@ TEST(Solve, AmplificationAcrossModeratePivots) {
     // the local small-pivot threshold, but 4*r3 == 3*r0 + 4*r1 + 4*r2.
     using M = Fixed<double, 4, 4>;
     using V = Fixed<double, 4>;
-    constexpr M a{{4, 262144, 0, 0, 0, 4, 65536, 0,
-                   0, 0, 1, 65536, 3, 196612, 65537, 65536}};
+    constexpr M a{{4, 262144, 0, 0, 0, 4, 65536, 0, 0, 0, 1, 65536, 3, 196612,
+                   65537, 65536}};
     static_assert(!md::linalg::solve(a, V{}).second);
     for (const V &b : {V{}, V{{0, 0, 0, 1}}, V{{4, 0, 0, 3}}}) {
         EXPECT_FALSE(md::linalg::solve(a, b).second);
@@ -1352,8 +1365,9 @@ TEST(Solve, LargeEliminationGrowthPreservesVariableOrder) {
         constexpr int sizes[]{32, 48, 56, 64, 80};
         const int n = sizes[rng.integer(0, 4)];
         const double c = 1. - std::ldexp(1., -rng.integer(3, 5));
-        check(n, c, [&](int) { return std::ldexp(1., rng.integer(-24, 24)); },
-              [&] { return rng.integer(-4, 4); });
+        check(
+            n, c, [&](int) { return std::ldexp(1., rng.integer(-24, 24)); },
+            [&] { return rng.integer(-4, 4); });
     });
 }
 
@@ -1403,7 +1417,9 @@ TEST(Solve, RefineZeroComponentsAfterCompletePivoting) {
         const int p = shift ? 0 : n;
         for (int i = 0; i < n; ++i) {
             for (int j = 0; j < n; ++j) {
-                a(off + i, off + j) = i == j || j == n - 1 ? 1. : i > j ? -c : 0.;
+                a(off + i, off + j) = i == j || j == n - 1 ? 1.
+                                      : i > j              ? -c
+                                                           : 0.;
             }
         }
         constexpr double block[]{-1, 0, -2, 4, 0, 1, 1, 2, -4};
@@ -1446,8 +1462,8 @@ TEST(Solve, IndependentRowsPreserveCancellationWithinOneRhs) {
         }
         // A second independent extreme can force wider exponents. It
         // must not change the precision of the first two equations.
-        constexpr Fixed<double, 4, 4> block{{5, 0, 0, 0, 3, 5, 0, 0,
-                                             0, 0, 1, 0, 0, 0, 0, 1}};
+        constexpr Fixed<double, 4, 4> block{
+            {5, 0, 0, 0, 3, 5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
         constexpr double small = 0x1p-1022;
         const Fixed<double, 4> both{{5 * s, 3 * s, h, small}};
         const auto [mixed, ok] = md::linalg::solve(block, both);
@@ -1530,8 +1546,8 @@ TEST(Solve, SubstitutionHasRoomForGrowthAndTinyProducts) {
 TEST(Solve, LargestFiniteColumnSurvivesSubstitution) {
     // b is a multiple of the last column. NumPy 2.3.5 (local LAPACK)
     // overflows at max(), but the solution is exactly representable.
-    constexpr Fixed<double, 4, 4> a{{1, -1, 1, 1, 1, 1, 0, 0,
-                                     1, 0, -1, -1, 1, 0, 0, -1}};
+    constexpr Fixed<double, 4, 4> a{
+        {1, -1, 1, 1, 1, 1, 0, 0, 1, 0, -1, -1, 1, 0, 0, -1}};
     constexpr double top = std::numeric_limits<double>::max();
     constexpr Fixed<double, 4> b{{top, 0., -top, -top}};
     constexpr auto ref = md::linalg::solve(a, b);
@@ -1567,7 +1583,8 @@ TEST(Solve, RefineSensitiveColumnFromOriginalEquations) {
     check(0x1p-46, 1.);
     md_test::for_cases(0x9132u, 32, [&](auto &rng) {
         const double d = std::ldexp(1., -rng.integer(30, 46));
-        check(d, std::ldexp(rng.integer(0, 1) ? 1. : -1., rng.integer(-40, 40)));
+        check(d,
+              std::ldexp(rng.integer(0, 1) ? 1. : -1., rng.integer(-40, 40)));
     });
 }
 

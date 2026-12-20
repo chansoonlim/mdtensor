@@ -112,8 +112,9 @@ concept can_escape =
     requires { to_output_mdspan(std::declval<T>()); } ||
     requires { expand_dims<0>(std::declval<T>()); } ||
     requires { expand_dims(std::declval<T>(), md::axes<0>{}); } ||
-    requires { reshape<md::core::CopyMode::FALSE>(std::declval<T>(), Shape{}); } ||
-    requires { submdspan(std::declval<T>(), 0, md::full_extent); } ||
+    requires {
+        reshape<md::core::CopyMode::FALSE>(std::declval<T>(), Shape{});
+    } || requires { submdspan(std::declval<T>(), 0, md::full_extent); } ||
     requires { submdspan_from_left(std::declval<T>(), 0); } ||
     requires { submdspan_from_right(std::declval<T>(), 0); } ||
     requires { submdspan_with_space<0, 1>(std::declval<T>(), 0); } ||
@@ -186,9 +187,9 @@ TEST(submdspan, IndexedBroadcastRespectsOwnerLifetime) {
     constexpr auto flags = std::integer_sequence<bool, true, false>{};
     int data[] = {1, 2, 3, 4};
     Owner out{};
-    const auto result = broadcast(std::index_sequence<0, 0>{}, flags,
-                                  Borrow(Shape{}, std::span<int>{data}),
-                                  md::noalias(out));
+    const auto result =
+        broadcast(std::index_sequence<0, 0>{}, flags,
+                  Borrow(Shape{}, std::span<int>{data}), md::noalias(out));
     const auto &[src, dst] = std::get<0>(result);
     data[3] = 7;
     dst(1, 1) = src(1, 1);
@@ -197,8 +198,8 @@ TEST(submdspan, IndexedBroadcastRespectsOwnerLifetime) {
     // Eager consumers can safely use temporary owners and scalars.
     EXPECT_TRUE(md::core::can_broadcast(std::index_sequence<0, 0>{}, flags,
                                         Owner{}, out));
-    md::core::batch([](int x, int &y) { y = x; }, flags,
-                    Owner{{2, 2, 2, 2}}, md::noalias(out));
+    md::core::batch([](int x, int &y) { y = x; }, flags, Owner{{2, 2, 2, 2}},
+                    md::noalias(out));
     EXPECT_TRUE(md::array_equiv(Owner{{2, 2, 2, 2}}, 2));
     EXPECT_TRUE(md::array_equiv(out, 2));
 }

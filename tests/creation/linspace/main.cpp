@@ -166,8 +166,7 @@ TEST(Linspace, WiderOutputPreservesCalculationType) {
     using Shape = md::extents<std::size_t, 11>;
     md::tensor<double, Shape> out{};
     const auto expected = md::linspace<11, 0, float>(1. / 3., 2. / 3.);
-    const auto actual =
-        md::linspace<0, float>(11, 1. / 3., 2. / 3., true, out);
+    const auto actual = md::linspace<0, float>(11, 1. / 3., 2. / 3., true, out);
     EXPECT_MD_EQ(actual, expected);
     EXPECT_EQ(out(0), static_cast<float>(1. / 3.));
     EXPECT_EQ(out(10), static_cast<float>(2. / 3.));
@@ -198,8 +197,8 @@ TEST(Linspace, IntegralDtypeFloorsBeforeStorage) {
     // NumPy 2.3.5, np.linspace(-1., 1., 5, dtype=np.int32)
     constexpr auto x = md::linspace<5, 0, int>(-1., 1.);
     static_assert(std::is_same_v<typename decltype(x)::value_type, int>);
-    static_assert(x(0) == -1 && x(1) == -1 && x(2) == 0 &&
-                  x(3) == 0 && x(4) == 1);
+    static_assert(x(0) == -1 && x(1) == -1 && x(2) == 0 && x(3) == 0 &&
+                  x(4) == 1);
     constexpr auto one = md::linspace<1, 0, int>(-0.1, 3.);
     static_assert(one(0) == -1);
     constexpr auto bits = md::linspace<5, 0, bool>(-1., 1.);
@@ -214,9 +213,9 @@ TEST(Linspace, InvalidIntegerSamplesDoNotModifyOutput) {
     using Shape = md::extents<std::size_t, 2, 2>;
     const md::tensor<double, md::extents<std::size_t, 2>> end{{10., 128.}};
     md::tensor<int, Shape> out{{7, 7, 7, 7}};
-    EXPECT_THROW(static_cast<void>(
-                     md::linspace<0, std::int8_t>(2, 0., end, true, out)),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        static_cast<void>(md::linspace<0, std::int8_t>(2, 0., end, true, out)),
+        std::invalid_argument);
     EXPECT_MD_EQ(out, 7);
     const auto open = md::linspace<2, 0, std::int8_t>(0., 128., false);
     EXPECT_EQ(open(1), 64);
@@ -238,8 +237,8 @@ TEST(Linspace, RoundsProductBeforeIntegralFloor) {
     const volatile int count = 7, start = -1, stop = 1;
     const auto x = md::linspace<0, int>(int(count), int(start), int(stop));
     EXPECT_MD_EQ(x, expected);
-    const auto open = md::linspace<0, int>(int(count) - 1, int(start),
-                                           int(stop), false);
+    const auto open =
+        md::linspace<0, int>(int(count) - 1, int(start), int(stop), false);
     EXPECT_EQ(open(3), 0);
 }
 
@@ -255,7 +254,8 @@ TEST(Linspace, InterpolationPrecisionComesFromEndpoints) {
 
     // Integer endpoints always interpolate in double, including int16.
     constexpr auto narrow = md::linspace<4>(std::int16_t{0}, std::int16_t{1});
-    static_assert(std::is_same_v<typename decltype(narrow)::value_type, double>);
+    static_assert(
+        std::is_same_v<typename decltype(narrow)::value_type, double>);
     static_assert(narrow(1) == 1. / 3.);
     constexpr auto wide = md::linspace<4, 0, double>(0.f, 1.f);
     static_assert(wide(1) == static_cast<double>(1.f / 3.f));
@@ -275,8 +275,8 @@ TEST(Linspace, ZeroStepAffectsAllBroadcastColumns) {
 
     // A reciprocal approximation of 1/34 shifts the middle sample.
     const volatile int count = 34;
-    const auto scaled = md::linspace<0, int>(
-        int(count), Pair{{0, -5}}, Pair{{0, 1}}, false);
+    const auto scaled =
+        md::linspace<0, int>(int(count), Pair{{0, -5}}, Pair{{0, 1}}, false);
     EXPECT_EQ(scaled(17, 1), -2);
 }
 
@@ -286,8 +286,8 @@ TEST(Linspace, ExplicitWiderDtypeRecoversFiniteInterval) {
     constexpr auto fixed = md::linspace<3, 0, double>(-2.e38f, 2.e38f);
     static_assert(fixed(1) == 0.);
     using Pair = md::tensor<float, md::extents<std::size_t, 2>>;
-    const auto x = md::linspace<0, double>(
-        4, Pair{{2.e38f, 0.f}}, Pair{{-2.e38f, 1.f}});
+    const auto x =
+        md::linspace<0, double>(4, Pair{{2.e38f, 0.f}}, Pair{{-2.e38f, 1.f}});
     EXPECT_NEAR(x(1, 0), static_cast<double>(2.e38f) / 3., 1.e23);
     EXPECT_EQ(x(1, 1), static_cast<double>(1.f / 3.f));
 }
@@ -308,8 +308,8 @@ TEST(Linspace, WidenOnlyWhenTheRoundedDeltaOverflows) {
         const float gap = std::bit_cast<float>(edge + rng.integer(-128, 128));
         const float sign = rng.integer(0, 1) ? 1.f : -1.f;
         const auto x = md::linspace<0, double>(3, -sign * gap, sign * hi);
-        const double mid = gap < 0x1p103f ? double(hi / 2 - gap)
-                                         : (double(hi) - gap) / 2;
+        const double mid =
+            gap < 0x1p103f ? double(hi / 2 - gap) : (double(hi) - gap) / 2;
         EXPECT_EQ(x(1), sign * mid);
     });
 }

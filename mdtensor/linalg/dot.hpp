@@ -30,7 +30,8 @@ constexpr void check_dot_operand(const View &v) {
         if (!core::batch_while(
                 [](typename View::value_type x) {
                     return core::integer_castable<Calc>(x);
-                }, v)) {
+                },
+                v)) {
             throw std::invalid_argument("dot operand outside integer range");
         }
     }
@@ -44,8 +45,8 @@ template <std::size_t extra, core::mdspan_c View>
 
     } else {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return core::expand_dims(
-                a, std::index_sequence<(rank - 1 + I)...>{});
+            return core::expand_dims(a,
+                                     std::index_sequence<(rank - 1 + I)...>{});
         }(std::make_index_sequence<extra>{});
     }
 }
@@ -123,12 +124,13 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             }
         };
         const auto multiply = [](typename decltype(a)::value_type x,
-                                 typename decltype(b)::value_type y,
-                                 auto &dst, const auto &where) {
+                                 typename decltype(b)::value_type y, auto &dst,
+                                 const auto &where) {
             mdtensor::ufunc::multiply_ufunc<calc_t>(x, y, dst, where);
         };
-        static_cast<void>(core::detail::apply_elementwise<calc_t, backend, policy>(
-            multiply, result, std::nullopt, operand(a), operand(b)));
+        static_cast<void>(
+            core::detail::apply_elementwise<calc_t, backend, policy>(
+                multiply, result, std::nullopt, operand(a), operand(b)));
 
         return result;
 

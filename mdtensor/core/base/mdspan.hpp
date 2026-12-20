@@ -18,8 +18,7 @@ namespace detail {
 
 // A view can outlive a temporary wrapper only if its elements have an
 // independent lifetime. Match the storage rule of mdarray::to_mdspan() &&.
-template <typename T>
-inline constexpr bool borrowed_wrapper = false;
+template <typename T> inline constexpr bool borrowed_wrapper = false;
 
 template <typename T, typename E, typename L, typename C>
 inline constexpr bool borrowed_wrapper<mdarray<T, E, L, C>> =
@@ -80,10 +79,10 @@ template <typename Accessor> struct read_only_accessor {
     using data_handle_type = typename Accessor::data_handle_type;
     using offset_policy = read_only_accessor<typename Accessor::offset_policy>;
     // Materialize proxy results instead of returning a dangling reference.
-    using reference = std::conditional_t<
-        std::same_as<typename Accessor::reference,
-                     typename Accessor::element_type &>,
-        element_type &, std::remove_cv_t<element_type>>;
+    using reference =
+        std::conditional_t<std::same_as<typename Accessor::reference,
+                                        typename Accessor::element_type &>,
+                           element_type &, std::remove_cv_t<element_type>>;
 
     [[no_unique_address]] Accessor base;
 
@@ -122,7 +121,8 @@ constexpr auto detail::to_const_mdspan_fn::operator()(auto &&in) const {
 
         return mdspan<const element_t, typename view_t::extents_type,
                       typename view_t::layout_type, const_accessor_t>{
-            view.data_handle(), view.mapping(), const_accessor_t{view.accessor()}};
+            view.data_handle(), view.mapping(),
+            const_accessor_t{view.accessor()}};
     }
 }
 

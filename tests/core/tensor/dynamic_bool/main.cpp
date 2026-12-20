@@ -30,9 +30,12 @@ using Mask = md::tensor<bool, Shape>;
 using Bytes = md::tensor<std::int8_t, Shape>;
 using Mixed = md::tensor<bool, md::extents<std::size_t, md::dyn, 2>>;
 
-template <typename T> concept CanNegate = requires(const T &x) { -x; };
-template <typename T> concept CanPositive = requires(const T &x) { +x; };
-template <typename T> concept CanSubtract = requires(const T &x) { x - x; };
+template <typename T>
+concept CanNegate = requires(const T &x) { -x; };
+template <typename T>
+concept CanPositive = requires(const T &x) { +x; };
+template <typename T>
+concept CanSubtract = requires(const T &x) { x - x; };
 
 static_assert(std::is_same_v<Mask::value_type, bool>);
 static_assert(std::is_same_v<Mixed::value_type, bool>);
@@ -86,8 +89,8 @@ TEST(DynamicBool, ConvertsInputValuesToBool) {
     const Mask bits{std::vector<bool>{true, false, true}, Shape{3}};
     EXPECT_MD_EQ(bytes, expected);
     EXPECT_MD_EQ(bits, expected);
-    EXPECT_MD_EQ(
-        md::full<bool>(Shape{3}, 2), (Mask{{true, true, true}, Shape{3}}));
+    EXPECT_MD_EQ(md::full<bool>(Shape{3}, 2),
+                 (Mask{{true, true, true}, Shape{3}}));
 }
 
 TEST(DynamicBool, InvertedComparisonSelectsOnlyFalseElements) {

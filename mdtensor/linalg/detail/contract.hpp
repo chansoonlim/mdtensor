@@ -66,8 +66,9 @@ template <product_kind Kind, typename A, typename B, typename Out>
 
         if constexpr (core::is_always_different_extents<x, y>()) {
             return false;
-        } else if constexpr (
-            !dot && core::always_cannot_broadcast_extents<batch_a, batch_b>()) {
+        } else if constexpr (!dot &&
+                             core::always_cannot_broadcast_extents<batch_a,
+                                                                   batch_b>()) {
             return false;
         } else if constexpr (core::nullopt_t_c<Out>) {
             return true;
@@ -96,7 +97,8 @@ concept product_inputs_c =
     core::arithmetic_tensor_c<B> &&
     (Kind == product_kind::dot || core::ufunc_inputs_c<D, A, B>) &&
     core::ufunc_output_c<Out, core::calc_type_t<D, A, B>> &&
-    product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>, Out>();
+    product_shapes_match<Kind, product_extents_t<A>, product_extents_t<B>,
+                         Out>();
 
 // Rescaling can discard small terms between products as large as
 // DBL_MAX^2. Accumulate integer significands in units of denorm_min()
@@ -134,16 +136,20 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
             return original; // Preserve the native NaN and infinity rules.
         }
         const auto u = std::bit_cast<bits_t>(a), v = std::bit_cast<bits_t>(b);
-        if (!(u << 1) || !(v << 1)) continue;
+        if (!(u << 1) || !(v << 1))
+            continue;
         const int ea = (u >> fraction) & exponent_mask;
         const int eb = (v >> fraction) & exponent_mask;
         const word ma = (u & (hidden - 1)) | (ea ? hidden : 0);
         const word mb = (v & (hidden - 1)) | (eb ? hidden : 0);
         const int offset = (ea ? ea - 1 : 0) + (eb ? eb - 1 : 0);
-        const auto scale = ((u ^ v) >> sign ? -1LL : 1LL) * (1 << (offset % 16));
+        const auto scale =
+            ((u ^ v) >> sign ? -1LL : 1LL) * (1 << (offset % 16));
         const int start = offset / 16;
-        if (start < bottom) bottom = start;
-        // Carry after each product so even long contractions fit signed 64 bits.
+        if (start < bottom)
+            bottom = start;
+        // Carry after each product so even long contractions fit signed 64
+        // bits.
         for (int j = 0; j < chunks; ++j) {
             const std::int64_t left = (ma >> (16 * j)) & (base - 1);
             for (int k = 0; k < chunks; ++k) {
@@ -156,17 +162,21 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
             digits[j] %= base;
             digits[j + 1] += carry;
             if (j >= start + 2 * (chunks - 1) && !carry) {
-                if (j > top) top = j;
+                if (j > top)
+                    top = j;
                 break;
             }
-            if (j == count - 2) top = count - 1;
+            if (j == count - 2)
+                top = count - 1;
         }
     }
 
     // The most significant nonzero digit fixes the sign. Borrow once
     // across the signed digits to recover the unsigned magnitude.
-    while (top >= bottom && !digits[top]) --top;
-    if (top < bottom) return T{0};
+    while (top >= bottom && !digits[top])
+        --top;
+    if (top < bottom)
+        return T{0};
     const bool negative = digits[top] < 0;
     std::int64_t borrow = 0;
     for (int j = bottom; j <= top; ++j) {
@@ -174,7 +184,8 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
         digits[j] = d & (base - 1);
         borrow = d >> 16;
     }
-    while (!digits[top]) --top;
+    while (!digits[top])
+        --top;
     const int high = top * 16 + std::bit_width(unsigned(digits[top])) - 1;
     const int low = std::max(shift, high - fraction);
     if (low - shift >= exponent_mask - 1) {
@@ -191,11 +202,13 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
     }
     if (bit(low - 1)) {
         bool up = bits & 1;
-        for (int i = low - 2; i >= bottom * 16 && !up; --i) up = bit(i);
+        for (int i = low - 2; i >= bottom * 16 && !up; --i)
+            up = bit(i);
         bits += up;
     }
     bits += word(low - shift) << fraction;
-    return std::bit_cast<T>(static_cast<bits_t>(bits | (word(negative) << sign)));
+    return std::bit_cast<T>(
+        static_cast<bits_t>(bits | (word(negative) << sign)));
 }
 
 // In the normal binary32 range, the rounding midpoint in the current
@@ -203,11 +216,11 @@ constexpr T retry_product(Index n, const auto &x, const auto &y, T original) {
 // At a power of two the preceding interval can be half as wide. Reserve
 // a factor of two for that boundary. The subtraction is exact and no
 // trial float conversions can raise underflow or inexact exceptions.
-template <class Wide>
-constexpr bool same_float_rounding(Wide sum, Wide error) {
+template <class Wide> constexpr bool same_float_rounding(Wide sum, Wide error) {
     const Wide mag = sum < 0 ? -sum : sum;
     if (mag < std::numeric_limits<float>::min() ||
-        mag > std::numeric_limits<float>::max()) return false;
+        mag > std::numeric_limits<float>::max())
+        return false;
     constexpr std::uint64_t half = std::uint64_t{1} << 28;
     const auto bits = std::bit_cast<std::uint64_t>(mag);
     const auto mid = std::bit_cast<Wide>((bits & ~(2 * half - 1)) | half);
@@ -253,7 +266,8 @@ constexpr float refine_float_product(Index n, const auto &x, const auto &y) {
     if (sum == 0 && correction != 0) {
         const double scale = std::numeric_limits<double>::epsilon() *
                              std::bit_floor(std::size_t(n));
-        if (scale < 0.125 && same_float_rounding(correction, 4 * scale * lost)) {
+        if (scale < 0.125 &&
+            same_float_rounding(correction, 4 * scale * lost)) {
             return static_cast<float>(correction);
         }
     }
@@ -275,9 +289,8 @@ template <core::arithmetic_c T> class product_accumulator {
             T term{};
             // Convert noncopyable accessor references before the scalar
             // kernel. Integer dot has already checked floating operands.
-            mdtensor::ufunc::multiply_ufunc<T>(static_cast<T>(x),
-                                               static_cast<T>(y), term,
-                                               std::nullopt);
+            mdtensor::ufunc::multiply_ufunc<T>(
+                static_cast<T>(x), static_cast<T>(y), term, std::nullopt);
             mdtensor::ufunc::add_ufunc<T>(sum_, term, sum_, std::nullopt);
         } else {
             const wide_t a = static_cast<T>(x);
@@ -309,13 +322,15 @@ template <core::arithmetic_c T> class product_accumulator {
     [[nodiscard]] constexpr T value(Index n, const auto &x, const auto &y,
                                     std::size_t depth = 0) const {
         if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
-                      std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
+                      std::numeric_limits<T>::is_iec559 &&
+                      binary64_product<double>) {
             // Bound both sums by the longest path through the additions.
             // Round the depth up to a power of two so computing the
             // error bound only scales the sum of magnitudes exactly.
             if (n > 1 && absolute_sum_ != 0 && core::is_finite_value(sum_)) {
-                const double scale = 2 * std::numeric_limits<double>::epsilon() *
-                                     std::bit_floor(depth ? depth : std::size_t(n));
+                const double scale =
+                    2 * std::numeric_limits<double>::epsilon() *
+                    std::bit_floor(depth ? depth : std::size_t(n));
                 if (scale >= 0.25 ||
                     !same_float_rounding(sum_, 2 * scale * absolute_sum_)) {
                     return refine_float_product(n, x, y);
@@ -328,8 +343,7 @@ template <core::arithmetic_c T> class product_accumulator {
 
 // C++20 constant expressions must detect overflow before the operation.
 // Only the high end of the exponent range needs the exact boundary check.
-template <class T>
-constexpr bool product_overflow(T a, T b, T sum) {
+template <class T> constexpr bool product_overflow(T a, T b, T sum) {
     constexpr T max = std::numeric_limits<T>::max();
     const auto abs = [](T v) { return v < 0 ? -v : v; };
     return (abs(a) > 1 && abs(b) > max / abs(a)) ||
@@ -343,9 +357,9 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         // A fused update can conceal a product overflow. Round each
         // product first so the final finite check catches cancellation.
         // Clang -ffp-contract=fast overrides a lexical contract(off).
-#if defined(__clang__) && __clang_major__ >= 12 && \
-    (defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(__FP_FAST_FMA) || \
-     defined(__FAST_MATH__))
+#if defined(__clang__) && __clang_major__ >= 12 &&                             \
+    (defined(__FMA__) || defined(__ARM_FEATURE_FMA) ||                         \
+     defined(__FP_FAST_FMA) || defined(__FAST_MATH__))
 #pragma clang fp exceptions(strict)
 #endif
         T sum{};
@@ -356,7 +370,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
                 (a >= 0x1p511 || a <= -0x1p511 || b >= 0x1p511 ||
                  b <= -0x1p511 || sum >= 0x1p1022 || sum <= -0x1p1022) &&
                 core::is_finite_value(a) && core::is_finite_value(b)) {
-                if (!core::is_finite_value(sum)) return sum;
+                if (!core::is_finite_value(sum))
+                    return sum;
                 if (product_overflow(a, b, sum)) {
                     constexpr T inf = std::numeric_limits<T>::infinity();
                     sum = (a < 0) != (b < 0) ? -inf : inf;
@@ -386,7 +401,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             for (Index i = 0; i < n; ++i) {
                 const T term = add(i);
                 const T size = std::is_constant_evaluated()
-                                   ? (term < 0 ? -term : term) : std::abs(term);
+                                   ? (term < 0 ? -term : term)
+                                   : std::abs(term);
                 largest = std::max(largest, size);
             }
             peak = key(largest);
@@ -413,7 +429,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
         constexpr word gap = 26 * normal;
         if (mag - (normal + margin) < infinity - normal - 2 * margin &&
             (peak < gap || mag > peak - gap)) {
-            if (n <= 32) return sum;
+            if (n <= 32)
+                return sum;
             // Compare significands in integers to avoid spurious FP
             // exceptions. For n > 32, peak includes the final sum, so
             // the exponent difference is in [0,26]. Round peak up
@@ -424,25 +441,29 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
             };
             const auto drop = (peak >> 53) - (mag >> 53);
             const auto length = static_cast<word>(n);
-            if (length < (word{1} << 31) &&
-                (mantissa(mag) << (31 - drop)) > length * (mantissa(peak) + 1)) {
+            if (length < (word{1} << 31) && (mantissa(mag) << (31 - drop)) >
+                                                length * (mantissa(peak) + 1)) {
                 return sum;
             }
         }
-        if (n < 2 && mag < infinity) return sum;
+        if (n < 2 && mag < infinity)
+            return sum;
         if (peak == 0 && mag == 0) {
             // All products rounded to zero. Only actual zero factors
             // make an exact retry unnecessary.
             Index i = 0;
-            while (i < n && (static_cast<T>(x(i)) == 0 ||
-                             static_cast<T>(y(i)) == 0)) ++i;
-            if (i == n) return sum;
+            while (i < n &&
+                   (static_cast<T>(x(i)) == 0 || static_cast<T>(y(i)) == 0))
+                ++i;
+            if (i == n)
+                return sum;
         }
         return retry_product(n, x, y, sum);
     } else {
         product_accumulator<T> acc;
         if constexpr (std::same_as<T, float> && sizeof(T) == 4 &&
-                      std::numeric_limits<T>::is_iec559 && binary64_product<double>) {
+                      std::numeric_limits<T>::is_iec559 &&
+                      binary64_product<double>) {
             // A two-level reduction bounds the error by the block length
             // plus the number of blocks, even for million-element inputs.
             constexpr auto block = product_accumulator<T>::block_size;
@@ -460,7 +481,8 @@ constexpr T contract(Index n, const auto &x, const auto &y) {
                 return acc.value(n, x, y, acc.blocked_depth(len));
             }
         }
-        for (Index i = 0; i < n; ++i) acc.add(x(i), y(i));
+        for (Index i = 0; i < n; ++i)
+            acc.add(x(i), y(i));
         return acc.value(n, x, y);
     }
 }

@@ -20,7 +20,8 @@ struct Target {
 
         auto in2 = benchmarking::input<dtype>(len, 2);
         for (std::size_t i = 0; i < len; ++i) {
-            if (in2(i) == 0) in2(i) = dtype{1};
+            if (in2(i) == 0)
+                in2(i) = dtype{1};
         }
 
         using result_t = decltype(md::divide<void, backend>(in1, in2));

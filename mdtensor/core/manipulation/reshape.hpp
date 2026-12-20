@@ -52,8 +52,7 @@ template <extents_c exts_t>
 
 template <CopyMode copy = CopyMode::AUTO>
 [[nodiscard]] constexpr auto reshape(auto &&in, auto &&shape)
-    requires(copy != CopyMode::FALSE ||
-             detail::borrowed_source<decltype(in)>)
+    requires(copy != CopyMode::FALSE || detail::borrowed_source<decltype(in)>)
 {
     const auto in_mds = to_mdspan(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
@@ -64,10 +63,11 @@ template <CopyMode copy = CopyMode::AUTO>
 
     if constexpr (in_exts_t::rank_dynamic() == 0 &&
                   exts_t::rank_dynamic() == 0) {
-        static_assert(extents_size(in_exts_t{}) ==
-                          detail::checked_size<typename exts_t::index_type>(exts_t{}),
-                      "Reshape error: input and output extents "
-                      "must have the same size.");
+        static_assert(
+            extents_size(in_exts_t{}) ==
+                detail::checked_size<typename exts_t::index_type>(exts_t{}),
+            "Reshape error: input and output extents "
+            "must have the same size.");
 
     } else if (extents_size(in_mds.extents()) !=
                detail::checked_size<typename exts_t::index_type>(exts)) {

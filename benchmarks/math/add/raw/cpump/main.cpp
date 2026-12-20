@@ -23,13 +23,13 @@ struct Target {
 #endif
     }
 
-    template <typename dtype>
-    static inline void run(benchmark::State &state) {
+    template <typename dtype> static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto in1 = std::vector<dtype>(len, 1);
         const auto in2 = std::vector<dtype>(len, 2);
-        // Keep independent destinations even for bool (vector<bool> packs bits).
+        // Keep independent destinations even for bool (vector<bool> packs
+        // bits).
         auto out = std::make_unique<dtype[]>(len);
 
         benchmark::ClobberMemory();

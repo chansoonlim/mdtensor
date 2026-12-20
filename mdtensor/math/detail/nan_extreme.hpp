@@ -73,10 +73,9 @@ template <bool maximum, bool ignore_nan, typename Calc>
 template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
           core::Backend backend, core::AliasMode mode, typename Axes,
           typename out_t, typename initial_t, typename where_t>
-[[nodiscard]] constexpr auto reduce_extreme(const auto &in, Axes axes,
-                                            out_t &&out,
-                                            const initial_t &initial,
-                                            const where_t &where) {
+[[nodiscard]] constexpr auto
+reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
+               const where_t &where) {
     const auto values = core::to_const_mdspan(in);
     const auto mask = core::to_const_mdspan(where);
     using value_t = typename decltype(values)::value_type;
@@ -99,7 +98,8 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
     auto result = core::resolve_reduced_output<calc_t, keepdims>(
         core::forward_output<out_t>(out), axes, core::extents<std::uint8_t>{},
         values);
-    if (empty_reduction_output(result, initial)) return result;
+    if (empty_reduction_output(result, initial))
+        return result;
 
     // Only unseeded masks and all-NaN slices with integer output need a
     // readiness flag. Otherwise an identity replaces the entire flag array.
@@ -147,7 +147,8 @@ template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
                             core::to_mdspan(acc).extents(), initial, acc));
                     } else {
                         fill<setup>(
-                            acc, extreme_identity<maximum, ignore_nan, calc_t>());
+                            acc,
+                            extreme_identity<maximum, ignore_nan, calc_t>());
                     }
                 },
                 [](const auto &x, auto &best, const auto &use) {

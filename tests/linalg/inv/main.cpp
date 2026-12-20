@@ -77,11 +77,11 @@ TEST(compile_time, 1) {
         {-2, 1, 1.5, -0.5}};
     STATIC_ASSERT_MD_ALLCLOSE(a_inv, expected);
 
-    STATIC_ASSERT_MD_ALLCLOSE(
-        md::linalg::matmul(a, a_inv), (md::eye<2, value_t>()));
+    STATIC_ASSERT_MD_ALLCLOSE(md::linalg::matmul(a, a_inv),
+                              (md::eye<2, value_t>()));
 
-    STATIC_ASSERT_MD_ALLCLOSE(
-        md::linalg::matmul(a_inv, a), (md::eye<2, value_t>()));
+    STATIC_ASSERT_MD_ALLCLOSE(md::linalg::matmul(a_inv, a),
+                              (md::eye<2, value_t>()));
 }
 
 TEST(compile_time, 2) {
@@ -136,13 +136,15 @@ TEST(Inverse, PreserveSmallEquilibratedResiduals) {
     using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
     M a{{5, -1, 0, 0, -2, 5, 0, 0, -6, -2, 3, 5, -6, 6, 5, -1}};
     for (int i = 0; i < 4; ++i) {
-        for (int j = 0; j < 4; ++j) a(i, j) *= i < 2 ? 0x1p-400 : 0x1p930;
+        for (int j = 0; j < 4; ++j)
+            a(i, j) *= i < 2 ? 0x1p-400 : 0x1p930;
     }
     const auto [x, valid] = md::linalg::inv(a);
     ASSERT_TRUE(valid);
     for (int i : {0, 1}) {
         for (int j : {2, 3}) {
-            EXPECT_LE(std::abs(x(i, j)), std::numeric_limits<double>::denorm_min());
+            EXPECT_LE(std::abs(x(i, j)),
+                      std::numeric_limits<double>::denorm_min());
         }
     }
 }
@@ -154,8 +156,8 @@ TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     constexpr auto check = [](float s) {
         const auto [v, ok] = md::linalg::inv(M{{s, s, -s, s}});
         const auto ref = static_cast<float>(0.5 / static_cast<double>(s));
-        return ok && v(0, 0) == ref && v(0, 1) == -ref &&
-               v(1, 0) == ref && v(1, 1) == ref;
+        return ok && v(0, 0) == ref && v(0, 1) == -ref && v(1, 0) == ref &&
+               v(1, 1) == ref;
     };
     static_assert(check(2.e-39f) && check(2.e38f));
 
@@ -163,8 +165,8 @@ TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     const volatile float tiny = 2.e-39f;
     const bool flush = static_cast<double>(tiny) == 0.;
     for (const float scale : {2.e-39f, 2.e38f, 2.e-37f, 2.e37f}) {
-        if (flush && (scale < std::numeric_limits<float>::min() ||
-                      scale > 1.e38f)) {
+        if (flush &&
+            (scale < std::numeric_limits<float>::min() || scale > 1.e38f)) {
             continue;
         }
         M a{{scale, scale, -scale, scale}};
@@ -189,8 +191,8 @@ TEST(Inverse, RejectsSingularNonfiniteAndUnrepresentableResults) {
 
     using limits = std::numeric_limits<float>;
     const md::tensor<float, md::dims<3>> a(
-        {limits::denorm_min(), limits::quiet_NaN(), limits::infinity(), 2.f},
-        4, 1, 1);
+        {limits::denorm_min(), limits::quiet_NaN(), limits::infinity(), 2.f}, 4,
+        1, 1);
     auto out = md::empty<double>(a.extents());
     const auto [inv, valid] = md::linalg::inv(a, out);
     EXPECT_FALSE(valid(0) || valid(1) || valid(2));
@@ -204,7 +206,7 @@ TEST(Inverse, RejectDependentBlockPerBatch) {
     constexpr double n = 1.e8;
     using Batch = md::tensor<double, md::extents<std::size_t, 2, 4, 4>>;
     Batch a{{1, 1.e9, 0, 0, 0, 1, n, 0, 0, 0, 1, n, 0, 1, n + 1, n,
-             2, 0, 0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 0, 0, 0, 16}};
+             2, 0,    0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 0, 0, 0,     16}};
     const auto [x, valid] = md::linalg::inv(a, a);
     EXPECT_FALSE(valid(0));
     ASSERT_TRUE(valid(1));
@@ -220,7 +222,8 @@ TEST(Inverse, LargeFiniteEliminationWithASmallCoefficient) {
     // row without scaling would nevertheless produce -2.075e308.
     using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
     using V = md::tensor<double, md::extents<std::size_t, 3>>;
-    constexpr M base{{1.e308, -1.2e308, 1., 8.e307, 7.e307, 0., 0., 0., 1.e308}};
+    constexpr M base{
+        {1.e308, -1.2e308, 1., 8.e307, 7.e307, 0., 0., 0., 1.e308}};
     constexpr V column{{1.e308, 8.e307, 0.}};
     static_assert(md::linalg::solve(base, column).second);
     static_assert(md::linalg::inv(base).second);
@@ -267,13 +270,14 @@ TEST(Inverse, PreserveSignOfSmallOffDiagonal) {
     // Solving for column 1 yields -1 + (1+e)*(1-e) + 2^-55.
     using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
     constexpr double e = 0x1p-27;
-    constexpr M a{{1, 1, -(1 + e), -1, 0, 1, 0, 0,
-                   0, -(1 - e), 1, 0, 0, -0x1p-55, 0, 1}};
+    constexpr M a{
+        {1, 1, -(1 + e), -1, 0, 1, 0, 0, 0, -(1 - e), 1, 0, 0, -0x1p-55, 0, 1}};
     constexpr auto x = md::linalg::inv(a);
     static_assert(x.second && x.first(0, 1) == -0x1p-55);
     for (double s : {1., -1., 0x1p128}) {
         auto matrix = a;
-        for (int j = 0; j < 4; ++j) matrix(1, j) *= s;
+        for (int j = 0; j < 4; ++j)
+            matrix(1, j) *= s;
         const auto [v, ok] = md::linalg::inv(matrix, matrix);
         ASSERT_TRUE(ok);
         EXPECT_EQ(v(0, 1), -0x1p-55 / s);
@@ -286,8 +290,8 @@ TEST(Inverse, ExactDependenceIsIndependentOfPermutationScaleAndRhs) {
         using V = md::tensor<double, md::extents<std::size_t, 4>>;
         const double t = std::ldexp(1., rng.integer(8, 22));
         const double k = rng.integer(1, 7);
-        const M base{{4, 4 * t, 0, 0, 0, 4, t, 0, 0, 0, 1, t,
-                      k, k * t + 4, t + 1, t}};
+        const M base{
+            {4, 4 * t, 0, 0, 0, 4, t, 0, 0, 0, 1, t, k, k * t + 4, t + 1, t}};
         M a{};
         V consistent{}, inconsistent{};
         const int shift = rng.integer(0, 3);
@@ -422,9 +426,8 @@ TEST(Inverse, RefinementRechecksAllRowsOfAnIndependentBlock) {
                 a(i, j) = i == j || j == n - 1 ? 1 : i > j ? -1 : 0;
             }
         }
-        constexpr int block[]{0, -5, 0, 0, -1, 4, -2, 0, -2, 5,
-                              2, -4, 0, -5, 3, 5, -3, -3, -2, 3,
-                              4, 0, 0, 0, -5};
+        constexpr int block[]{0,  -5, 0, 0,  -1, 4,  -2, 0, -2, 5, 2, -4, 0,
+                              -5, 3,  5, -3, -3, -2, 3,  4, 0,  0, 0, -5};
         for (int i = 0; i < 5; ++i) {
             for (int j = 0; j < 5; ++j) {
                 a(n + i, n + j) = scale * block[5 * i + j];
@@ -506,14 +509,18 @@ TEST(Inverse, InferOnlySmallSquareWorkspacesFromValidatedAxes) {
     md::mdspan<double, Rows> out(storage, 3);
     md::mdspan<double, md::dims<1>> x(storage, 3);
     md::mdspan<double, md::extents<std::size_t, 3>> fixed(storage);
+    static_assert(
+        std::same_as<decltype(solve_workspace_extents<double, md::dyn>(ar, x)),
+                     Square>);
+    static_assert(
+        std::same_as<decltype(solve_workspace_extents<double, md::dyn>(ac, x)),
+                     Square>);
+    static_assert(
+        std::same_as<decltype(solve_workspace_extents<double, 3>(a, x)),
+                     Square>);
     static_assert(std::same_as<
-        decltype(solve_workspace_extents<double, md::dyn>(ar, x)), Square>);
-    static_assert(std::same_as<
-        decltype(solve_workspace_extents<double, md::dyn>(ac, x)), Square>);
-    static_assert(std::same_as<
-        decltype(solve_workspace_extents<double, 3>(a, x)), Square>);
-    static_assert(std::same_as<
-        decltype(solve_workspace_extents<double, md::dyn>(a, fixed)), Square>);
+                  decltype(solve_workspace_extents<double, md::dyn>(a, fixed)),
+                  Square>);
     // For a general solve, output columns count RHSs, not equations.
     static_assert(decltype(solve_workspace_extents<double, md::dyn>(
                       a, out))::rank_dynamic() == 2);
@@ -521,15 +528,18 @@ TEST(Inverse, InferOnlySmallSquareWorkspacesFromValidatedAxes) {
                       a, x))::rank_dynamic() == 2);
 
     // Even a fully static input must not force an 8 MiB LU on the stack.
-    using Large = md::mdspan<const double, md::extents<std::size_t, 1024, 1024>>;
-    using Tall = md::mdspan<const double, md::extents<std::size_t, 4096, md::dyn>>;
+    using Large =
+        md::mdspan<const double, md::extents<std::size_t, 1024, 1024>>;
+    using Tall =
+        md::mdspan<const double, md::extents<std::size_t, 4096, md::dyn>>;
     static_assert(decltype(solve_workspace_extents<double, md::dyn>(
                       std::declval<Large>(), x))::rank_dynamic() == 2);
     static_assert(decltype(solve_workspace_extents<double, md::dyn>(
                       std::declval<Tall>(), x))::rank_dynamic() == 2);
 
     const auto [inverse, ok] = md::linalg::inv(ar);
-    static_assert(std::same_as<decltype(inverse), const md::tensor<double, Rows>>);
+    static_assert(
+        std::same_as<decltype(inverse), const md::tensor<double, Rows>>);
     ASSERT_TRUE(ok);
     EXPECT_EQ(inverse(0, 1), .5);
     EXPECT_EQ(inverse(1, 0), .25);
@@ -541,7 +551,8 @@ TEST(Inverse, InferOnlySmallSquareWorkspacesFromValidatedAxes) {
 
     constexpr md::tensor<double, md::extents<std::size_t, 3>> b{{8, 2, 24}};
     static_assert(md::linalg::solve(ar, b).first(1) == 2.);
-    static_assert(decltype(md::linalg::solve(ar, x).first)::rank_dynamic() == 1);
+    static_assert(decltype(md::linalg::solve(ar, x).first)::rank_dynamic() ==
+                  1);
     const auto sol = md::linalg::solve(a, b, x);
     static_assert(std::same_as<decltype(sol.first), decltype(x)>);
     ASSERT_TRUE(sol.second);

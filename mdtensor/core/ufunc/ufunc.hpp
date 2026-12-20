@@ -71,13 +71,11 @@ using output_view_t = decltype(core::to_mdspan(std::declval<T>()));
 template <typename T>
 concept ufunc_destination_c =
     (writable_output_c<T &&> || alias_output_c<T>) &&
-    arithmetic_md_c<output_view_t<T>> &&
-    writable_reference_c<output_view_t<T>>;
+    arithmetic_md_c<output_view_t<T>> && writable_reference_c<output_view_t<T>>;
 
 template <typename out_t, typename result_t>
 concept ufunc_output_c =
-    nullopt_t_c<out_t> ||
-    (ufunc_destination_c<out_t> &&
-     ufunc_assignable_c<output_view_t<out_t>, result_t>);
+    nullopt_t_c<out_t> || (ufunc_destination_c<out_t> &&
+                           ufunc_assignable_c<output_view_t<out_t>, result_t>);
 
 } // namespace mdtensor::core

@@ -57,9 +57,9 @@ template <core::arithmetic value_t = std::int8_t,
           detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt})
-    requires ((core::integral_c<Shape> && !core::bool_c<Shape>) ||
-              (core::extents_c<Shape> &&
-               std::remove_cvref_t<Shape>::rank() >= 2))
+    requires((core::integral_c<Shape> && !core::bool_c<Shape>) ||
+             (core::extents_c<Shape> &&
+              std::remove_cvref_t<Shape>::rank() >= 2))
 {
     using shape_t = std::remove_cvref_t<Shape>;
 

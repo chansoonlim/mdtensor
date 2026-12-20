@@ -67,7 +67,7 @@ template <typename in1_t, typename in2_t>
 }
 
 template <typename in1_t, typename in2_t>
-    requires (core::floating_md_c<in1_t> &&
+    requires(core::floating_md_c<in1_t> &&
              detail::compound_assignable_c<in1_t, in2_t>)
 constexpr in1_t &operator/=(in1_t &in1, const in2_t &in2) {
     return detail::divide_assign(in1, in2);

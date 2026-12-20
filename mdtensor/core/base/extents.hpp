@@ -105,7 +105,6 @@ template <extents_c... ins_t>
     requires(sizeof...(ins_t) > 0)
 constexpr void assert_same_extents(const ins_t &...ins) noexcept(
     is_always_same_extents<ins_t...>()) {
-
     static_assert(!is_always_different_extents<ins_t...>());
 
     if constexpr (!is_always_same_extents<ins_t...>()) {
@@ -152,9 +151,9 @@ using slice_extents_from_right_t =
 template <extents_c in1_t, extents_c in2_t, extents_c... rest_t>
 [[nodiscard]] constexpr auto compose_extents(const in1_t &in1, const in2_t &in2,
                                              const rest_t &...rest) noexcept {
-    using index_t = derived_index_t<in1_t::rank() + in2_t::rank(),
-                                    typename in1_t::index_type,
-                                    typename in2_t::index_type>;
+    using index_t =
+        derived_index_t<in1_t::rank() + in2_t::rank(),
+                        typename in1_t::index_type, typename in2_t::index_type>;
 
     const auto cexts =
         [&]<std::size_t... Is, std::size_t... Js>(std::index_sequence<Is...>,
@@ -268,8 +267,8 @@ template <extents_c in_t, std::integral value_t, value_t... axes>
 [[nodiscard]] constexpr auto
 expand_extents_dims(const in_t &in,
                     std::integer_sequence<value_t, axes...> dims) noexcept {
-    constexpr auto sorted = get_sorted_axes<in_t::rank() + sizeof...(axes)>(
-        dims, std::less<>{});
+    constexpr auto sorted =
+        get_sorted_axes<in_t::rank() + sizeof...(axes)>(dims, std::less<>{});
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return detail::expand_extents_dims_impl(

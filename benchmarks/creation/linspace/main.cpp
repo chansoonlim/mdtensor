@@ -13,9 +13,7 @@
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
-    static constexpr auto kernel(std::size_t) {
-        return "kernel=linspace";
-    }
+    static constexpr auto kernel(std::size_t) { return "kernel=linspace"; }
 
     template <typename dtype, md::Backend backend>
     static inline void run(benchmark::State &state) {

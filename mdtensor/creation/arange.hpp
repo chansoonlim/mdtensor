@@ -52,8 +52,8 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
 
     } else if (bits == precision) {
         // Adjacent binary64 values are one integer apart. Round ties to even.
-        units += rem > divisor - rem ||
-                 (rem == divisor - rem && (units & 1) != 0);
+        units +=
+            rem > divisor - rem || (rem == divisor - rem && (units & 1) != 0);
 
     } else {
         // The spacing is now 2^shift. A nonzero remainder breaks a tie.
@@ -211,10 +211,10 @@ struct arange_default_step {
     bool omitted = false;
 };
 
-template <typename Step>
-constexpr auto arange_unit() {
+template <typename Step> constexpr auto arange_unit() {
     auto unit = Step{1};
-    if constexpr (std::same_as<Step, arange_default_step>) unit.omitted = true;
+    if constexpr (std::same_as<Step, arange_default_step>)
+        unit.omitted = true;
     return unit;
 }
 
@@ -336,14 +336,15 @@ template <typename dtype = void, core::extents_c exts_t,
 /// of their exact sum. This can differ by one float32 ULP from NumPy 2.3.5
 /// when converting Python integers through binary64 loses a tie-breaking bit.
 template <typename dtype = void, core::arithmetic_c start_t,
-          core::arithmetic_c stop_t, typename step_t = detail::arange_default_step,
+          core::arithmetic_c stop_t,
+          typename step_t = detail::arange_default_step,
           typename out_t = std::nullopt_t>
     requires(core::arithmetic_c<step_t> ||
              std::same_as<step_t, detail::arange_default_step>)
-[[nodiscard]] constexpr auto arange(
-    start_t &&start, stop_t &&stop,
-    step_t &&step = detail::arange_unit<step_t>(),
-    out_t &&out = out_t{std::nullopt}) {
+[[nodiscard]] constexpr auto
+arange(start_t &&start, stop_t &&stop,
+       step_t &&step = detail::arange_unit<step_t>(),
+       out_t &&out = out_t{std::nullopt}) {
     // Keep the historical integer unit for result promotion. For an omitted
     // unit NumPy adds one in the floating start type before casting the seed.
     constexpr bool default_step =
@@ -357,7 +358,8 @@ template <typename dtype = void, core::arithmetic_c start_t,
     };
     if constexpr (default_step) {
         if constexpr (core::floating_c<start_t>) {
-            if (step.omitted) return generate(std::remove_cvref_t<start_t>{1});
+            if (step.omitted)
+                return generate(std::remove_cvref_t<start_t>{1});
         }
         return generate(step.value);
     } else {

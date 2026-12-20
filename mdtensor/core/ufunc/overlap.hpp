@@ -194,7 +194,8 @@ constexpr void with_snapshot_storage(const E &exts, auto &&run) {
         std::array<T, local_size> buffer;
         // A masked accessor snapshot can leave holes. Initialize only
         // those stack buffers, never reading a skipped source element.
-        if constexpr (Partial) buffer.fill(T{});
+        if constexpr (Partial)
+            buffer.fill(T{});
         run(buffer.data());
     } else {
         const auto size = extents_size(exts);

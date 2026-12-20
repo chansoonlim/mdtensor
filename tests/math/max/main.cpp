@@ -83,8 +83,7 @@ TEST(run_time, 4) {
     const auto a =
         md::tensor<value_t, md::dims<2>>{{-50, 10}, md::dims<2>{2, 1}};
 
-    const auto a_max =
-        md::max(a, md::axes<-1>{}, std::nullopt, 0);
+    const auto a_max = md::max(a, md::axes<-1>{}, std::nullopt, 0);
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 
@@ -160,8 +159,7 @@ TEST(compile_time, 4) {
     constexpr auto a =
         md::tensor<value_t, md::extents<index_t, 2, 1>>{{-50, 10}};
 
-    constexpr auto a_max =
-        md::max(a, md::axes<-1>{}, std::nullopt, 0);
+    constexpr auto a_max = md::max(a, md::axes<-1>{}, std::nullopt, 0);
 
     std::cout << "a_max: " << md::to_string(a_max) << std::endl;
 

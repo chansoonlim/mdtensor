@@ -94,8 +94,7 @@ TEST(ConcatenateShape, RejectsBroadcastingOutsideTheSelectedAxis) {
     EXPECT_THROW((void)md::concatenate(single, matrix), std::invalid_argument);
     EXPECT_THROW((void)md::concatenate(matrix, row, single),
                  std::invalid_argument);
-    EXPECT_THROW((void)md::concatenate<-1>(matrix, row),
-                 std::invalid_argument);
+    EXPECT_THROW((void)md::concatenate<-1>(matrix, row), std::invalid_argument);
 }
 
 TEST(ConcatenateShape, KeepsKnownExtentsWithDynamicInputs) {

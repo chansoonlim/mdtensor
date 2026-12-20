@@ -70,9 +70,9 @@ always_cannot_broadcast(std::index_sequence<uranks...>,
 // ADL can expose this overload directly. Every returned view must also
 // be safe to retain after the call, including writable output lanes.
 template <std::size_t... uranks, bool... bcast>
-[[nodiscard]] constexpr auto
-broadcast(std::index_sequence<uranks...>, std::integer_sequence<bool, bcast...>,
-          detail::borrowed_source auto &&...ios) {
+[[nodiscard]] constexpr auto broadcast(std::index_sequence<uranks...>,
+                                       std::integer_sequence<bool, bcast...>,
+                                       detail::borrowed_source auto &&...ios) {
     static_assert(sizeof...(uranks) == sizeof...(ios));
     static_assert(sizeof...(bcast) == sizeof...(ios));
 
@@ -99,8 +99,8 @@ broadcast(std::index_sequence<uranks...>, std::integer_sequence<bool, bcast...>,
                     // A writable view cannot expand to the batch shape.
                     // Its trailing kernel dimensions do not participate.
                     const auto &out = std::get<I>(ios_mds);
-                    constexpr auto rank = std::remove_cvref_t<
-                        decltype(out)>::rank() - ur[I];
+                    constexpr auto rank =
+                        std::remove_cvref_t<decltype(out)>::rank() - ur[I];
                     assert_same_extents(
                         bexts, slice_extents_from_left<rank>(out.extents()));
                     return out;

@@ -33,8 +33,10 @@ TEST(Arange, OmittedStepPreservesTypesAndRoundsTheSecondSeed) {
     const auto stop_only = md::arange(3.f);
     const auto implicit = md::arange(1.1f, 5.1f);
     const auto typed = md::arange(1.1f, 5.1f, 1.f);
-    static_assert(std::is_same_v<typename decltype(stop_only)::value_type, float>);
-    static_assert(std::is_same_v<typename decltype(implicit)::value_type, double>);
+    static_assert(
+        std::is_same_v<typename decltype(stop_only)::value_type, float>);
+    static_assert(
+        std::is_same_v<typename decltype(implicit)::value_type, double>);
     static_assert(std::is_same_v<typename decltype(typed)::value_type, float>);
     ASSERT_EQ(implicit.extent(0), 4u);
     EXPECT_EQ(implicit(3), 4.0999996662139892578125);
@@ -56,8 +58,8 @@ TEST(Arange, OmittedStepPreservesTypesAndRoundsTheSecondSeed) {
         EXPECT_EQ(integer(i), i);
         EXPECT_EQ(braced(i), i);
     }
-    const auto explicit_type = md::arange<int, float, float, int>(
-        0x1.fffffep-1f, 5.f);
+    const auto explicit_type =
+        md::arange<int, float, float, int>(0x1.fffffep-1f, 5.f);
     EXPECT_MD_EQ(explicit_type, integer);
     EXPECT_THROW((void)md::arange(0, 3, {}), std::invalid_argument);
 }
@@ -292,9 +294,9 @@ TEST(ArangeLength, ChecksRoundedIndexLimitsBeforeClamping) {
     if constexpr (Index::digits == 63) {
         constexpr auto bound = std::uint64_t{1} << 63;
         EXPECT_EQ(md::detail::arange_length(0, bound - 513, 1), bound - 1024);
-        EXPECT_THROW(static_cast<void>(md::detail::arange_length(
-                         0, bound - 512, 1)),
-                     std::invalid_argument);
+        EXPECT_THROW(
+            static_cast<void>(md::detail::arange_length(0, bound - 512, 1)),
+            std::invalid_argument);
         EXPECT_EQ(md::arange(bound + 1024, 0, 1).size(), 0u);
         EXPECT_THROW(static_cast<void>(md::arange(bound + 1025, 0, 1)),
                      std::invalid_argument);
@@ -312,7 +314,8 @@ TEST(ArangeLength, ChecksRoundedIndexLimitsBeforeClamping) {
 // NumPy 2.3.5, np.arange(np.int32(2147483646), np.float64(2147483649)).
 TEST(ArangeValues, StopParticipatesInDtypeInference) {
     const auto values = md::arange(std::int32_t{2147483646}, 2147483649.0);
-    static_assert(std::is_same_v<typename decltype(values)::value_type, double>);
+    static_assert(
+        std::is_same_v<typename decltype(values)::value_type, double>);
     ASSERT_EQ(values.size(), 3u);
     EXPECT_EQ(values(0), 2147483646.);
     EXPECT_EQ(values(1), 2147483647.);
@@ -385,7 +388,8 @@ TEST(ArangeLength, SubtractsEndpointsBeforePromotingForDivision) {
     static_assert(md::arange(.1f, 1.1f, 1.).size() == 1);
     static_assert(md::arange(1.1f, .1f, -1.).size() == 1);
     const auto forward = md::arange(.1f, 1.1f, 1.);
-    static_assert(std::is_same_v<typename decltype(forward)::value_type, double>);
+    static_assert(
+        std::is_same_v<typename decltype(forward)::value_type, double>);
     ASSERT_EQ(forward.size(), 1u);
     EXPECT_EQ(forward(0), static_cast<double>(.1f));
     const auto reverse = md::arange(1.1f, .1f, -.25);
@@ -409,7 +413,8 @@ TEST(ArangeLength, MixedSignEndpointsPromoteBeforeDivision) {
     // NumPy defaults to float64 here. Keep the C++ sample type independent
     // of the wider arithmetic used to calculate the length.
     const auto inferred = md::arange(lo, hi, .7f);
-    static_assert(std::is_same_v<typename decltype(inferred)::value_type, float>);
+    static_assert(
+        std::is_same_v<typename decltype(inferred)::value_type, float>);
     EXPECT_MD_EQ(inferred, forward);
     EXPECT_EQ(md::arange<double>(lo, hi, .7f)(10), 6.9999998807907104);
 }
@@ -427,8 +432,8 @@ TEST(ArangeLength, CrossingZeroRoundsTheDistanceOnce) {
         const auto half = std::int64_t{1} << (exponent - 53);
         const auto step = static_cast<double>(base);
         for (int sign : {-1, 1}) {
-            const auto range = md::arange(-sign * (base + half), sign * half,
-                                          sign * step);
+            const auto range =
+                md::arange(-sign * (base + half), sign * half, sign * step);
             ASSERT_EQ(range.size(), 2u);
             EXPECT_EQ(range(0), -sign * step);
             EXPECT_EQ(range(1), 0.);
@@ -559,8 +564,10 @@ TEST(ArangeValues, RoundsTheIntegerSeedOnce) {
     // NumPy 2.3.5, Python integer start and step, np.float64 stop.
     // At 2^64 the float64 spacing is 4096. An extra unit breaks the tie.
     constexpr auto n = std::uint64_t{1} << 63;
-    static_assert(md::arange<2, double>(n, n + 2049)(1) == 0x1.0000000000001p64);
-    static_assert(md::arange<2, double>(n, n + 6143)(1) == 0x1.0000000000001p64);
+    static_assert(md::arange<2, double>(n, n + 2049)(1) ==
+                  0x1.0000000000001p64);
+    static_assert(md::arange<2, double>(n, n + 6143)(1) ==
+                  0x1.0000000000001p64);
     constexpr auto lo = std::numeric_limits<std::int64_t>::min();
     static_assert(md::arange<2, double>(lo, lo)(1) == -0x1p64);
     static_assert(md::arange<2, double>(lo, n + 1)(1) == 1.);
@@ -570,8 +577,8 @@ TEST(ArangeValues, RoundsTheIntegerSeedOnce) {
         const auto unit = rng.integer(0, 31);
         const int side = rng.integer(-1, 1);
         const auto check = [&]<typename T>() {
-            constexpr auto spacing =
-                std::uint64_t{1} << (65 - std::numeric_limits<T>::digits);
+            constexpr auto spacing = std::uint64_t{1}
+                                     << (65 - std::numeric_limits<T>::digits);
             const auto offset = unit * spacing + spacing / 2 + side;
             const bool up = side > 0 || (side == 0 && unit % 2 != 0);
             const T expected = T{0x1p64} + (unit + up) * spacing;

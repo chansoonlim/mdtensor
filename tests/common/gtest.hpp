@@ -25,10 +25,12 @@ template <std::size_t N>
 void print_tuple(std::ostream &os, const std::array<std::size_t, N> &values) {
     os << '(';
     for (std::size_t i = 0; i < N; ++i) {
-        if (i != 0) os << ", ";
+        if (i != 0)
+            os << ", ";
         os << values[i];
     }
-    if constexpr (N == 1) os << ',';
+    if constexpr (N == 1)
+        os << ',';
     os << ')';
 }
 
@@ -55,27 +57,41 @@ inline void print_value(std::ostream &os, integer_gap gap) {
 
 constexpr const char *relation(op check) {
     switch (check) {
-    case op::eq:       return "==";
-    case op::eq_nan:   return "== (equal NaNs)";
-    case op::ne:       return "!=";
-    case op::lt:       return "<";
-    case op::le:       return "<=";
-    case op::gt:       return ">";
-    case op::ge:       return ">=";
-    case op::near_abs: return "near";
-    case op::close:    return "allclose";
-    case op::all:      return "all";
-    case op::any:      return "any";
-    case op::none:     return "none";
+    case op::eq:
+        return "==";
+    case op::eq_nan:
+        return "== (equal NaNs)";
+    case op::ne:
+        return "!=";
+    case op::lt:
+        return "<";
+    case op::le:
+        return "<=";
+    case op::gt:
+        return ">";
+    case op::ge:
+        return ">=";
+    case op::near_abs:
+        return "near";
+    case op::close:
+        return "allclose";
+    case op::all:
+        return "all";
+    case op::any:
+        return "any";
+    case op::none:
+        return "none";
     }
     return "unknown";
 }
 
 template <op Op>
 ::testing::AssertionResult report(const char *lhs, const char *rhs,
-                                  const auto &a, const auto &b, tolerance t = {}) {
+                                  const auto &a, const auto &b,
+                                  tolerance t = {}) {
     const auto check = compare<Op>(a, b, t);
-    if (check.passed()) return ::testing::AssertionSuccess();
+    if (check.passed())
+        return ::testing::AssertionSuccess();
 
     // Avoid formatting entire arrays. Report only the first logical mismatch.
     std::ostringstream os;
@@ -132,8 +148,8 @@ template <op Op>
 }
 
 template <op Op>
-::testing::AssertionResult binary(const char *x, const char *y,
-                                  const auto &a, const auto &b) {
+::testing::AssertionResult binary(const char *x, const char *y, const auto &a,
+                                  const auto &b) {
     return report<Op>(x, y, a, b);
 }
 
@@ -161,11 +177,12 @@ inline ::testing::AssertionResult allclose(const char *x, const char *y,
 // EQ_NAN also accepts paired NaNs. ALL, ANY and NONE reduce masks.
 // Pass the original expressions to GoogleTest exactly once. Parenthesize
 // arguments containing top-level commas, including template argument lists.
-#define MDTENSOR_CHECK_2(check, kind, a, b)                                   \
+#define MDTENSOR_CHECK_2(check, kind, a, b)                                    \
     check(::md_test::detail::binary<::md_test::op::kind>, a, b)
 
 #define EXPECT_MD_EQ(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, eq, a, b)
-#define EXPECT_MD_EQ_NAN(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, eq_nan, a, b)
+#define EXPECT_MD_EQ_NAN(a, b)                                                 \
+    MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, eq_nan, a, b)
 #define EXPECT_MD_NE(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, ne, a, b)
 #define EXPECT_MD_LT(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, lt, a, b)
 #define EXPECT_MD_LE(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, le, a, b)
@@ -173,30 +190,37 @@ inline ::testing::AssertionResult allclose(const char *x, const char *y,
 #define EXPECT_MD_GE(a, b) MDTENSOR_CHECK_2(EXPECT_PRED_FORMAT2, ge, a, b)
 
 #define ASSERT_MD_EQ(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, eq, a, b)
-#define ASSERT_MD_EQ_NAN(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, eq_nan, a, b)
+#define ASSERT_MD_EQ_NAN(a, b)                                                 \
+    MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, eq_nan, a, b)
 #define ASSERT_MD_NE(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, ne, a, b)
 #define ASSERT_MD_LT(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, lt, a, b)
 #define ASSERT_MD_LE(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, le, a, b)
 #define ASSERT_MD_GT(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, gt, a, b)
 #define ASSERT_MD_GE(a, b) MDTENSOR_CHECK_2(ASSERT_PRED_FORMAT2, ge, a, b)
 
-#define EXPECT_MD_NEAR(a, b, error)                                           \
+#define EXPECT_MD_NEAR(a, b, error)                                            \
     EXPECT_PRED_FORMAT3(::md_test::detail::near_abs, a, b, error)
-#define ASSERT_MD_NEAR(a, b, error)                                           \
+#define ASSERT_MD_NEAR(a, b, error)                                            \
     ASSERT_PRED_FORMAT3(::md_test::detail::near_abs, a, b, error)
-#define EXPECT_MD_ALLCLOSE(a, b, ...)                                         \
+#define EXPECT_MD_ALLCLOSE(a, b, ...)                                          \
     EXPECT_PRED_FORMAT3(::md_test::detail::allclose, a, b,                     \
                         (::md_test::tolerance(__VA_ARGS__)))
-#define ASSERT_MD_ALLCLOSE(a, b, ...)                                         \
+#define ASSERT_MD_ALLCLOSE(a, b, ...)                                          \
     ASSERT_PRED_FORMAT3(::md_test::detail::allclose, a, b,                     \
                         (::md_test::tolerance(__VA_ARGS__)))
 
-#define MDTENSOR_CHECK_MASK(check, kind, ...)                                 \
+#define MDTENSOR_CHECK_MASK(check, kind, ...)                                  \
     check(::md_test::detail::mask<::md_test::op::kind>, (__VA_ARGS__))
 
-#define EXPECT_MD_ALL(...) MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, all, __VA_ARGS__)
-#define EXPECT_MD_ANY(...) MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, any, __VA_ARGS__)
-#define EXPECT_MD_NONE(...) MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, none, __VA_ARGS__)
-#define ASSERT_MD_ALL(...) MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, all, __VA_ARGS__)
-#define ASSERT_MD_ANY(...) MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, any, __VA_ARGS__)
-#define ASSERT_MD_NONE(...) MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, none, __VA_ARGS__)
+#define EXPECT_MD_ALL(...)                                                     \
+    MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, all, __VA_ARGS__)
+#define EXPECT_MD_ANY(...)                                                     \
+    MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, any, __VA_ARGS__)
+#define EXPECT_MD_NONE(...)                                                    \
+    MDTENSOR_CHECK_MASK(EXPECT_PRED_FORMAT1, none, __VA_ARGS__)
+#define ASSERT_MD_ALL(...)                                                     \
+    MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, all, __VA_ARGS__)
+#define ASSERT_MD_ANY(...)                                                     \
+    MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, any, __VA_ARGS__)
+#define ASSERT_MD_NONE(...)                                                    \
+    MDTENSOR_CHECK_MASK(ASSERT_PRED_FORMAT1, none, __VA_ARGS__)

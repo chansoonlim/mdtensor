@@ -18,8 +18,8 @@ namespace mdtensor {
 
 template <typename dtype = void, bool keepdims = false,
           core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
+          core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
@@ -27,11 +27,11 @@ template <typename dtype = void, bool keepdims = false,
                                  out_t &&out = out_t{std::nullopt},
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt)
-    requires(core::reduction_input_c<decltype(in), sizeof...(axes)> &&
-             core::ufunc_dtype_c<dtype> &&
-             core::ufunc_optional_input_c<initial_t> &&
-             core::ufunc_optional_input_c<where_t> &&
-             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>)
+    requires(
+        core::reduction_input_c<decltype(in), sizeof...(axes)> &&
+        core::ufunc_dtype_c<dtype> && core::ufunc_optional_input_c<initial_t> &&
+        core::ufunc_optional_input_c<where_t> &&
+        core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>)
 {
     return detail::reduce_extreme<false, false, dtype, keepdims, backend, mode>(
         in, dims, std::forward<out_t>(out), initial, where);
@@ -47,8 +47,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 [[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
                                  const initial_t &initial = std::nullopt,
                                  const where_t &where = std::nullopt) {
-    return min<dtype, false, backend, mode>(
-        in, axes<>{}, std::nullopt, initial, where);
+    return min<dtype, false, backend, mode>(in, axes<>{}, std::nullopt, initial,
+                                            where);
 }
 
 } // namespace mdtensor

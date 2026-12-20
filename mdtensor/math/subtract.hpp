@@ -75,14 +75,14 @@ inline constexpr auto subtract_assign = compound_assignment(
 } // namespace detail
 
 template <typename in1_t, typename in2_t>
-    requires (detail::binary_operands_c<in1_t, in2_t> &&
+    requires(detail::binary_operands_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 [[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
     return mdtensor::subtract(in1, in2);
 }
 
 template <typename in1_t, typename in2_t>
-    requires (detail::compound_assignable_c<in1_t, in2_t> &&
+    requires(detail::compound_assignable_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
     return detail::subtract_assign(in1, in2);

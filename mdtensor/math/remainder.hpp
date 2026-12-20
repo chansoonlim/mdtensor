@@ -112,13 +112,13 @@ template <core::ufunc_dtype_c dtype = void,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires (!core::bool_c<dtype>) &&
-             core::ufunc_inputs_c<dtype, in1_t, in2_t>
-[[nodiscard]] constexpr auto remainder(const in1_t &in1, const in2_t &in2,
-                                       out_t &&out = out_t{std::nullopt},
-                                       const where_t &where = std::nullopt)
-    requires core::ufunc_output_c<
-        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+    requires(!core::bool_c<dtype>) && core::ufunc_inputs_c<dtype, in1_t, in2_t>
+                                  [[nodiscard]] constexpr auto
+                                  remainder(const in1_t &in1, const in2_t &in2,
+                                            out_t &&out = out_t{std::nullopt},
+                                            const where_t &where = std::nullopt)
+                requires core::ufunc_output_c<
+                    out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
 {
     using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
     return core::detail::apply_elementwise<calc_t, backend, mode>(

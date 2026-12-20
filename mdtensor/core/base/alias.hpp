@@ -33,10 +33,12 @@ template <AliasMode Mode, mdspan_c View> struct alias_output {
     [[nodiscard]] friend constexpr View to_mdspan(const alias_output &out) {
         return out.view;
     }
-    [[nodiscard]] friend constexpr auto to_const_mdspan(const alias_output &out) {
+    [[nodiscard]] friend constexpr auto
+    to_const_mdspan(const alias_output &out) {
         return core::to_const_mdspan(out.view);
     }
-    [[nodiscard]] friend constexpr View to_output_mdspan(const alias_output &out)
+    [[nodiscard]] friend constexpr View
+    to_output_mdspan(const alias_output &out)
         requires writable_reference_c<View>
     {
         return out.view;

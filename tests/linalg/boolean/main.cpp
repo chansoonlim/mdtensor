@@ -58,10 +58,10 @@ TEST(BooleanLinalg, PermutationIndicesPreserveEveryRow) {
 
 TEST(BooleanLinalg, BatchedPermutationsAndPartialOutputs) {
     using Shape = md::extents<std::size_t, md::dyn, 3, 3>;
-    const md::tensor<bool, Shape> a{
-        {false, true, false, false, false, true, true, false, false,
-         true, false, false, false, true, false, false, false, true},
-        Shape{2}};
+    const md::tensor<bool, Shape> a{{false, true, false, false, false, true,
+                                     true, false, false, true, false, false,
+                                     false, true, false, false, false, true},
+                                    Shape{2}};
     auto p = md::zeros<int>(md::dims<2>{2, 3});
     const auto [indices, l, u] = md::linalg::lu_p_indices(
         a, std::tuple{md::always_copy(p), std::nullopt, std::nullopt});
@@ -79,9 +79,10 @@ TEST(BooleanLinalg, BatchedPermutationsAndPartialOutputs) {
 TEST(BooleanLinalg, RejectsUnrepresentablePermutationBeforeWriting) {
     const auto a = md::ones<bool>(md::dims<2>{129, 1});
     auto p = md::full<std::int8_t>(md::dims<1>{129}, -1);
-    EXPECT_THROW(static_cast<void>(md::linalg::lu_p_indices(
-                     a, std::tuple{md::noalias(p), std::nullopt, std::nullopt})),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        static_cast<void>(md::linalg::lu_p_indices(
+            a, std::tuple{md::noalias(p), std::nullopt, std::nullopt})),
+        std::invalid_argument);
     EXPECT_EQ(p(0), -1);
     EXPECT_FALSE(md::array_equal(std::numeric_limits<unsigned>::max(), -1));
 }
@@ -168,12 +169,10 @@ TEST(BooleanLinalg, ReportsSingularityPerMatrix) {
 TEST(BooleanLinalg, RejectsNumericallyZeroFinalPivot) {
     // The third and fourth columns sum to the fifth plus the sixth.
     // In double precision the last pivot is about -1.11e-16.
-    const Matrix a{{1, 1, 0, 1, 0, 1,
-                    0, 1, 1, 0, 0, 1,
-                    1, 0, 1, 0, 0, 1,
-                    1, 0, 0, 0, 0, 0,
-                    1, 0, 1, 1, 1, 1,
-                    0, 0, 1, 1, 1, 1}, 6, 6};
+    const Matrix a{{1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1,
+                    1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1},
+                   6,
+                   6};
     const auto b = md::ones<bool>(6);
     EXPECT_FALSE(md::linalg::inv(a).second);
     EXPECT_FALSE(md::linalg::solve(a, b).second);
@@ -199,8 +198,7 @@ TEST(BooleanLinalg, PivotCheckIsRelativeToEachBatchMember) {
 }
 
 TEST(BooleanLinalg, IntegralDtypePreservesFractionalEliminationSteps) {
-    const Matrix a{{1, 0, 1, 1, 0, 1, 1, 0,
-                    1, 1, 0, 0, 1, 0, 0, 0}, 4, 4};
+    const Matrix a{{1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0}, 4, 4};
     const auto id = md::eye<int>(4);
     const auto [inv, valid] = md::linalg::inv<int>(a);
     const auto [x, solved] = md::linalg::solve<int>(a, id);

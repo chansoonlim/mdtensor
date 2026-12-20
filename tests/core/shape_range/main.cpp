@@ -247,9 +247,9 @@ TEST(ShapeRange, ValidatesPaddingBeforeMappingOrTransfer) {
     EXPECT_EQ(data.size(), 195u);
     EXPECT_THROW(static_cast<void>(Right(std::vector<int>(130), 3, 3)),
                  std::length_error);
-    using Fixed = md::core::mdarray<int, md::extents<std::size_t, 3, 3>,
-                                    ex::layout_right_padded<64>,
-                                    std::array<int, 9>>;
+    using Fixed =
+        md::core::mdarray<int, md::extents<std::size_t, 3, 3>,
+                          ex::layout_right_padded<64>, std::array<int, 9>>;
     EXPECT_THROW(static_cast<void>(Fixed{}), std::length_error);
 }
 
@@ -299,7 +299,8 @@ TEST(ShapeRange, ExplicitStrideStorageConversionsPreserveViewsAndAllocators) {
     EXPECT_EQ(view(1, 1), 40);
 
     using Text = md::core::mdarray<char, E, ex::layout_right, std::string>;
-    using Copy = md::core::mdarray<char, E, ex::layout_stride, std::pmr::string>;
+    using Copy =
+        md::core::mdarray<char, E, ex::layout_stride, std::pmr::string>;
     const Text text(E{2, 2}, std::string("abcd"));
     Copy copy(text);
     EXPECT_EQ(copy(1, 1), 'd');
@@ -316,7 +317,8 @@ TEST(ShapeRange, BorrowOnlyLiveStorage) {
     using Owner = md::tensor<int, E>;
     using Src = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
     const auto check = []<class Layout, std::size_t N>() {
-        using Dst = md::core::mdarray<const int, E, Layout, std::span<const int, N>>;
+        using Dst =
+            md::core::mdarray<const int, E, Layout, std::span<const int, N>>;
         static_assert(!std::is_constructible_v<Dst, Owner &&>);
         static_assert(!std::is_constructible_v<Dst, const Owner &&>);
         static_assert(!std::is_assignable_v<Dst &, Owner &&>);
@@ -325,7 +327,8 @@ TEST(ShapeRange, BorrowOnlyLiveStorage) {
         static_assert(std::is_assignable_v<Dst &, const Owner &>);
         static_assert(!std::is_constructible_v<Dst, E, std::vector<int>>);
         static_assert(!std::is_constructible_v<Dst, std::vector<int>, E>);
-        static_assert(!std::is_constructible_v<Dst, std::vector<int>, int, int>);
+        static_assert(
+            !std::is_constructible_v<Dst, std::vector<int>, int, int>);
         Owner a(2, 2), b(2, 2);
         Dst view(a);
         EXPECT_EQ(view.data(), a.data());
@@ -348,8 +351,8 @@ TEST(ShapeRange, BorrowOnlyLiveStorage) {
 TEST(ShapeRange, SpanChecksRequiredStorageInBothArgumentOrders) {
     using E = md::dims<2>;
     using View = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
-    using Read = md::core::mdarray<const int, E, ex::layout_right,
-                                    std::span<const int>>;
+    using Read =
+        md::core::mdarray<const int, E, ex::layout_right, std::span<const int>>;
     constexpr E shape{2, 2};
     std::vector<int> data(3);
     EXPECT_THROW(static_cast<void>(View(shape, data)), std::length_error);
@@ -360,7 +363,8 @@ TEST(ShapeRange, SpanChecksRequiredStorageInBothArgumentOrders) {
                  std::length_error);
     int small[3]{};
     EXPECT_THROW(static_cast<void>(View(shape, small)), std::length_error);
-    using Strided = md::core::mdarray<int, E, ex::layout_stride, std::span<int>>;
+    using Strided =
+        md::core::mdarray<int, E, ex::layout_stride, std::span<int>>;
     const Strided::mapping_type map{shape, std::array{3, 1}};
     data.resize(4);
     EXPECT_THROW(static_cast<void>(Strided(map, data)), std::length_error);
@@ -414,7 +418,9 @@ TEST(ShapeRange, ImplicitStorageUsesConvertedLengthInBothOrders) {
     EXPECT_EQ(count, 1);
 }
 
-struct Entry { int value; };
+struct Entry {
+    int value;
+};
 
 template <class T> struct EntryAccessor {
     using element_type = T;
@@ -431,9 +437,8 @@ template <class T> struct EntryAccessor {
 };
 
 template <typename T, typename A>
-concept accepts_accessor = requires(T &&x, const A &a) {
-    std::forward<T>(x).to_mdspan(a);
-};
+concept accepts_accessor =
+    requires(T &&x, const A &a) { std::forward<T>(x).to_mdspan(a); };
 
 TEST(ShapeRange, IncompatibleMemberHandlesFailSubstitution) {
     using E = md::dims<2>;
@@ -441,14 +446,14 @@ TEST(ShapeRange, IncompatibleMemberHandlesFailSubstitution) {
     using Borrow = md::core::mdarray<int, E, ex::layout_right, std::span<int>>;
     using Read = EntryAccessor<const int>;
     using View = md::mdspan<const int, E, ex::layout_right, Read>;
-    static_assert(std::is_constructible_v<View, const Entry *,
-                                          View::mapping_type, Read>);
+    static_assert(
+        std::is_constructible_v<View, const Entry *, View::mapping_type, Read>);
     static_assert(!accepts_accessor<Owner &, EntryAccessor<int>>);
     static_assert(!accepts_accessor<const Owner &, Read>);
     static_assert(!accepts_accessor<Borrow, EntryAccessor<int>>);
     static_assert(accepts_accessor<Owner &, ex::default_accessor<int>>);
-    static_assert(accepts_accessor<const Owner &,
-                                   ex::default_accessor<const int>>);
+    static_assert(
+        accepts_accessor<const Owner &, ex::default_accessor<const int>>);
     static_assert(accepts_accessor<Borrow, ex::default_accessor<int>>);
 }
 
@@ -491,10 +496,12 @@ TEST(ShapeRange, FixedSpanRequiresExactStorageBeforeAssignment) {
         using Src = md::core::mdarray<int, E, From, std::span<int>>;
         using Dst = md::core::mdarray<int, E, To, std::span<int, 4>>;
         int data[8]{}, previous[4]{};
-        const Src src(typename Src::mapping_type(ex::layout_right::mapping<E>(E{1, 2})),
-                      std::span<int>{data, n});
-        Dst dst(typename Dst::mapping_type(ex::layout_right::mapping<E>(E{2, 2})),
-                std::span<int, 4>{previous});
+        const Src src(
+            typename Src::mapping_type(ex::layout_right::mapping<E>(E{1, 2})),
+            std::span<int>{data, n});
+        Dst dst(
+            typename Dst::mapping_type(ex::layout_right::mapping<E>(E{2, 2})),
+            std::span<int, 4>{previous});
         if (n == 4) {
             EXPECT_EQ(Dst(src).data(), data);
             dst = src;
@@ -536,13 +543,15 @@ TEST(ShapeRange, EmptyStridePrefixUsesTheMappingIndexType) {
     constexpr std::array strides{1, 1, 65535, 65535};
     // The first two terms accumulate to 65536, which becomes zero in
     // uint16_t before the third term is added in promoted arithmetic.
-    constexpr Src src(Src::mapping_type{md::dims<4>{65535, 2, 32769, 0}, strides});
+    constexpr Src src(
+        Src::mapping_type{md::dims<4>{65535, 2, 32769, 0}, strides});
     constexpr Dst dst(src);
     static_assert(dst.mapping().required_span_size() == 0);
     static_assert(dst.stride(2) == 65535);
     md_test::for_cases(0xe1a8u, 48, [&](auto &rng) {
         const int p = rng.integer(2, 65535);
-        const Src a(Src::mapping_type{md::dims<4>{p, 65537 - p, 32769, 0}, strides});
+        const Src a(
+            Src::mapping_type{md::dims<4>{p, 65537 - p, 32769, 0}, strides});
         const Dst b(a);
         EXPECT_EQ(b.size(), 0);
         EXPECT_EQ(b.mapping().required_span_size(), 0);
@@ -606,8 +615,8 @@ TEST(ShapeRange, GeneratedEmptyStrideConversionsKeepPositiveStrides) {
     using E = md::dims<4>;
     using Left = md::core::mdarray<int, E, ex::layout_left>;
     using Right = md::core::mdarray<int, E, ex::layout_right>;
-    using Dst = md::core::mdarray<int, md::dims<4, std::uint8_t>,
-                                  ex::layout_stride>;
+    using Dst =
+        md::core::mdarray<int, md::dims<4, std::uint8_t>, ex::layout_stride>;
     md_test::for_cases(0x5e70u, 96, [](auto &rng) {
         const int a = rng.integer(0, 8);
         const int b = rng.integer(0, 8);
@@ -630,8 +639,8 @@ TEST(ShapeRange, GeneratedEmptyStrideConversionsKeepPositiveStrides) {
     EXPECT_THROW(static_cast<void>(Dst(Right(1, 20, 20, 0))),
                  std::length_error);
     // Each new stride fits, but mdspan's signed prefix sum would overflow.
-    using Signed = md::core::mdarray<int, md::dims<4, std::int32_t>,
-                                     ex::layout_stride>;
+    using Signed =
+        md::core::mdarray<int, md::dims<4, std::int32_t>, ex::layout_stride>;
     EXPECT_THROW(static_cast<void>(Signed(Right(50000, 50000, 0, 1))),
                  std::length_error);
 }

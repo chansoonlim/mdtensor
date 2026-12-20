@@ -16,11 +16,11 @@ namespace mdtensor::core {
 template <std::size_t start, std::size_t end>
 using slice =
     stdex::extent_slice<std::integral_constant<std::size_t, start>,
-                         std::integral_constant<std::size_t, end - start>,
-                         std::integral_constant<std::size_t, 1>>;
+                        std::integral_constant<std::size_t, end - start>,
+                        std::integral_constant<std::size_t, 1>>;
 
-[[nodiscard]] constexpr auto
-submdspan(detail::borrowed_source auto &&io, auto &&...slices) {
+[[nodiscard]] constexpr auto submdspan(detail::borrowed_source auto &&io,
+                                       auto &&...slices) {
     return stdex::submdspan(to_mdspan(std::forward<decltype(io)>(io)),
                             std::forward<decltype(slices)>(slices)...);
 }

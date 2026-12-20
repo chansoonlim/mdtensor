@@ -65,17 +65,19 @@ inline void parallel_logical_reduce(const Input &src, const auto &dst,
             core::detail::batch_impl_native<Row::rank(), true, true>(
                 [](const auto &x, const auto &) {
                     return static_cast<bool>(x) == Identity;
-                }, row, selected);
+                },
+                row, selected);
         result = unchanged ? Identity : !Identity;
     };
     const auto rows = reduction_rows<Reduced>(src);
-    const auto masks = reduction_rows<Reduced>(
-        core::broadcast_to(mask, src.extents()));
+    const auto masks =
+        reduction_rows<Reduced>(core::broadcast_to(mask, src.extents()));
     core::detail::split_batch<rank>(
         [&]<std::size_t Rank>(std::size_t begin, std::size_t end,
                               const auto &...views) {
             core::detail::batch_range<Rank>(reduce, begin, end, views...);
-        }, rows, results, masks);
+        },
+        rows, results, masks);
 }
 
 #endif
@@ -89,15 +91,18 @@ constexpr void logical_reduce(auto axes, const Input &in, auto &out,
 
     // Shapes have already been checked. With no input values to read,
     // initializing a nonempty result cannot clobber a later read.
-    if (dest.empty()) return;
+    if (dest.empty())
+        return;
     if (in.empty()) {
         fill<core::Backend::NATIVE>(out, Identity);
         return;
     }
 
 #ifdef MDTENSOR_USE_OPENMP
-    constexpr auto reduced = core::detail::reduction_axes<Input::rank(), true>(axes);
-    if constexpr (Backend == core::Backend::OPENMP && Input::rank() > reduced.size() &&
+    constexpr auto reduced =
+        core::detail::reduction_axes<Input::rank(), true>(axes);
+    if constexpr (Backend == core::Backend::OPENMP &&
+                  Input::rank() > reduced.size() &&
                   core::detail::direct_view<Input> &&
                   core::detail::direct_view<Mask> &&
                   core::detail::direct_view<decltype(dest)> &&
@@ -107,7 +112,8 @@ constexpr void logical_reduce(auto axes, const Input &in, auto &out,
         if (!std::is_constant_evaluated() && !omp_in_parallel()) {
             // Protect both sources before writing. Snapshot a mask in its
             // original shape and broadcast it only after staging.
-            const auto run = [&](const auto &src, const auto &dst, const auto &use) {
+            const auto run = [&](const auto &src, const auto &dst,
+                                 const auto &use) {
                 parallel_logical_reduce<Identity, Keep, reduced>(src, dst, use);
             };
             return core::detail::with_safe_ios<false, Mode, true>(
@@ -119,8 +125,8 @@ constexpr void logical_reduce(auto axes, const Input &in, auto &out,
     // Keep ordered, mask-first traversal for custom accessors, scalar
     // reductions, nested calls, constant evaluation and serial backends.
     core::detail::reduce_masked<Keep, core::Backend::NATIVE, Mode>(
-        [&] { fill<core::Backend::NATIVE>(out, Identity); },
-        op, axes, flags{}, in, dest, mask);
+        [&] { fill<core::Backend::NATIVE>(out, Identity); }, op, axes, flags{},
+        in, dest, mask);
 }
 
 } // namespace mdtensor::detail

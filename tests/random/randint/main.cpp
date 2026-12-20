@@ -259,8 +259,8 @@ TEST(Randint, AllowsExclusiveUpperOneBeyondMaximum) {
     const auto top = md::random::randint<std::int64_t>(4, hi - 1, hi);
     EXPECT_MD_EQ(top, std::numeric_limits<std::int64_t>::max());
 
-    const auto full = md::random::randint<std::int8_t>(
-        64, -128, 128, std::nullopt, seed);
+    const auto full =
+        md::random::randint<std::int8_t>(64, -128, 128, std::nullopt, seed);
     const auto all = md::random::randint<std::int8_t>(
         64, std::nullopt, std::nullopt, std::nullopt, seed);
     EXPECT_MD_EQ(full, all);
@@ -269,9 +269,9 @@ TEST(Randint, AllowsExclusiveUpperOneBeyondMaximum) {
 TEST(Randint, InvalidIntervalRejectedBeforeWriting) {
     md::tensor<int, md::dims<1>> high{{256, 257}, 2};
     auto out = md::full<int>(md::dims<1>{2}, 7);
-    EXPECT_THROW(static_cast<void>(
-                     md::random::randint<std::uint8_t>(2, 0, high, out)),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        static_cast<void>(md::random::randint<std::uint8_t>(2, 0, high, out)),
+        std::invalid_argument);
     EXPECT_MD_EQ(out, 7);
     EXPECT_THROW(static_cast<void>(md::random::randint<int>(4, 2, 2)),
                  std::invalid_argument);

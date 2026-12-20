@@ -80,10 +80,12 @@ TEST(static_input, 1) {
     static constexpr md::tensor<double, md::extents<index_t, 4>> expected{
         {-135., -45., 45., 135.}};
 
-    md_test::check_cmath([] { return std::atan2(1., -1.); }, [] {
-        const auto out = md::rad2deg(md::atan2<value_t>(y, x));
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(1., -1.); },
+        [] {
+            const auto out = md::rad2deg(md::atan2<value_t>(y, x));
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }
 
 TEST(static_input, 2) {
@@ -96,10 +98,12 @@ TEST(static_input, 2) {
     static constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
         {1.57079633, -1.57079633}};
 
-    md_test::check_cmath([] { return std::atan2(1., 0.); }, [] {
-        const auto out = md::atan2(y, x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(1., 0.); },
+        [] {
+            const auto out = md::atan2(y, x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }
 
 TEST(static_input, 3) {
@@ -113,10 +117,12 @@ TEST(static_input, 3) {
     static constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {0., 3.14159265, 0.78539816}};
 
-    md_test::check_cmath([] { return std::atan2(inf, inf); }, [] {
-        const auto out = md::atan2(y, x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(inf, inf); },
+        [] {
+            const auto out = md::atan2(y, x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }
 
 TEST(Atan2, FloatingLoopUsesOriginalWidths) {
@@ -125,8 +131,8 @@ TEST(Atan2, FloatingLoopUsesOriginalWidths) {
     constexpr auto x = std::uint16_t{2};
     static_assert(std::same_as<decltype(md::atan2(y, x)), float>);
     static_assert(std::same_as<decltype(md::atan2(x, y)), float>);
-    static_assert(std::same_as<decltype(md::atan2(std::int32_t{1}, x)),
-                               double>);
+    static_assert(
+        std::same_as<decltype(md::atan2(std::int32_t{1}, x)), double>);
     static_assert(std::same_as<decltype(md::atan2<double>(y, x)), double>);
     float out = 0.f;
     static_cast<void>(md::atan2(y, x, out));

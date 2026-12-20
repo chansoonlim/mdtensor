@@ -77,8 +77,8 @@ template <typename dtype = detail::default_sign_dtype,
                                   out_t &&out = out_t{std::nullopt},
                                   const where_t &where = std::nullopt)
     requires detail::sign_dtype_c<dtype, decltype(in)> &&
-             core::ufunc_output_c<
-                 out_t, detail::sign_calc_t<dtype, decltype(in)>>
+             core::ufunc_output_c<out_t,
+                                  detail::sign_calc_t<dtype, decltype(in)>>
 {
     using calc_t = detail::sign_calc_t<dtype, decltype(in)>;
     return core::detail::apply_elementwise<calc_t, backend, mode>(

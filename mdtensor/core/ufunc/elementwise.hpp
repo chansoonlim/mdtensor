@@ -28,10 +28,11 @@ namespace mdtensor::core::detail {
 
 // Only built-in kernels that read their inputs before writing the result
 // may use elementwise_batch's same-mapping alias optimization.
-template <typename Result, Backend backend, AliasMode mode,
-          typename Kernel, typename Out, typename Where, typename... In>
-[[nodiscard]] constexpr auto apply_elementwise(
-    Kernel kernel, Out &&out, const Where &where, const In &...in) {
+template <typename Result, Backend backend, AliasMode mode, typename Kernel,
+          typename Out, typename Where, typename... In>
+[[nodiscard]] constexpr auto apply_elementwise(Kernel kernel, Out &&out,
+                                               const Where &where,
+                                               const In &...in) {
     constexpr auto policy = alias_mode_v<Out, mode>;
     const auto mask = core::ufunc_input(where);
 
@@ -40,9 +41,9 @@ template <typename Result, Backend backend, AliasMode mode,
     if constexpr (!nullopt_t_c<Out> && arithmetic_c<decltype(mask)> &&
                   policy != AliasMode::ALWAYS_COPY) {
         if (!where_enabled(mask)) {
-            return resolve_broadcasted_output<Result>(
-                forward_output<Out>(out), extents<std::uint8_t>{},
-                in..., mask, out);
+            return resolve_broadcasted_output<Result>(forward_output<Out>(out),
+                                                      extents<std::uint8_t>{},
+                                                      in..., mask, out);
         }
     }
 
@@ -52,14 +53,14 @@ template <typename Result, Backend backend, AliasMode mode,
     return std::apply(
         [&](const auto &...xs) {
             auto result = resolve_broadcasted_output<Result>(
-                forward_output<Out>(out), extents<std::uint8_t>{},
-                xs..., mask, out);
+                forward_output<Out>(out), extents<std::uint8_t>{}, xs..., mask,
+                out);
 
             // The last two arguments are always the output and the mask.
             using roles = std::integer_sequence<
                 bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-            builtin_elementwise_batch<backend, policy>(
-                kernel, roles{}, xs..., result, mask);
+            builtin_elementwise_batch<backend, policy>(kernel, roles{}, xs...,
+                                                       result, mask);
             return result;
         },
         inputs);

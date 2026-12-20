@@ -22,15 +22,15 @@ namespace mdtensor::linalg::detail {
 // The final two axes of A must match one another and, for solve,
 // the row axis of B. The leading batch dimensions broadcast separately.
 template <typename T, std::size_t from_end>
-using trailing_axis_t = core::slice_extents_type_t<
-    std::remove_cvref_t<T>::rank() - from_end, 1,
-    typename std::remove_cvref_t<T>::extents_type>;
+using trailing_axis_t =
+    core::slice_extents_type_t<std::remove_cvref_t<T>::rank() - from_end, 1,
+                               typename std::remove_cvref_t<T>::extents_type>;
 
 template <typename A, typename... Rows>
 concept square_matrix_c =
     core::arithmetic_md_c<A> && (std::remove_cvref_t<A>::rank() >= 2) &&
     (!core::is_always_different_extents<trailing_axis_t<A, 2>,
-                                       trailing_axis_t<A, 1>, Rows...>());
+                                        trailing_axis_t<A, 1>, Rows...>());
 
 template <typename B>
 inline constexpr std::size_t rhs_rank_v =
@@ -68,14 +68,15 @@ template <core::floating_c Work, std::size_t RhsRows, core::mdspan_c A,
         // each row record, one for a pivot and two for refinement. Divide
         // before multiplying so even very large static axes are safe.
         constexpr auto rows = A::static_extent(0);
-        constexpr auto aux = 7 * std::max({sizeof(index_t), sizeof(Work),
-                                            sizeof(long double)});
+        constexpr auto aux =
+            7 * std::max({sizeof(index_t), sizeof(Work), sizeof(long double)});
         constexpr auto budget = factorization_stack_bytes / (rows ? rows : 1);
         if constexpr (rows != core::dyn &&
-                      (budget < aux || (A::rank_dynamic() == 0 &&
-                                        rows > (budget - aux) / sizeof(Work)))) {
-            return core::extents<index_t, core::dyn, core::dyn>{
-                a.extent(0), a.extent(1)};
+                      (budget < aux ||
+                       (A::rank_dynamic() == 0 &&
+                        rows > (budget - aux) / sizeof(Work)))) {
+            return core::extents<index_t, core::dyn, core::dyn>{a.extent(0),
+                                                                a.extent(1)};
         } else {
             return a.extents();
         }
@@ -89,8 +90,7 @@ using factorization_type_t =
     std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
                        double, core::calc_type_t<dtype, Ts...>>;
 
-template <core::floating_c T>
-[[nodiscard]] constexpr T magnitude(T value) {
+template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
 }
 
@@ -100,7 +100,8 @@ template <core::floating_c T>
 // An optional column permutation enables complete pivoting on retry.
 // Solvers can request a range check for the products used in elimination.
 // Public LU only needs the factors in the requested storage type.
-template <bool CheckRange = false, typename Score, typename Columns = std::nullptr_t>
+template <bool CheckRange = false, typename Score,
+          typename Columns = std::nullptr_t>
 constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
                          Columns *columns = nullptr) {
 #if defined(__clang__) && __clang_major__ >= 12
@@ -159,7 +160,8 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
             value_t least = 1;
             for (index_t k = i + 1; k < n; ++k) {
                 const auto v = magnitude(lu(i, k));
-                if (v != 0) least = std::min(least, v);
+                if (v != 0)
+                    least = std::min(least, v);
             }
             threshold = std::numeric_limits<value_t>::min() / least;
         }
@@ -180,8 +182,8 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
 
 template <bool CheckRange = false>
 constexpr bool factor_lu(auto &lu, auto &rows) {
-    return factor_lu<CheckRange>(lu, rows,
-        [&](auto i, auto j) { return magnitude(lu(i, j)); });
+    return factor_lu<CheckRange>(
+        lu, rows, [&](auto i, auto j) { return magnitude(lu(i, j)); });
 }
 
 } // namespace mdtensor::linalg::detail

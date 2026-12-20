@@ -57,8 +57,10 @@ TEST(static_input, 2) {
     static constexpr md::tensor<value_t, md::extents<index_t, 5>> expected{
         {0, 0.5, 0.70710678, 0.8660254, 1}};
 
-    md_test::check_cmath([] { return std::sin(0.5); }, [] {
-        const auto out = md::sin(x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::sin(0.5); },
+        [] {
+            const auto out = md::sin(x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }

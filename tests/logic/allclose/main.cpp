@@ -149,8 +149,8 @@ TEST(AllCloseInteger, UnsignedToleranceAndBooleanMasks) {
 
 TEST(AllClose, MixedIntegerAndFloatingPoint) {
     constexpr auto n = std::int64_t{1} << 53;
-    const auto x = md::tensor<std::int64_t, md::dims<1>>{
-        {n, n + 1}, md::dims<1>{2}};
+    const auto x =
+        md::tensor<std::int64_t, md::dims<1>>{{n, n + 1}, md::dims<1>{2}};
     EXPECT_TRUE(md::allclose(x, n, 0, 0));
     EXPECT_FALSE(md::allclose(x, n + 2, 0, 0));
     EXPECT_TRUE(md::allclose(x, 0x1p53, 0., 0.));
@@ -162,16 +162,16 @@ TEST(AllClose, MixedIntegerAndFloatingPoint) {
 }
 
 TEST(AllClose, Float32DefaultTolerances) {
-    constexpr auto a = md::tensor<float, md::extents<std::size_t, 2>>{
-        {25.176f, 25.176252f}};
+    constexpr auto a =
+        md::tensor<float, md::extents<std::size_t, 2>>{{25.176f, 25.176252f}};
     static_assert(md::allclose(a, 25.176f));
     static_assert(!md::allclose(a, 25.176f, 1e-5, 1e-8));
 }
 
 TEST(AllClose, ConstexprOverflow) {
     constexpr auto hi = std::numeric_limits<double>::max();
-    constexpr auto x = md::tensor<double, md::extents<std::size_t, 2>>{
-        {hi, -hi}};
+    constexpr auto x =
+        md::tensor<double, md::extents<std::size_t, 2>>{{hi, -hi}};
     static_assert(!md::allclose(x, hi, 0., 0.));
     static_assert(md::allclose(x, hi, 1.5, 0.));
 }
@@ -182,8 +182,8 @@ TEST(AllClose, MdspanAdapters) {
         auto to_mdspan() { return md::to_mdspan(data); }
     };
     adapter b{25.176f}, r{0.f}, t{1.f};
-    const auto x = md::tensor<float, md::extents<std::size_t, 2>>{
-        {25.176f, 25.176252f}};
+    const auto x =
+        md::tensor<float, md::extents<std::size_t, 2>>{{25.176f, 25.176252f}};
     EXPECT_TRUE(md::allclose(x, b));
     EXPECT_FALSE(md::allclose(x, b, r));
     EXPECT_TRUE(md::allclose(x, b, r, t));

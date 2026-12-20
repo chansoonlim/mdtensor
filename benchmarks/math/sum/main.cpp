@@ -17,11 +17,11 @@
 template <std::size_t Rank> struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::rows;
 
-    static constexpr auto suffix =
-        Rank == 4 ? "/batch_2x4" : Rank == 3 ? "/singleton" : "";
+    static constexpr auto suffix = Rank == 4   ? "/batch_2x4"
+                                   : Rank == 3 ? "/singleton"
+                                               : "";
 
-    template <typename dtype, md::Backend>
-    static consteval bool supports() {
+    template <typename dtype, md::Backend> static consteval bool supports() {
         return std::is_same_v<dtype, std::int32_t>;
     }
 

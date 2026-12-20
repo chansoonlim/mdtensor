@@ -24,7 +24,18 @@ namespace md_test {
 // A tensor pair must have identical shapes. Only a C++ scalar expands.
 // NE is the complement of EQ. All ordered relations require every pair.
 enum class op {
-    eq, eq_nan, ne, lt, le, gt, ge, near_abs, close, all, any, none
+    eq,
+    eq_nan,
+    ne,
+    lt,
+    le,
+    gt,
+    ge,
+    near_abs,
+    close,
+    all,
+    any,
+    none
 };
 
 struct tolerance {
@@ -55,7 +66,9 @@ constexpr auto read(const T &v, const std::array<std::size_t, N> &index) {
         return v;
     } else {
         return std::apply(
-            [&](auto... i) { return static_cast<typename T::value_type>(v(i...)); },
+            [&](auto... i) {
+                return static_cast<typename T::value_type>(v(i...));
+            },
             index);
     }
 }
@@ -81,14 +94,17 @@ template <class T> constexpr number_kind classify(T value) {
     using limits = std::numeric_limits<T>;
     if constexpr (!std::is_floating_point_v<T>) {
         return finite;
-    } else if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8)) {
+    } else if constexpr (limits::is_iec559 &&
+                         (sizeof(T) == 4 || sizeof(T) == 8)) {
         using bits =
             std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
         constexpr bits mask = std::numeric_limits<bits>::max() >> 1;
         constexpr auto inf = std::bit_cast<bits>(limits::infinity());
         const auto raw = std::bit_cast<bits>(value);
-        if ((raw & mask) < inf) return finite;
-        if ((raw & mask) > inf) return nan;
+        if ((raw & mask) < inf)
+            return finite;
+        if ((raw & mask) > inf)
+            return nan;
         return raw == inf ? positive_inf : negative_inf;
     } else {
         // Inspect only the significand and exponent, never x87 padding.
@@ -99,18 +115,24 @@ template <class T> constexpr number_kind classify(T value) {
                 constexpr auto n = limits::digits == 64 ? 8 : 14;
                 const auto b =
                     std::bit_cast<std::array<unsigned char, sizeof(T)>>(value);
-                if ((b[n + 1] & 127) != 127 || b[n] != 255) return finite;
+                if ((b[n + 1] & 127) != 127 || b[n] != 255)
+                    return finite;
                 // x87 stores the leading one explicitly.
-                if (b[n - 1] != (n == 8 ? 128 : 0)) return nan;
+                if (b[n - 1] != (n == 8 ? 128 : 0))
+                    return nan;
                 for (int i = 0; i < n - 1; ++i) {
-                    if (b[i] != 0) return nan;
+                    if (b[i] != 0)
+                        return nan;
                 }
                 return b[n + 1] == 127 ? positive_inf : negative_inf;
             }
         }
-        if (value != value) return nan;
-        if (value > limits::max()) return positive_inf;
-        if (value < limits::lowest()) return negative_inf;
+        if (value != value)
+            return nan;
+        if (value > limits::max())
+            return positive_inf;
+        if (value < limits::lowest())
+            return negative_inf;
         return finite;
     }
 }
@@ -126,8 +148,8 @@ template <class Real, class T> constexpr Real promote(T value) {
     if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8) &&
                   std::numeric_limits<Real>::min_exponent <=
                       limits::min_exponent - limits::digits + 1) {
-        using bits = std::conditional_t<sizeof(T) == 4, std::uint32_t,
-                                       std::uint64_t>;
+        using bits =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
         constexpr auto unit = static_cast<Real>(limits::denorm_min());
         constexpr auto sign = bits{1} << (sizeof(T) * 8 - 1);
         const auto raw = std::bit_cast<bits>(value);
@@ -139,15 +161,14 @@ template <class Real, class T> constexpr Real promote(T value) {
     return static_cast<Real>(value);
 }
 
-template <class A, class B>
-constexpr std::partial_ordering order(A a, B b) {
+template <class A, class B> constexpr std::partial_ordering order(A a, B b) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
         // Unary + promotes bool and character types for std::cmp_*.
         if (std::cmp_equal(+a, +b)) {
             return std::partial_ordering::equivalent;
         }
         return std::cmp_less(+a, +b) ? std::partial_ordering::less
-                                      : std::partial_ordering::greater;
+                                     : std::partial_ordering::greater;
     } else {
         const auto x = classify(a), y = classify(b);
         if (x == number_kind::nan || y == number_kind::nan) {
@@ -158,7 +179,8 @@ constexpr std::partial_ordering order(A a, B b) {
         }
         // Compare same-type IEEE bits in sign/magnitude order. A fast
         // math runtime may otherwise treat subnormal operands as zero.
-        if constexpr (std::is_same_v<A, B> && std::numeric_limits<A>::is_iec559 &&
+        if constexpr (std::is_same_v<A, B> &&
+                      std::numeric_limits<A>::is_iec559 &&
                       (sizeof(A) == 4 || sizeof(A) == 8)) {
             using bits = std::conditional_t<sizeof(A) == 4, std::uint32_t,
                                             std::uint64_t>;
@@ -212,8 +234,8 @@ struct binary_term {
 
     constexpr explicit binary_term(double value) {
         constexpr auto hidden = std::uint64_t{1} << 52;
-        const auto bits = std::bit_cast<std::uint64_t>(value) &
-                          0x7fffffffffffffffULL;
+        const auto bits =
+            std::bit_cast<std::uint64_t>(value) & 0x7fffffffffffffffULL;
         const auto exponent = static_cast<int>(bits >> 52);
         significand = (bits & (hidden - 1)) | (exponent ? hidden : 0);
         shift = bits ? (exponent ? exponent : 1) - 1023 - 52 : 0;
@@ -229,8 +251,10 @@ constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
     if (!ref || order(t.rtol, 0.) == 0) {
         constexpr auto high = word{1} << (word_bits - 1);
         constexpr double unit = static_cast<double>(high) * 2;
-        if (t.atol >= 2 * unit) return true;
-        if ((t.atol >= unit) != gap.carry) return !gap.carry;
+        if (t.atol >= 2 * unit)
+            return true;
+        if ((t.atol >= unit) != gap.carry)
+            return !gap.carry;
         return gap.low <= static_cast<word>(gap.carry ? t.atol - unit : t.atol);
     }
     const binary_term absolute(t.atol), relative(t.rtol);
@@ -242,7 +266,8 @@ constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
     // Add atol and rtol * ref from low to high. Each set bit contributes
     // one or ref units. Carry fractional bits into the units column before
     // comparing, so rounding the bound cannot admit the next integer.
-    int first = absolute.shift < relative.shift ? absolute.shift : relative.shift;
+    int first =
+        absolute.shift < relative.shift ? absolute.shift : relative.shift;
     word carry = 0;
     bool fits = true;
     for (int i = first < 0 ? first : 0; i <= word_bits; ++i) {
@@ -250,7 +275,8 @@ constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
         const word sum = carry + extra;
         const word digit = sum + absolute.bit(i);
         if (i >= 0) {
-            const bool required = i == word_bits ? gap.carry : (gap.low >> i) & 1;
+            const bool required =
+                i == word_bits ? gap.carry : (gap.low >> i) & 1;
             if (required != bool(digit & 1)) {
                 fits = !required; // The most significant difference wins.
             }
@@ -261,8 +287,7 @@ constexpr bool within_integer_bound(integer_gap gap, word ref, tolerance t) {
     return carry || fits;
 }
 
-template <class A, class B>
-constexpr auto distance(A lhs, B rhs) {
+template <class A, class B> constexpr auto distance(A lhs, B rhs) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
         return exact_gap(lhs, rhs);
     } else {
@@ -288,14 +313,17 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
     if (cmp == std::partial_ordering::unordered) {
         return t.equal_nan && is_nan(a) && is_nan(b);
     }
-    if (cmp == 0) return true;
+    if (cmp == 0)
+        return true;
     if (order(t.atol, 0.) == 0 && (absolute_only || order(t.rtol, 0.) == 0)) {
         return false;
     }
-    if (classify(a) != number_kind::finite || classify(b) != number_kind::finite) {
+    if (classify(a) != number_kind::finite ||
+        classify(b) != number_kind::finite) {
         return absolute_only && classify(t.atol) == number_kind::positive_inf;
     }
-    if (absolute_only) t.rtol = 0.;
+    if (absolute_only)
+        t.rtol = 0.;
     if (classify(t.rtol) == number_kind::positive_inf) {
         // Infinity times zero makes the bound unordered.
         return order(b, B{}) != 0;
@@ -311,10 +339,12 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
         // the actual value is much larger. Also cover nearby normal
         // operands with a subnormal difference. Scaling by 2^128 keeps
         // the least binary64 bit normal and the relative term below 2^192.
-        if constexpr (sizeof(real) == 8 && std::numeric_limits<real>::is_iec559) {
+        if constexpr (sizeof(real) == 8 &&
+                      std::numeric_limits<real>::is_iec559) {
             if (magnitude(y) < 0x1p-960 && magnitude(x) < 0x1p895) {
                 // Keep both scaled operands below 2^1023 for headroom.
-                if (atol >= 0x1p895) return true;
+                if (atol >= 0x1p895)
+                    return true;
                 const auto scaled = [](real v) {
                     const auto raw = std::bit_cast<std::uint64_t>(v);
                     const auto mag = raw & 0x7fffffffffffffffULL;
@@ -335,7 +365,8 @@ constexpr bool close(A a, B b, tolerance t, bool absolute_only) {
         if (magnitude(x) > max / 2 || ref > max / 2 ||
             (rtol > 1 && ref >= (max / 2) / rtol)) {
             const auto quarter = [](real v) -> real {
-                if (std::is_constant_evaluated()) return v / 4;
+                if (std::is_constant_evaluated())
+                    return v / 4;
                 // Keep fast-math from factoring the scale out again.
                 const volatile real scaled = v / 4;
                 return scaled;
@@ -362,10 +393,14 @@ constexpr bool matches(A a, B b, tolerance t) {
         return close(a, b, t, Op == op::near_abs);
     } else {
         const auto cmp = order(a, b);
-        if constexpr (Op == op::lt) return cmp < 0;
-        if constexpr (Op == op::le) return cmp <= 0;
-        if constexpr (Op == op::gt) return cmp > 0;
-        if constexpr (Op == op::ge) return cmp >= 0;
+        if constexpr (Op == op::lt)
+            return cmp < 0;
+        if constexpr (Op == op::le)
+            return cmp <= 0;
+        if constexpr (Op == op::gt)
+            return cmp > 0;
+        if constexpr (Op == op::ge)
+            return cmp >= 0;
         if constexpr (Op == op::eq_nan && std::is_floating_point_v<A> &&
                       std::is_floating_point_v<B>) {
             return cmp == 0 || (is_nan(a) && is_nan(b));
@@ -376,7 +411,14 @@ constexpr bool matches(A a, B b, tolerance t) {
 
 } // namespace detail
 
-enum class failure { none, shape, element, identical, no_true, invalid_tolerance };
+enum class failure {
+    none,
+    shape,
+    element,
+    identical,
+    no_true,
+    invalid_tolerance
+};
 
 template <std::size_t N, class A, class B> struct result {
     failure reason = failure::none;
@@ -420,8 +462,10 @@ template <op Op, class L, class R>
                 return out;
             }
         }
-        if constexpr (Op == op::ne) out.reason = failure::identical;
-        if constexpr (Op == op::any) out.reason = failure::no_true;
+        if constexpr (Op == op::ne)
+            out.reason = failure::identical;
+        if constexpr (Op == op::any)
+            out.reason = failure::no_true;
 
         const auto &dims = [&]() -> const auto & {
             if constexpr (std::is_arithmetic_v<L>) {
@@ -431,7 +475,8 @@ template <op Op, class L, class R>
             }
         }();
         for (auto extent : dims) {
-            if (extent == 0) return out;
+            if (extent == 0)
+                return out;
         }
         do {
             const auto a = detail::read(lhs, out.index);

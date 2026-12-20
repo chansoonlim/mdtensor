@@ -99,10 +99,10 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     auto &&...ins) {
     using value_t = calc_type_t<dtype, decltype(ins)...>;
 
-    const auto out_exts = make_reduced_extents<keepdims>(
-        dims, std::index_sequence<uranks...>{},
-        std::forward<uout_exts_t>(uout_exts),
-        std::forward<decltype(ins)>(ins)...);
+    const auto out_exts =
+        make_reduced_extents<keepdims>(dims, std::index_sequence<uranks...>{},
+                                       std::forward<uout_exts_t>(uout_exts),
+                                       std::forward<decltype(ins)>(ins)...);
 
     return make_tensor<value_t>(out_exts);
 }

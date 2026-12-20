@@ -69,8 +69,8 @@ template <core::ufunc_dtype_c dtype = void,
 namespace operators {
 namespace detail {
 
-inline constexpr auto add_assign = compound_assignment(
-    [](auto &...args) { return mdtensor::add(args...); });
+inline constexpr auto add_assign =
+    compound_assignment([](auto &...args) { return mdtensor::add(args...); });
 
 } // namespace detail
 

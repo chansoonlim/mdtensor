@@ -23,7 +23,7 @@ namespace mdtensor::core::detail {
 // For fixed shapes the possible prefix sizes are compile-time constants.
 template <std::size_t Axes>
 [[nodiscard]] constexpr std::size_t split_count(const auto &shape,
-                                                 std::size_t workers) {
+                                                std::size_t workers) {
     std::size_t tasks = shape.extent(0);
     for (std::size_t i = 1; i < Axes && tasks < workers; ++i) {
         tasks *= shape.extent(i);
@@ -36,7 +36,8 @@ template <std::size_t Axes>
 // broadcast masks and strided outputs. Leave the suffix to its native loop.
 template <std::size_t Axes>
 inline void split_range(std::size_t tasks, std::size_t begin, std::size_t end,
-                        const auto &run, const auto &first, const auto &...rest) {
+                        const auto &run, const auto &first,
+                        const auto &...rest) {
     if constexpr (Axes > 1) {
         const std::size_t outer = first.extent(0);
         if (tasks > outer) {
@@ -60,7 +61,8 @@ inline void split_range(std::size_t tasks, std::size_t begin, std::size_t end,
 
 // Only built-in kernels opt in. User callbacks keep their traversal.
 template <std::size_t Axes>
-inline void split_batch(const auto &run, const auto &first, const auto &...rest) {
+inline void split_batch(const auto &run, const auto &first,
+                        const auto &...rest) {
     static_assert(Axes > 0);
 #pragma omp parallel
     {
@@ -81,7 +83,8 @@ template <std::size_t Rank>
 inline void batch_range(auto &op, std::size_t begin, std::size_t end,
                         const auto &...views) {
     for (auto i = begin; i < end; ++i) {
-        batch_impl_native<Rank - 1, false>(op, submdspan_from_left(views, i)...);
+        batch_impl_native<Rank - 1, false>(op,
+                                           submdspan_from_left(views, i)...);
     }
 }
 

@@ -30,7 +30,8 @@
 #ifndef MDSPAN_USE_PAREN_OPERATOR
 #define MDSPAN_USE_PAREN_OPERATOR 1
 #elif !MDSPAN_USE_PAREN_OPERATOR
-#error "Define MDSPAN_USE_PAREN_OPERATOR=1 before including Kokkos mdspan in every translation unit"
+#error                                                                         \
+    "Define MDSPAN_USE_PAREN_OPERATOR=1 before including Kokkos mdspan in every translation unit"
 #endif
 
 // The Kokkos single header may already provide mdarray and mdspan.
@@ -92,8 +93,8 @@ inline constexpr bool left_order_v<stdex::layout_left_padded<P>> = true;
 
 template <typename Index, typename Layout = stdex::layout_right, typename E>
 [[nodiscard]] constexpr std::size_t checked_size(const E &shape) {
-    constexpr auto limit = static_cast<std::uintmax_t>(
-        std::numeric_limits<Index>::max());
+    constexpr auto limit =
+        static_cast<std::uintmax_t>(std::numeric_limits<Index>::max());
     constexpr auto max_size = std::numeric_limits<std::size_t>::max();
     constexpr auto bound = limit < max_size ? limit : max_size;
     std::size_t size = 1;
@@ -144,7 +145,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     static_assert(
         extents_type::rank_dynamic() != 0 ||
             detail::checked_size<std::size_t, LayoutPolicy>(extents_type{}) <=
-                static_cast<std::uintmax_t>(std::numeric_limits<index_t>::max()),
+                static_cast<std::uintmax_t>(
+                    std::numeric_limits<index_t>::max()),
         "Static tensor size exceeds the index range.");
 
     // Let the ordinary copy operations handle std::ref and std::cref of
@@ -154,8 +156,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         std::same_as<std::remove_cvref_t<std::unwrap_ref_decay_t<T>>, mdarray>;
 
     // Unary + unwraps integral_constant without first narrowing to index_t.
-    template <typename Size>
-    static constexpr index_t dimension(Size size) {
+    template <typename Size> static constexpr index_t dimension(Size size) {
         const auto n = +size;
         if constexpr (std::is_signed_v<decltype(n)>) {
             if (n < 0) {
@@ -183,7 +184,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         if constexpr (sizeof...(Sizes) == extents_type::rank()) {
             for (std::size_t i = 0; i < axes.size(); ++i) {
                 const auto fixed = extents_type::static_extent(i);
-                if (fixed != dyn && fixed != static_cast<std::size_t>(axes[i])) {
+                if (fixed != dyn &&
+                    fixed != static_cast<std::size_t>(axes[i])) {
                     throw std::invalid_argument("Static extent mismatch.");
                 }
             }
@@ -232,8 +234,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                                                 const Shape &shape) {
         constexpr auto rank = extents_type::rank();
         constexpr bool left = detail::left_order_v<LayoutPolicy>;
-        constexpr auto limit = static_cast<std::size_t>(
-            std::numeric_limits<index_t>::max());
+        constexpr auto limit =
+            static_cast<std::size_t>(std::numeric_limits<index_t>::max());
         constexpr auto padding = mapping_t::padding_value;
         constexpr auto inner = left ? 0 : rank - 1;
         const auto width = static_cast<std::size_t>(exts.extent(inner));
@@ -246,12 +248,14 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             pitch = 0;
         } else if (const auto rem = width % padding) {
             if (padding - rem > limit - width) {
-                throw std::length_error("Padded stride exceeds the index range.");
+                throw std::length_error(
+                    "Padded stride exceeds the index range.");
             }
             pitch += padding - rem;
         }
         if (pitch < width) {
-            throw std::invalid_argument("Padded stride is shorter than its axis.");
+            throw std::invalid_argument(
+                "Padded stride is shorter than its axis.");
         }
 
         if constexpr (requires { shape.stride(0); }) {
@@ -287,7 +291,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                     prefix *= n;
                 }
                 if (!width) {
-                    (void)detail::checked_size<index_t, stdex::layout_left>(exts);
+                    (void)detail::checked_size<index_t, stdex::layout_left>(
+                        exts);
                 }
             }
             return 0;
@@ -297,7 +302,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         using promoted = decltype(+index_t{});
         if constexpr (std::is_signed_v<promoted>) {
             if (product > std::numeric_limits<promoted>::max() - width) {
-                throw std::length_error("Padded span calculation exceeds range.");
+                throw std::length_error(
+                    "Padded span calculation exceeds range.");
             }
         }
         return product - pitch + width;
@@ -308,7 +314,10 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         std::same_as<LayoutPolicy, stdex::layout_stride> &&
         extents_type::rank() > 0 &&
         !std::same_as<std::remove_cvref_t<M>, mapping_t> &&
-        requires(const M &m) { m.required_span_size(); m.stride(0); };
+        requires(const M &m) {
+            m.required_span_size();
+            m.stride(0);
+        };
 
     template <typename A>
     static constexpr bool owner = requires(const A &a) {
@@ -333,11 +342,11 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     // Perform implicit storage conversions once, before checking the
     // mapping. Keep the original value category for ordinary containers.
-    template <typename T>
-    static constexpr decltype(auto) storage_arg(T &&arg) {
+    template <typename T> static constexpr decltype(auto) storage_arg(T &&arg) {
         using source_t = std::remove_cvref_t<T>;
         using unwrapped_t = std::unwrap_reference_t<source_t>;
-        if constexpr (std::same_as<source_t, container_type> || allocator_arg<T> ||
+        if constexpr (std::same_as<source_t, container_type> ||
+                      allocator_arg<T> ||
                       !std::is_convertible_v<T &&, container_type>) {
             return std::forward<T>(arg);
         } else if constexpr (std::same_as<std::remove_cvref_t<unwrapped_t>,
@@ -373,11 +382,12 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
         // Keep list narrowing checks at the call site for literal counts.
         template <typename It>
             requires requires(It first, std::size_t n) { accept({first, n}); }
-        constexpr borrowed_values(It first, std::size_t n) : storage(first, n) {}
+        constexpr borrowed_values(It first, std::size_t n)
+            : storage(first, n) {}
     };
 
-    using values_arg = std::conditional_t<borrowed_storage, borrowed_values,
-                                          container_type>;
+    using values_arg =
+        std::conditional_t<borrowed_storage, borrowed_values, container_type>;
 
     // These bindings matched the original values-first parameters exactly.
     // A mutable lvalue instead preferred the shape-first forwarding reference.
@@ -422,7 +432,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                 const mapping_t expected(exts);
                 for (std::size_t i = 0; i < extents_type::rank(); ++i) {
                     if (dimension(shape.stride(i)) != expected.stride(i)) {
-                        throw std::invalid_argument("Incompatible dense strides.");
+                        throw std::invalid_argument(
+                            "Incompatible dense strides.");
                     }
                 }
             }
@@ -467,8 +478,10 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                 strides[axis] = 1;
             } else {
                 const auto width = exts.extent(prev);
-                if (strides[prev] > std::numeric_limits<index_t>::max() / width) {
-                    throw std::length_error("Empty stride exceeds index range.");
+                if (strides[prev] >
+                    std::numeric_limits<index_t>::max() / width) {
+                    throw std::length_error(
+                        "Empty stride exceeds index range.");
                 }
                 strides[axis] = strides[prev] * width;
             }
@@ -524,7 +537,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                                                       const Args &...args) {
         const auto &src = source.container();
         if constexpr (sizeof...(Args) == 0 &&
-                      std::same_as<typename Source::container_type, container_type>) {
+                      std::same_as<typename Source::container_type,
+                                   container_type>) {
             return (src);
         } else {
             constexpr auto n = detail::fixed_span_size<container_type>;
@@ -571,13 +585,17 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             typename A::reference;
             typename A::data_handle_type;
             typename A::offset_policy;
-            mdspan<Element, Extents, LayoutPolicy, A>(
-                std::declval<Pointer>(), map, a);
+            mdspan<Element, Extents, LayoutPolicy, A>(std::declval<Pointer>(),
+                                                      map, a);
         };
 
   public:
-    constexpr mdarray() requires(valid_default) = default;
-    constexpr mdarray() requires(!valid_default) : mdarray(checked_default()) {}
+    constexpr mdarray()
+        requires(valid_default)
+    = default;
+    constexpr mdarray()
+        requires(!valid_default)
+        : mdarray(checked_default()) {}
     constexpr mdarray(const mdarray &) = default;
     constexpr mdarray(mdarray &&) = default;
 
@@ -652,13 +670,16 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     {
         return a.to_mdspan();
     }
-    friend void to_mdspan(const mdarray &&) requires(!borrowed_storage) = delete;
+    friend void to_mdspan(const mdarray &&)
+        requires(!borrowed_storage)
+    = delete;
 
     [[nodiscard]] friend constexpr auto to_const_mdspan(const mdarray &a) {
         return a.to_mdspan();
     }
     friend void to_const_mdspan(const mdarray &&)
-        requires(!borrowed_storage) = delete;
+        requires(!borrowed_storage)
+    = delete;
 
     [[nodiscard]] friend constexpr auto to_output_mdspan(mdarray &a)
         requires(!std::is_const_v<ElementType>)
@@ -674,7 +695,8 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     // An inherited base assignment can implicitly convert the source mapping
     // before validation. Check the original axes and span before any move.
     template <typename Other>
-        requires(!same_owner<Other> && std::is_assignable_v<base_type &, Other &&> &&
+        requires(!same_owner<Other> &&
+                 std::is_assignable_v<base_type &, Other &&> &&
                  (!owner<Other> || can_transfer_storage<Other> ||
                   std::is_constructible_v<mdarray, Other &&>))
     constexpr mdarray &operator=(Other &&src) {
@@ -706,9 +728,10 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename Shape, typename... Args>
         requires(owner<Shape> && !(sizeof...(Args) == 0 && same_owner<Shape>) &&
                  (std::is_lvalue_reference_v<Shape> ||
-                  safe_storage<typename std::remove_cvref_t<Shape>::container_type>) &&
+                  safe_storage<
+                      typename std::remove_cvref_t<Shape>::container_type>) &&
                  (allocator_arg<Args> && ...) &&
-                 std::is_constructible_v<base_type, Shape &&, Args &&...> &&
+                 std::is_constructible_v<base_type, Shape &&, Args && ...> &&
                  requires(const std::remove_reference_t<Shape> &s,
                           const Args &...args) {
                      container_type(s.container(), args...);
@@ -718,19 +741,20 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
                     converted_storage(shape, args...)} {}
 
     template <typename Shape, typename... Args>
-        requires(!owner<Shape> && (safe_storage<Args> && ...) &&
-                 // A fixed span can also encode extents. Don't let the
-                 // borrowed_values conversion reverse the arguments. Keep
-                 // shape first if both are exact (including delegation).
-                 !(exact_borrowed_values<Shape> && sizeof...(Args) == 1 &&
-                   (!exact_borrowed_values<Args> && ...) &&
-                   std::is_constructible_v<base_type, Args &&..., Shape &&>) &&
-                 (sizeof...(Args) != 2 ||
-                  allocator_arg<std::tuple_element_t<1, std::tuple<Args...>>>) &&
-                 !(sizeof...(Args) == 0 && same_owner<Shape>) &&
-                 !(std::is_convertible_v<Shape, index_t> &&
-                   (std::is_convertible_v<Args, index_t> && ...)) &&
-                 std::is_constructible_v<base_type, Shape &&, Args &&...>)
+        requires(
+            !owner<Shape> && (safe_storage<Args> && ...) &&
+            // A fixed span can also encode extents. Don't let the
+            // borrowed_values conversion reverse the arguments. Keep
+            // shape first if both are exact (including delegation).
+            !(exact_borrowed_values<Shape> && sizeof...(Args) == 1 &&
+              (!exact_borrowed_values<Args> && ...) &&
+              std::is_constructible_v<base_type, Args && ..., Shape &&>) &&
+            (sizeof...(Args) != 2 ||
+             allocator_arg<std::tuple_element_t<1, std::tuple<Args...>>>) &&
+            !(sizeof...(Args) == 0 && same_owner<Shape>) &&
+            !(std::is_convertible_v<Shape, index_t> &&
+              (std::is_convertible_v<Args, index_t> && ...)) &&
+            std::is_constructible_v<base_type, Shape &&, Args && ...>)
     constexpr explicit mdarray(Shape &&shape, Args &&...args)
         : mdarray(normalized_args{}, std::forward<Shape>(shape),
                   storage_arg(std::forward<Args>(args))...) {}
@@ -749,7 +773,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename Shape, typename... Alloc>
         requires((allocator_arg<Alloc> && ...) &&
                  std::is_constructible_v<base_type, Shape &&,
-                                         const container_type &, Alloc &&...>)
+                                         const container_type &, Alloc && ...>)
     constexpr explicit mdarray(const values_arg &values, Shape &&shape,
                                Alloc &&...alloc)
         : mdarray(std::forward<Shape>(shape), unwrap_values(values),
@@ -758,7 +782,7 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     template <typename Shape, typename... Alloc>
         requires((allocator_arg<Alloc> && ...) &&
                  std::is_constructible_v<base_type, Shape &&, container_type &&,
-                                         Alloc &&...>)
+                                         Alloc && ...>)
     constexpr explicit mdarray(values_arg &&values, Shape &&shape,
                                Alloc &&...alloc)
         : mdarray(std::forward<Shape>(shape), unwrap_values(std::move(values)),

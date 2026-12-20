@@ -40,21 +40,23 @@ template <typename T, std::size_t... D>
 using Fixed = md::tensor<T, md::extents<std::size_t, D...>>;
 constexpr auto last = md::axes<-1>{};
 
-template <typename T> concept accepts_scalar_axis =
-    requires(T x) { md::sum(x, md::axes<4>{}); } ||
-    requires(T x) { md::max(x, md::axes<4>{}); } ||
-    requires(T x) { md::nanmin(x, md::axes<4>{}); } ||
-    requires(T x) { md::all(x, md::axes<4>{}); };
+template <typename T>
+concept accepts_scalar_axis = requires(T x) { md::sum(x, md::axes<4>{}); } ||
+                              requires(T x) { md::max(x, md::axes<4>{}); } ||
+                              requires(T x) { md::nanmin(x, md::axes<4>{}); } ||
+                              requires(T x) { md::all(x, md::axes<4>{}); };
 
-template <typename T> concept accepts_extreme_out =
+template <typename T>
+concept accepts_extreme_out =
     requires(Fixed<double, 2> x, T &o) { md::max(x, last, o); } ||
     requires(Fixed<double, 2> x, T &o) { md::min(x, last, o); } ||
     requires(Fixed<double, 2> x, T &o) { md::nanmax(x, last, o); } ||
     requires(Fixed<double, 2> x, T &o) { md::nanmin(x, last, o); };
 
-template <typename T> concept accepts_logical_out =
-    requires(Fixed<int, 2> x, T &o) { md::all(x, last, o); } ||
-    requires(Fixed<int, 2> x, T &o) { md::any(x, last, o); };
+template <typename T>
+concept accepts_logical_out = requires(Fixed<int, 2> x, T &o) {
+    md::all(x, last, o);
+} || requires(Fixed<int, 2> x, T &o) { md::any(x, last, o); };
 
 TEST(ReductionContract, RejectsInvalidAxisAndStorage) {
     static_assert(!accepts_scalar_axis<int>);
@@ -74,11 +76,14 @@ template <typename T> constexpr bool exact_comparison() {
     Fixed<double, 2> out{};
     static_cast<void>(md::max(x, last, out));
     const auto rounded = static_cast<double>(max);
-    if (out(0) != rounded || out(1) != rounded) return false;
+    if (out(0) != rounded || out(1) != rounded)
+        return false;
     static_cast<void>(md::nanmin(x, last, out));
-    if (out(0) != 0 || out(1) != 0) return false;
+    if (out(0) != 0 || out(1) != 0)
+        return false;
     static_cast<void>(md::nanmax(x, last, md::noalias(out), T{1}, mask));
-    if (out(0) != rounded || out(1) != rounded) return false;
+    if (out(0) != rounded || out(1) != rounded)
+        return false;
     static_cast<void>(md::min(x, last, md::always_copy(out), max, mask));
     return out(0) == 0 && out(1) == 0;
 }
@@ -106,8 +111,9 @@ TEST(ReductionContract, ChecksSeedsAndSelectedInputBeforeWriting) {
                  std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::max(x, last, out, limits::quiet_NaN())),
                  std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(md::nanmin(x, last, out, -limits::infinity())),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        static_cast<void>(md::nanmin(x, last, out, -limits::infinity())),
+        std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::nanmax(x, last, out, 0x1p31)),
                  std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::sum<int>(x, last, out, seeds)),
@@ -168,23 +174,23 @@ TEST(ReductionContract, MaskedExtremaRejectBeforeWritingAnySlice) {
     const Fixed<double, 2, 2> data{{2., 8., 6., 9.}};
     const Fixed<bool, 2, 2> mask{{true, true, false, false}};
     Fixed<double, 2> out{{99., 98.}};
-    EXPECT_THROW(static_cast<void>(md::max(data, last, out, std::nullopt, mask)),
-                 std::runtime_error);
+    EXPECT_THROW(
+        static_cast<void>(md::max(data, last, out, std::nullopt, mask)),
+        std::runtime_error);
     EXPECT_THROW(static_cast<void>(
                      md::min(data, last, md::noalias(out), std::nullopt, mask)),
                  std::runtime_error);
-    EXPECT_THROW(static_cast<void>(
-                     md::nanmax(data, last, md::always_copy(out),
-                                std::nullopt, mask)),
+    EXPECT_THROW(static_cast<void>(md::nanmax(data, last, md::always_copy(out),
+                                              std::nullopt, mask)),
                  std::runtime_error);
     EXPECT_MD_EQ(out, (Fixed<double, 2>{{99., 98.}}));
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const Fixed<double, 2, 2> missing{{1., 2., nan, nan}};
     Fixed<int, 2, 1> ints{{3, 4}};
-    EXPECT_THROW(static_cast<void>(
-                     (md::nanmin<int, true>(missing, last, ints))),
-                 std::runtime_error);
+    EXPECT_THROW(
+        static_cast<void>((md::nanmin<int, true>(missing, last, ints))),
+        std::runtime_error);
     EXPECT_MD_EQ(ints, (Fixed<int, 2, 1>{{3, 4}}));
 }
 
@@ -198,8 +204,8 @@ TEST(ReductionContract, EquivalentContiguousSumsUseTheSameBlocks) {
     EXPECT_EQ(md::sum(x, 0.), 240.);
     EXPECT_EQ(md::sum(x, std::nullopt, true), 240.);
     EXPECT_EQ(md::sum(x, 7., false), 7.);
-    const auto kept = md::sum<void, true>(x, md::axes<1>{},
-                                         std::nullopt, 0., true);
+    const auto kept =
+        md::sum<void, true>(x, md::axes<1>{}, std::nullopt, 0., true);
     EXPECT_EQ(kept(0, 0), 240.);
 
     constexpr Fixed<double, 2, 2> fixed{{1., 2., 3., 4.}};
@@ -217,16 +223,16 @@ TEST(ReductionContract, EquivalentContiguousSumsUseTheSameBlocks) {
 
 TEST(ReductionContract, MaskedSumsUseContiguousSelectedRuns) {
     // NumPy 2.3.5, float64. Serial accumulation overflows after item three.
-    constexpr Fixed<double, 1, 8> x{{1e308, 0., 1e308, -1e308,
-                                     -1e308, 0., 0., 0.}};
+    constexpr Fixed<double, 1, 8> x{
+        {1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.}};
     constexpr Fixed<bool, 8> all{{1, 1, 1, 1, 1, 1, 1, 1}};
     constexpr Fixed<bool, 1> repeated{{true}};
     static_assert(md::sum(x, last, std::nullopt, 0., all)(0) == 0.);
     EXPECT_EQ(md::sum(x, last, std::nullopt, 0., repeated)(0), 0.);
 
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    const Fixed<double, 10> mixed{{1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.,
-                                   nan, 4.}};
+    const Fixed<double, 10> mixed{
+        {1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0., nan, 4.}};
     const Fixed<bool, 10> use{{1, 1, 1, 1, 1, 1, 1, 1, 0, 1}};
     EXPECT_EQ(md::sum(mixed, 2., use), 6.);
 
@@ -240,9 +246,10 @@ TEST(ReductionContract, MaskedSumsUseContiguousSelectedRuns) {
 
 TEST(ReductionContract, SumsUsePhysicalUnitStride) {
     // NumPy 2.3.5. A singleton axis does not break a contiguous slice.
-    const Fixed<double, 8, 1> col{{1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.}};
-    const Fixed<double, 2, 1, 4> both{{1e308, 0., 1e308, -1e308,
-                                        -1e308, 0., 0., 0.}};
+    const Fixed<double, 8, 1> col{
+        {1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.}};
+    const Fixed<double, 2, 1, 4> both{
+        {1e308, 0., 1e308, -1e308, -1e308, 0., 0., 0.}};
     EXPECT_EQ(md::sum(col, md::axes<0>{})(0), 0.);
     EXPECT_EQ(md::sum(md::transpose(col), last)(0), 0.);
     EXPECT_EQ((md::sum<void, true>(both, md::axes<0, 2>{})(0, 0, 0)), 0.);
@@ -252,8 +259,8 @@ TEST(ReductionContract, SumPreservesOriginalRunsAcrossSnapshots) {
     // NumPy 2.3.5, float64, strided last axis. A C-order snapshot must not
     // change the first result from serial (1) to pairwise (0), or vice versa.
     constexpr auto check = [] {
-        Fixed<double, 8, 2> x{{1e16, 1., 1., 2., -1e16, 3., 1., 4.,
-                               0., 5., 0., 6., 0., 7., 0., 8.}};
+        Fixed<double, 8, 2> x{{1e16, 1., 1., 2., -1e16, 3., 1., 4., 0., 5., 0.,
+                               6., 0., 7., 0., 8.}};
         const auto rows = md::transpose(x);
         const auto direct = md::sum(rows, last);
         Fixed<double, 2> copied{};
@@ -294,8 +301,8 @@ TEST(ReductionContract, SumInnerRunsAndRankZeroInitial) {
         x(1, 1, 4) = 9.;
         const Fixed<bool, 8> all{{1, 1, 1, 1, 1, 1, 1, 1}};
         const auto sum = md::sum(x, md::axes<0, -1>{});
-        const auto kept = md::sum<void, true>(x, md::axes<-1, 0>{},
-                                               std::nullopt, 0., all);
+        const auto kept =
+            md::sum<void, true>(x, md::axes<-1, 0>{}, std::nullopt, 0., all);
         Fixed<double, 2, 2> out{};
         md::mdspan<double, md::dims<0>> initial(&out(0, 1));
         out(0, 1) = 2.;
@@ -333,12 +340,12 @@ TEST(ReductionContract, PairwiseSumUsesFastestPositiveStride) {
 
 TEST(ReductionContract, SumTraversesTransposedReducedAxesInPhysicalOrder) {
     // NumPy 2.3.5, float64, axis=None and axis=(0,-1).
-    constexpr Fixed<double, 2, 4> x{{1e308, -1e308, 0., 0.,
-                                     1e308, -1e308, 0., 0.}};
+    constexpr Fixed<double, 2, 4> x{
+        {1e308, -1e308, 0., 0., 1e308, -1e308, 0., 0.}};
     static_assert(md::sum(md::transpose(x)) == 0.);
     double full = 1.;
-    static_cast<void>(md::sum(md::transpose(x), md::axes<>{},
-                              md::always_copy(full)));
+    static_cast<void>(
+        md::sum(md::transpose(x), md::axes<>{}, md::always_copy(full)));
     EXPECT_EQ(full, 0.);
 
     Fixed<double, 2, 2, 8> a{};
@@ -361,8 +368,8 @@ TEST(ReductionContract, StridedMaskedSumIsInvariantUnderPermutationAndStaging) {
         Fixed<double, 4 * 35> storage{};
         using View = md::mdspan<double, md::extents<std::size_t, 2, 2, 8>,
                                 md::core::stdex::layout_stride>;
-        View x(storage.data(), View::mapping_type{
-                                   {}, std::array{2 * pitch, pitch, step}});
+        View x(storage.data(),
+               View::mapping_type{{}, std::array{2 * pitch, pitch, step}});
         const double initial = rng.integer(-4, 4);
         Fixed<double, 2> expected{{initial, initial}};
         Fixed<bool, 2, 2, 8> mask{};
@@ -389,8 +396,8 @@ TEST(ReductionContract, StridedMaskedSumIsInvariantUnderPermutationAndStaging) {
         const auto use = md::transpose(mask);
         EXPECT_MD_EQ(md::sum(t, axes, std::nullopt, initial, use), expected);
         Fixed<double, 2> copied{};
-        static_cast<void>(md::sum(t, axes, md::always_copy(copied), initial,
-                                  use));
+        static_cast<void>(
+            md::sum(t, axes, md::always_copy(copied), initial, use));
         EXPECT_MD_EQ(copied, expected);
         auto out = md::submdspan(x, 1, 1, std::pair{0, 2});
         static_cast<void>(md::sum(t, axes, out, initial, use));
@@ -403,8 +410,8 @@ TEST(ReductionContract, MaskedPairwiseBlockSpansPadding) {
     // Serial accumulation and independent row sums both overflow.
     constexpr auto check = [] {
         constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-        Fixed<double, 2, 6> storage{{nan, 1e308, 0., 1e308, -1e308, nan,
-                                     -1e308, 0., 0., 0., nan, nan}};
+        Fixed<double, 2, 6> storage{
+            {nan, 1e308, 0., 1e308, -1e308, nan, -1e308, 0., 0., 0., nan, nan}};
         const auto x = md::submdspan(storage, md::full_extent, std::pair{0, 5});
         const Fixed<bool, 2, 5> mask{{0, 1, 1, 1, 1, 1, 1, 1, 1, 0}};
         return md::sum(x, 4., mask) == 4.;
@@ -450,11 +457,11 @@ TEST(ReductionContract, MaskAndInputGapsUseOriginalStrides) {
         const auto step = static_cast<std::size_t>(rng.integer(1, 4));
         const auto pitch = 3 * step + rng.integer(0, 4);
         const auto rows = static_cast<std::size_t>(rng.integer(2, 3));
-        using View = md::mdspan<double, md::dims<2>,
-                                md::core::stdex::layout_stride>;
+        using View =
+            md::mdspan<double, md::dims<2>, md::core::stdex::layout_stride>;
         Fixed<double, 48> storage{};
-        View x(storage.data(), View::mapping_type{
-                                   md::dims<2>{rows, 3}, std::array{pitch, step}});
+        View x(storage.data(), View::mapping_type{md::dims<2>{rows, 3},
+                                                  std::array{pitch, step}});
         x(0, 0) = 1e16;
         x(1, 0) = -1e16;
         x(1, 1) = x(1, 2) = 1.;
@@ -466,8 +473,8 @@ TEST(ReductionContract, MaskAndInputGapsUseOriginalStrides) {
         auto padded = md::full<double>(md::dims<2>{rows, 4}, 1.);
         auto mask = md::submdspan(padded, md::full_extent, std::pair{0, 3});
         double copied{};
-        static_cast<void>(md::sum(x, md::axes<>{}, md::always_copy(copied),
-                                  0., mask));
+        static_cast<void>(
+            md::sum(x, md::axes<>{}, md::always_copy(copied), 0., mask));
         EXPECT_EQ(copied, expected);
         static_cast<void>(md::sum(x, md::axes<>{}, mask(1, 1), 0., mask));
         EXPECT_EQ(mask(1, 1), expected);
@@ -513,8 +520,8 @@ TEST(ReductionContract, ConflictingMaskStridesRetainCOrder) {
     md_test::for_cases(0x535641u, 32, [](auto &rng) {
         const bool extreme = rng.integer(0, 1) != 0;
         const double a = extreme ? 1e308 : 1e16;
-        Fixed<double, 2, 2, 2> x{{a, 0., extreme ? a : 1., 0.,
-                                   -a, 0., extreme ? -a : 1., 0.}};
+        Fixed<double, 2, 2, 2> x{
+            {a, 0., extreme ? a : 1., 0., -a, 0., extreme ? -a : 1., 0.}};
         const auto t = md::transpose<1, 0, 2>(x);
         Fixed<bool, 2, 2, 2> mask{};
         Fixed<double, 2> expected{{extreme ? 0. : 2., 0.}};
@@ -607,9 +614,12 @@ TEST(ReductionContract, RestartBufferedSumsAtOuterPlanes) {
     // longer than 8192 elements also has an internal buffer boundary.
     const auto check = [](std::size_t n, std::size_t pad, double unit) {
         md::tensor<double, md::dims<3>> dense(2, n, 2), storage(2, n + pad, 3);
-        using View = md::mdspan<double, md::dims<3>, md::core::stdex::layout_stride>;
-        const View padded(storage.data(), View::mapping_type{
-            md::dims<3>{2, n, 2}, std::array<std::size_t, 3>{3 * (n + pad), 3, 1}});
+        using View =
+            md::mdspan<double, md::dims<3>, md::core::stdex::layout_stride>;
+        const View padded(storage.data(),
+                          View::mapping_type{
+                              md::dims<3>{2, n, 2},
+                              std::array<std::size_t, 3>{3 * (n + pad), 3, 1}});
         const auto mask = md::full<bool>(md::dims<3>{1, n, 1}, true);
         const auto joined = md::full<bool>(md::dims<3>{2, n, 1}, true);
         for (bool extreme : {false, true}) {
@@ -629,20 +639,22 @@ TEST(ReductionContract, RestartBufferedSumsAtOuterPlanes) {
             EXPECT_EQ(md::sum(padded), expected);
             EXPECT_EQ(md::sum(md::transpose(padded)), expected);
             double out{};
-            static_cast<void>(md::sum(dense, md::axes<>{}, md::always_copy(out),
-                                      0., mask));
+            static_cast<void>(
+                md::sum(dense, md::axes<>{}, md::always_copy(out), 0., mask));
             EXPECT_EQ(out, expected);
             static_cast<void>(md::sum(padded, md::axes<>{}, padded(0, 0, 0)));
             EXPECT_EQ(padded(0, 0, 0), expected);
             // The outer mask axis is now contiguous with the middle one.
-            const double ref = extreme ? std::numeric_limits<double>::quiet_NaN() : 0.;
+            const double ref =
+                extreme ? std::numeric_limits<double>::quiet_NaN() : 0.;
             EXPECT_MD_EQ_NAN(md::sum(dense, 0., joined), ref);
         }
     };
     check(3072, 1, 1.);
     check(5000, 1, 1.);
     md_test::for_cases(0x535644u, 24, [&](auto &rng) {
-        constexpr std::array widths{2049, 2300, 2731, 3500, 4095, 4097, 4800, 5500};
+        constexpr std::array widths{2049, 2300, 2731, 3500,
+                                    4095, 4097, 4800, 5500};
         const auto n = widths[rng.integer(0, 7)];
         const auto pad = rng.integer(1, 5);
         check(n, pad, rng.integer(0, 1) ? 1. : -1.);
@@ -677,7 +689,8 @@ template <typename T> struct SumReader {
     using data_handle_type = const T *;
     int *reads = nullptr;
     constexpr T access(const T *p, std::size_t i) const {
-        if (reads) ++*reads;
+        if (reads)
+            ++*reads;
         return p[i];
     }
     constexpr const T *offset(const T *p, std::size_t i) const { return p + i; }
@@ -691,7 +704,7 @@ TEST(ReductionContract, SumKeepsRowOrderForTensorSeedsAndAccessors) {
     using Input = md::mdspan<const double, E, L, SumReader<double>>;
     using Mask = md::mdspan<const bool, E, L, SumReader<bool>>;
     constexpr Fixed<double, 2, 8> a{{1e308, 0, 1e308, -1e308, -1e308, 0, 0, 0,
-                                    1e16, 0, 1, 1, -1e16, 0, 0, 0}};
+                                     1e16, 0, 1, 1, -1e16, 0, 0, 0}};
     constexpr auto sums = md::sum(a, last, std::nullopt, Fixed<double, 2>{});
     static_assert(sums(0) == 0. && sums(1) == 2.);
     const auto mask = md::full<bool>(E{}, true);
@@ -701,8 +714,8 @@ TEST(ReductionContract, SumKeepsRowOrderForTensorSeedsAndAccessors) {
     md_test::for_cases(0x91d3u, 32, [&](auto &rng) {
         const double x = rng.integer(-12, 12), y = rng.integer(-12, 12);
         const Fixed<double, 2, 1> seed{{x, y}};
-        const auto kept = md::sum<void, true>(Input(a.data()), last,
-                                               std::nullopt, seed, use);
+        const auto kept =
+            md::sum<void, true>(Input(a.data()), last, std::nullopt, seed, use);
         EXPECT_EQ(kept(0, 0), x);
         EXPECT_EQ(kept(1, 0), y + 2);
 
@@ -732,7 +745,8 @@ TEST(ReductionContract, SumKeepsRowOrderForTensorSeedsAndAccessors) {
     EXPECT_EQ(out(0), 0.);
 }
 
-TEST(ReductionContract, MaskPrecedesAccessorInValidationSnapshotsAndReductions) {
+TEST(ReductionContract,
+     MaskPrecedesAccessorInValidationSnapshotsAndReductions) {
     using E = md::extents<std::size_t, 2, 2>;
     using L = md::core::stdex::layout_right;
     constexpr auto check = []<md::core::AliasMode mode>() {
@@ -744,7 +758,8 @@ TEST(ReductionContract, MaskPrecedesAccessorInValidationSnapshotsAndReductions) 
         Fixed<int, 2> out{};
         static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
             a, last, out, 0, mask));
-        if (reads != 2 || out(0) != 1 || out(1) != 3) return false;
+        if (reads != 2 || out(0) != 1 || out(1) != 3)
+            return false;
 
         // No read is allowed in either the integer cast preflight or the sum.
         reads = 0;
@@ -753,11 +768,13 @@ TEST(ReductionContract, MaskPrecedesAccessorInValidationSnapshotsAndReductions) 
             values, L::mapping<E>{}, SumReader<double>{&reads});
         static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
             b, last, out, 7, false));
-        if (reads || out(0) != 7 || out(1) != 7) return false;
+        if (reads || out(0) != 7 || out(1) != 7)
+            return false;
         const auto scalar = md::submdspan(b, 0, 0);
-        const auto r = md::sum<void, md::Backend::NATIVE, mode>(scalar, 8., false);
-        return r == 8. && md::min(a, 9, false) == 9 &&
-               md::all(a, false) && !md::any(a, false) && reads == 0;
+        const auto r =
+            md::sum<void, md::Backend::NATIVE, mode>(scalar, 8., false);
+        return r == 8. && md::min(a, 9, false) == 9 && md::all(a, false) &&
+               !md::any(a, false) && reads == 0;
     };
     using enum md::core::AliasMode;
     static_assert(check.template operator()<ALWAYS_COPY>());
@@ -788,8 +805,9 @@ struct SumProxy {
 
 TEST(ReductionContract, SumReadsNoncopyableProxyValues) {
     using View = md::mdspan<const double, md::extents<std::size_t, 2, 2>,
-                             md::core::stdex::layout_right, SumProxy>;
-    const SumEntry values[]{SumEntry(1.5), SumEntry(2.), SumEntry(3.), SumEntry(4.)};
+                            md::core::stdex::layout_right, SumProxy>;
+    const SumEntry values[]{SumEntry(1.5), SumEntry(2.), SumEntry(3.),
+                            SumEntry(4.)};
     const View input(values);
     EXPECT_EQ(md::sum(input), 10.5);
     EXPECT_EQ(md::sum<int>(input), 10);
@@ -797,7 +815,7 @@ TEST(ReductionContract, SumReadsNoncopyableProxyValues) {
 
 TEST(ReductionContract, LogicalReductionsReadNoncopyableProxyValues) {
     using View = md::mdspan<const double, md::extents<std::size_t, 3, 2>,
-                             md::core::stdex::layout_right, SumProxy>;
+                            md::core::stdex::layout_right, SumProxy>;
     const SumEntry values[]{SumEntry(.5), SumEntry(0.), SumEntry(0.),
                             SumEntry(0.), SumEntry(2.), SumEntry(-3.)};
     const View input(values);
@@ -810,11 +828,11 @@ TEST(ReductionContract, LogicalReductionsReadNoncopyableProxyValues) {
     const Fixed<bool, 3, 2> mask{{true, false, true, true, false, false}};
     const auto check = [&]<md::core::AliasMode mode>() {
         Fixed<bool, 3> out{};
-        static_cast<void>(md::all<false, md::Backend::NATIVE, mode>(
-            input, last, out, mask));
+        static_cast<void>(
+            md::all<false, md::Backend::NATIVE, mode>(input, last, out, mask));
         EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, true}}));
-        static_cast<void>(md::any<false, md::Backend::NATIVE, mode>(
-            input, last, out, mask));
+        static_cast<void>(
+            md::any<false, md::Backend::NATIVE, mode>(input, last, out, mask));
         EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, false}}));
     };
     using enum md::core::AliasMode;
@@ -825,9 +843,10 @@ TEST(ReductionContract, LogicalReductionsReadNoncopyableProxyValues) {
 
 TEST(ReductionContract, NanExtremaConvertProxyBeforeCheckingNan) {
     using View = md::mdspan<const double, md::extents<std::size_t, 2, 2>,
-                             md::core::stdex::layout_right, SumProxy>;
+                            md::core::stdex::layout_right, SumProxy>;
     const auto nan = std::numeric_limits<double>::quiet_NaN();
-    const SumEntry values[]{SumEntry(nan), SumEntry(2.5), SumEntry(3.), SumEntry(4.)};
+    const SumEntry values[]{SumEntry(nan), SumEntry(2.5), SumEntry(3.),
+                            SumEntry(4.)};
     const View input(values);
     EXPECT_EQ(md::nanmin(input), 2.5);
     EXPECT_EQ(md::nanmax(input), 4.);

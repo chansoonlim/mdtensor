@@ -155,11 +155,14 @@ TEST(mdarray, BorrowedValuesPreserveArgumentOrder) {
         // A mutable span lvalue still prefers shape first. Two exact
         // spans also retain shape first, even with braced storage.
         const auto correct = [&](const Array &a) {
-            return a.extent(0) == 2 && a.extent(1) == 1 && a.data() == data.data();
+            return a.extent(0) == 2 && a.extent(1) == 1 &&
+                   a.data() == data.data();
         };
-        return correct(Array(values, shape)) && correct(Array(Span(data), shape)) &&
+        return correct(Array(values, shape)) &&
+               correct(Array(Span(data), shape)) &&
                correct(Array(shape, values)) && correct(Array(axes, data)) &&
-               correct(Array(values, axes)) && correct(Array(Span(shape), values)) &&
+               correct(Array(values, axes)) &&
+               correct(Array(Span(shape), values)) &&
                correct(Array({values}, Span(shape)));
     }());
 

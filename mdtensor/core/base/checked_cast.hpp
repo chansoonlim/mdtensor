@@ -23,9 +23,10 @@ template <std::floating_point F>
 [[nodiscard]] constexpr bool is_finite_value(F value) noexcept {
     using limits = std::numeric_limits<F>;
     if constexpr (limits::is_iec559 && (sizeof(F) == 4 || sizeof(F) == 8)) {
-        // Fast-math can discard floating-point comparisons with NaN or infinity.
-        using bits_t = std::conditional_t<sizeof(F) == 4, std::uint32_t,
-                                          std::uint64_t>;
+        // Fast-math can discard floating-point comparisons with NaN or
+        // infinity.
+        using bits_t =
+            std::conditional_t<sizeof(F) == 4, std::uint32_t, std::uint64_t>;
         constexpr bits_t exponent =
             sizeof(F) == 4 ? 0x7f800000u : 0x7ff0000000000000ull;
         return (std::bit_cast<bits_t>(value) & exponent) != exponent;

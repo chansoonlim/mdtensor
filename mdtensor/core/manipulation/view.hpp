@@ -14,9 +14,9 @@
 namespace mdtensor::core::detail {
 
 template <mdspan_c View, extents_c Shape>
-[[nodiscard]] constexpr auto remap_strides(
-    const View &view, const Shape &shape,
-    std::array<typename Shape::index_type, Shape::rank()> strides) {
+[[nodiscard]] constexpr auto
+remap_strides(const View &view, const Shape &shape,
+              std::array<typename Shape::index_type, Shape::rank()> strides) {
     // A permutation or singleton insertion must retain any repeated axes.
     using layout_t = std::conditional_t<
         std::same_as<typename View::layout_type, layout_broadcast>,

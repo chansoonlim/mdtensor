@@ -29,7 +29,8 @@ namespace detail {
 template <class Calc, class A, class B, class C>
 constexpr void matmul_row(const A &a, const B &b, const C &out,
                           typename C::index_type i) {
-    if constexpr (core::detail::direct_view<A> && core::detail::direct_view<B>) {
+    if constexpr (core::detail::direct_view<A> &&
+                  core::detail::direct_view<B>) {
         const auto *x = a.data_handle();
         const auto *y = b.data_handle();
         const std::size_t row = std::size_t(i) * a.stride(0);
@@ -43,8 +44,7 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
     } else {
         for (typename C::index_type j = 0; j < out.extent(1); ++j) {
             out(i, j) = contract<Calc>(
-                a.extent(1),
-                [&](auto k) -> decltype(auto) { return a(i, k); },
+                a.extent(1), [&](auto k) -> decltype(auto) { return a(i, k); },
                 [&](auto k) -> decltype(auto) { return b(k, j); });
         }
     }
@@ -56,12 +56,14 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
 // Estimate work in scalar products, saturating before multiplication.
 template <core::Backend backend, class C>
 [[nodiscard]] bool parallel_matmul(std::size_t n, const C &out) {
-    if (!n || out.empty() || !out.is_unique()) return false;
+    if (!n || out.empty() || !out.is_unique())
+        return false;
     const auto count = core::extents_size(out.extents());
     const auto cols = static_cast<std::size_t>(out.extent(C::rank() - 1));
-    if (count <= cols) return false;
-    const auto rows = C::rank() == 2 ? static_cast<std::size_t>(out.extent(0))
-                                     : count / cols;
+    if (count <= cols)
+        return false;
+    const auto rows =
+        C::rank() == 2 ? static_cast<std::size_t>(out.extent(0)) : count / cols;
     constexpr auto max = std::numeric_limits<std::size_t>::max();
     const auto work = count > max / n ? max : count * n;
     if constexpr (backend == core::Backend::AUTO) {
@@ -161,25 +163,27 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                        backend == core::Backend::OPENMP) &&
                       core::detail::direct_view<decltype(in1_mds)> &&
                       core::detail::direct_view<decltype(in2_mds)> &&
-                      core::detail::direct_view<decltype(core::to_mdspan(out_md))>) {
+                      core::detail::direct_view<decltype(core::to_mdspan(
+                          out_md))>) {
             if (!std::is_constant_evaluated() &&
                 detail::parallel_matmul<backend>(uin1_exts.extent(1),
-                                                  core::to_mdspan(out_md))) {
+                                                 core::to_mdspan(out_md))) {
                 // Use the full output rank before reference capture. Stage
                 // aliases before partitioning independent batches and rows.
                 using result_type = std::remove_cvref_t<decltype(out_md)>;
-                const auto split = [&]<std::size_t Axes>(
-                    std::size_t begin, std::size_t end, const auto &a,
-                    const auto &b, const auto &dst) {
-                    if constexpr (Axes > 1) {
-                        core::detail::batch_range<Axes - 1>(
-                            product, begin, end, a, b, dst);
-                    } else {
-                        for (auto i = begin; i < end; ++i) {
-                            detail::matmul_row<calc_t>(a, b, dst, i);
+                const auto split =
+                    [&]<std::size_t Axes>(std::size_t begin, std::size_t end,
+                                          const auto &a, const auto &b,
+                                          const auto &dst) {
+                        if constexpr (Axes > 1) {
+                            core::detail::batch_range<Axes - 1>(product, begin,
+                                                                end, a, b, dst);
+                        } else {
+                            for (auto i = begin; i < end; ++i) {
+                                detail::matmul_row<calc_t>(a, b, dst, i);
+                            }
                         }
-                    }
-                };
+                    };
                 const auto staged = [&](auto &&...args) {
                     const auto views = core::broadcast(ranks, flags, args...);
                     const auto &items = std::get<0>(views);
@@ -192,8 +196,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                 return out_md;
             }
         }
-        constexpr auto fallback = backend == core::Backend::OPENMP
-                                      ? core::Backend::NATIVE : backend;
+        constexpr auto fallback =
+            backend == core::Backend::OPENMP ? core::Backend::NATIVE : backend;
 #else
         constexpr auto fallback = backend;
 #endif

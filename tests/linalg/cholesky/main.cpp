@@ -70,10 +70,10 @@ TEST(Cholesky, IntegerInputsReconstructBothTriangles) {
     constexpr auto lower = md::linalg::cholesky(a);
     constexpr auto upper = md::linalg::cholesky<int>(a, true);
     static_assert(lower.second && upper.second);
-    static_assert(std::is_same_v<typename decltype(lower.first)::value_type,
-                                 double>);
-    static_assert(std::is_same_v<typename decltype(upper.first)::value_type,
-                                 double>);
+    static_assert(
+        std::is_same_v<typename decltype(lower.first)::value_type, double>);
+    static_assert(
+        std::is_same_v<typename decltype(upper.first)::value_type, double>);
     static_assert(lower.first(0, 1) == 0 && upper.first(1, 0) == 0);
     STATIC_ASSERT_MD_EQ(upper.first, md::transpose(lower.first));
     STATIC_ASSERT_MD_NEAR(
@@ -92,8 +92,8 @@ TEST(Cholesky, BatchValidityUsesFloatingPivots) {
         const auto [factors, valid] = md::linalg::cholesky(a, upper);
         ASSERT_MD_EQ(valid, expected);
         for (std::size_t i = 0; i < 2; ++i) {
-            const auto f = md::submdspan(factors, i, md::full_extent,
-                                         md::full_extent);
+            const auto f =
+                md::submdspan(factors, i, md::full_extent, md::full_extent);
             const auto t = md::transpose(f);
             const auto original =
                 md::submdspan(a, i, md::full_extent, md::full_extent);
@@ -146,8 +146,11 @@ TEST(Cholesky, FloatPivotsNearZeroUseOriginalTriangle) {
 
 TEST(Cholesky, FloatPreservesBatchValidityAndStoragePrecision) {
     using Batch = md::tensor<float, md::dims<3>>;
-    const Batch a{{5.f, 3.f, 3.f, 1.8f, 2.f, 3.f, 3.f, 4.5f + 0x1p-21f,
-                   2.f, 3.f, 3.f, 4.5f}, 3, 2, 2};
+    const Batch a{{5.f, 3.f, 3.f, 1.8f, 2.f, 3.f, 3.f, 4.5f + 0x1p-21f, 2.f,
+                   3.f, 3.f, 4.5f},
+                  3,
+                  2,
+                  2};
     md::tensor<double, md::dims<3>> wider(3, 2, 2);
     const auto [ref, ok] = md::linalg::cholesky(a);
     const auto [view, valid] = md::linalg::cholesky(a, false, wider);
@@ -167,8 +170,8 @@ TEST(Cholesky, FloatLeadingFactorsControlTheLastPivot) {
     static_assert(!md::linalg::cholesky(neg).second);
     constexpr auto ref = md::linalg::cholesky(pos);
     static_assert(ref.second && ref.first(2, 2) > 0.f);
-    static_assert(std::is_same_v<typename decltype(ref.first)::value_type,
-                                 float>);
+    static_assert(
+        std::is_same_v<typename decltype(ref.first)::value_type, float>);
 
     for (bool upper : {false, true}) {
         Matrix a = pos;
@@ -182,7 +185,10 @@ TEST(Cholesky, FloatLeadingFactorsControlTheLastPivot) {
         const md::tensor<float, md::dims<3>> batch{
             {5, 3, 0, 3, 2, 1, 0, 1, 5.f - 0x1p-21f,
              2, 3, 1, 3, 5, 0, 1, 0, 5.f + 0x1p-21f,
-             2, 3, 1, 3, 5, 0, 1, 0, 5.f}, 3, 3, 3};
+             2, 3, 1, 3, 5, 0, 1, 0, 5.f},
+            3,
+            3,
+            3};
         const auto [f, ok] = md::linalg::cholesky(batch, upper);
         EXPECT_FALSE(ok(0));
         ASSERT_TRUE(ok(1));
@@ -198,10 +204,10 @@ TEST(Cholesky, FloatSchurUpdatesPreserveSmallLeadingMinors) {
     using Shape = md::extents<std::size_t, 3, 3>;
     using Matrix = md::tensor<float, Shape>;
     constexpr Matrix singular{{10, 7, 3, 7, 5, 1, 3, 1, 13}};
-    constexpr Matrix neg{{18770, 18907, 0, 18907, 19045, 1,
-                          0, 1, 18770.f - 0x1p-9f}};
-    constexpr Matrix pos{{21317, 21463, 0, 21463, 21610, 1,
-                          0, 1, 21317.f + 0x1p-9f}};
+    constexpr Matrix neg{
+        {18770, 18907, 0, 18907, 19045, 1, 0, 1, 18770.f - 0x1p-9f}};
+    constexpr Matrix pos{
+        {21317, 21463, 0, 21463, 21610, 1, 0, 1, 21317.f + 0x1p-9f}};
     static_assert(!md::linalg::cholesky(singular).second);
     static_assert(!md::linalg::cholesky(neg, true).second);
     constexpr auto ref = md::linalg::cholesky(pos);
@@ -224,8 +230,8 @@ TEST(Cholesky, FloatSchurUpdatesPreserveSmallLeadingMinors) {
 TEST(Cholesky, FloatRejectsAmplifiedRoundoffAfterElimination) {
     // NumPy 2.3.5 float32. The null vector is (-24,-43,-28,1).
     using Matrix = md::tensor<float, md::extents<std::size_t, 4, 4>>;
-    constexpr Matrix singular{{10, -3, -4, -1, -3, 5, -5, 3,
-                               -4, -5, 11, -3, -1, 3, -3, 21}};
+    constexpr Matrix singular{
+        {10, -3, -4, -1, -3, 5, -5, 3, -4, -5, 11, -3, -1, 3, -3, 21}};
     static_assert(!md::linalg::cholesky(singular).second);
     for (bool upper : {false, true}) {
         md::tensor<float, md::dims<2>> a(4, 4);
@@ -274,8 +280,8 @@ TEST(Cholesky, FloatSmallMinorAfterExactElimination) {
     // NumPy 2.3.5 float32 agrees on validity. Eliminating column zero
     // exactly leaves leading minors 6401, 1 and 2^-11.
     using Matrix = md::tensor<float, md::extents<std::size_t, 4, 4>>;
-    constexpr Matrix pos{{1, 1, 0, 0, 1, 6402, 6481, 0,
-                          0, 6481, 6562, 1, 0, 0, 1, 6401 + 0x1p-11f}};
+    constexpr Matrix pos{{1, 1, 0, 0, 1, 6402, 6481, 0, 0, 6481, 6562, 1, 0, 0,
+                          1, 6401 + 0x1p-11f}};
     constexpr auto ref = md::linalg::cholesky(pos, true);
     static_assert(ref.second && ref.first(3, 3) == 0.022097087f);
     for (bool upper : {false, true}) {
@@ -294,8 +300,8 @@ TEST(Cholesky, SensitiveGramReconstructsEachSelectedEntry) {
     // The leading 2x2 determinant is one, so adding delta to A(2,2)
     // makes the final pivot exactly delta, independent of conditioning.
     using Shape = md::extents<std::size_t, 3, 3>;
-    constexpr md::tensor<int, Shape> singular{{
-        4447882, 4449991, 1, 4449991, 4452101, 1, 1, 1, 1}};
+    constexpr md::tensor<int, Shape> singular{
+        {4447882, 4449991, 1, 4449991, 4452101, 1, 1, 1, 1}};
     static_assert(!md::linalg::cholesky(singular, true).second);
 
     const auto check = [](int n) {
@@ -335,9 +341,8 @@ TEST(Cholesky, SensitiveGramReconstructsEachSelectedEntry) {
         }
     };
     check(2109);
-    md_test::for_cases(0x2109u, 64, [&](auto &rng) {
-        check(rng.integer(1000, 4000));
-    });
+    md_test::for_cases(0x2109u, 64,
+                       [&](auto &rng) { check(rng.integer(1000, 4000)); });
 }
 
 TEST(Cholesky, IndependentBlocksPreserveValidity) {
@@ -348,8 +353,8 @@ TEST(Cholesky, IndependentBlocksPreserveValidity) {
         const float x = n * n + 1, y = x + n, z = y + n + 1;
         const float ulp = std::nextafter(x, 2 * x) - x;
         for (int step : {-1, 0, 1}) {
-            const md::tensor<float, md::extents<std::size_t, 3, 3>> c{{
-                x, y, 0, y, z, 1, 0, 1, x + step * ulp}};
+            const md::tensor<float, md::extents<std::size_t, 3, 3>> c{
+                {x, y, 0, y, z, 1, 0, 1, x + step * ulp}};
             for (bool upper : {false, true}) {
                 const auto [f, ok] = md::linalg::cholesky(c, upper);
                 ASSERT_EQ(static_cast<bool>(ok), step > 0);
@@ -373,7 +378,8 @@ TEST(Cholesky, IndependentBlocksPreserveValidity) {
                     const auto [factor, valid] = md::linalg::cholesky(a, upper);
                     ASSERT_EQ(static_cast<bool>(valid), step > 0);
                     if (valid) {
-                        EXPECT_FLOAT_EQ(factor(offset + 2, offset + 2), f(2, 2));
+                        EXPECT_FLOAT_EQ(factor(offset + 2, offset + 2),
+                                        f(2, 2));
                     }
                 }
             }
@@ -420,9 +426,9 @@ TEST(Cholesky, PropagatesPivotErrorsThroughBidiagonalChains) {
     // NumPy 2.3.5 rejects all three float32 cases at k=256. Use D.back()
     // as the exact Schur complement, including for its positive neighbor.
     using Shape = md::extents<std::size_t, 5, 5>;
-    constexpr md::tensor<float, Shape> singular{{
-        91, 23296, 0, 0, 0, 23296, 5963779, 768, 0, 0, 0, 768, 196611,
-        768, 0, 0, 0, 768, 196611, 768, 0, 0, 0, 768, 196608}};
+    constexpr md::tensor<float, Shape> singular{
+        {91,  23296, 0, 0, 0,   23296,  5963779, 768, 0, 0, 0,   768,   196611,
+         768, 0,     0, 0, 768, 196611, 768,     0,   0, 0, 768, 196608}};
     static_assert(!md::linalg::cholesky(singular).second);
     static_assert([=] {
         auto a = singular;
@@ -518,8 +524,8 @@ TEST(Cholesky, EquilibrationPreservesRepresentableCrossTerms) {
     // NumPy 2.3.5 float64. The last pivot forces a retry, and dividing
     // the first cross term by the large row scale alone underflows.
     using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
-    constexpr Matrix a{{0x1p-1000, 0x1p-600, 0, 0x1p-600, 0x1p1000,
-                        0x1p500, 0, 0x1p500, 1 + 0x1p-40}};
+    constexpr Matrix a{{0x1p-1000, 0x1p-600, 0, 0x1p-600, 0x1p1000, 0x1p500, 0,
+                        0x1p500, 1 + 0x1p-40}};
     constexpr auto ref = md::linalg::cholesky(a);
     static_assert(ref.second && ref.first(1, 0) == 0x1p-100);
     const auto check = [](int exponent, double cross) {
@@ -690,7 +696,8 @@ TEST(Cholesky, ScalingPreservesSubnormalIntermediates) {
         return a;
     };
     constexpr auto f = md::linalg::cholesky(make(0x1p500, 0x1p-575));
-    static_assert(f.second && f.first(3, 2) == 0x1p-1049 && f.first(4, 3) == -0.5);
+    static_assert(f.second && f.first(3, 2) == 0x1p-1049 &&
+                  f.first(4, 3) == -0.5);
     const auto check = [&](int e, double sign) {
         const double scale = std::ldexp(1., e);
         for (bool upper : {false, true}) {
@@ -704,9 +711,9 @@ TEST(Cholesky, ScalingPreservesSubnormalIntermediates) {
             }
             // The same exponent gap can occur in a Schur update.
             const double cross = sign * 0x1p-575;
-            const md::tensor<double, md::extents<std::size_t, 3, 3>> b{{
-                1, cross, scale, cross, scale * scale, 0, scale, 0,
-                scale * scale * 0x1.0000000000001p0}};
+            const md::tensor<double, md::extents<std::size_t, 3, 3>> b{
+                {1, cross, scale, cross, scale * scale, 0, scale, 0,
+                 scale * scale * 0x1.0000000000001p0}};
             const auto [g, valid] = md::linalg::cholesky(b, upper);
             ASSERT_TRUE(valid);
             EXPECT_EQ(upper ? g(1, 2) : g(2, 1), -cross);
@@ -725,8 +732,8 @@ TEST(Cholesky, ExactQuotientAfterTwoComponentProduct) {
     // exactly k^2. Check both nonpositive neighbors of the last pivot.
     using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
     const auto make = [](double k, double last) {
-        return Matrix{{9, 3 * k, 0, 3 * k, k * k + 9, 3 * k,
-                       0, 3 * k, k * k + last}};
+        return Matrix{
+            {9, 3 * k, 0, 3 * k, k * k + 9, 3 * k, 0, 3 * k, k * k + last}};
     };
     constexpr auto ref = md::linalg::cholesky(make(0x1p26 - 1, 9), true);
     static_assert(ref.second && ref.first(2, 2) == 3);
@@ -770,8 +777,8 @@ TEST(Cholesky, FinitePivotAfterOverflowingSquare) {
     // sqrt(1 + 2^-52) rounds to 1, so squaring the first off-diagonal
     // would overflow. The exact last pivot is (2^971 - 2^919)/(1+2^-52).
     using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
-    constexpr Matrix a{{1 + 0x1p-52, 0x1p512, 0x1p512,
-                        std::numeric_limits<double>::max()}};
+    constexpr Matrix a{
+        {1 + 0x1p-52, 0x1p512, 0x1p512, std::numeric_limits<double>::max()}};
     constexpr auto upper = md::linalg::cholesky(a, true);
     static_assert(upper.second && upper.first(1, 1) > 0x1p485 &&
                   upper.first(1, 1) < 0x1p486);
@@ -796,9 +803,10 @@ TEST(Cholesky, CancellationInFiniteOffDiagonalUpdate) {
     const auto make = [](double scale, double sign) {
         const double t = -0x1p-55 * sign;
         const double v = (1 - e) * sign;
-        Matrix a{{1, 0, 1 + e, v, 0, 1, 1, -sign,
-                  1 + e, 1, 3 + 2 * e, t, v, -sign, t, 3 - 2 * e}};
-        for (auto &x : a.container()) x *= scale;
+        Matrix a{{1, 0, 1 + e, v, 0, 1, 1, -sign, 1 + e, 1, 3 + 2 * e, t, v,
+                  -sign, t, 3 - 2 * e}};
+        for (auto &x : a.container())
+            x *= scale;
         return a;
     };
     constexpr auto lower = md::linalg::cholesky(make(0x1p110, 1.));
@@ -826,9 +834,7 @@ struct CountingReader {
         ++*reads;
         return p[i];
     }
-    const double *offset(const double *p, std::size_t i) const {
-        return p + i;
-    }
+    const double *offset(const double *p, std::size_t i) const { return p + i; }
 };
 } // namespace
 
@@ -838,15 +844,16 @@ TEST(Cholesky, HarmlessSmallFactorKeepsOnePass) {
     // A(2,1) and A(3,1) cancel exactly in the first update. The
     // selected triangle should be read once, including these zeros.
     for (double x : {.125, 0x1p-511, 0x1p-512, 0x1p-600}) {
-        const double a[]{1, x, .125, .125, x, 1, x / 8, x / 8,
-                         .125, x / 8, 1, .125, .125, x / 8, .125, 1};
+        const double a[]{1,    x,     .125, .125, x,    1,     x / 8, x / 8,
+                         .125, x / 8, 1,    .125, .125, x / 8, .125,  1};
         for (bool upper : {false, true}) {
             int reads = 0;
             const md::mdspan<const double, E, L, CountingReader> input(
                 a, L::mapping<E>{}, CountingReader{&reads});
-            const auto [f, ok] = md::linalg::cholesky<
-                void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
-                input, upper);
+            const auto [f, ok] =
+                md::linalg::cholesky<void, md::core::Backend::NATIVE,
+                                     md::core::AliasMode::NO_ALIAS>(input,
+                                                                    upper);
             ASSERT_TRUE(ok);
             EXPECT_EQ(upper ? f(0, 1) : f(1, 0), x);
             EXPECT_EQ(upper ? f(1, 2) : f(2, 1), 0.);
@@ -875,8 +882,8 @@ TEST(Cholesky, RecomputeCancellationFromOriginalColumn) {
             EXPECT_DOUBLE_EQ(upper ? f(1, 2) : f(2, 1), std::sqrt(2. / 3.));
         }
         // 5*1/5 is exactly one, despite the irrational first pivot root.
-        const md::tensor<double, md::extents<std::size_t, 3, 3>> a{{
-            5, 1, 5, 1, 5, 1, 5, 1, 10}};
+        const md::tensor<double, md::extents<std::size_t, 3, 3>> a{
+            {5, 1, 5, 1, 5, 1, 5, 1, 10}};
         const auto [f, ok] = md::linalg::cholesky(a, upper);
         ASSERT_TRUE(ok);
         EXPECT_EQ(upper ? f(1, 2) : f(2, 1), 0.);
@@ -915,8 +922,8 @@ TEST(Cholesky, PreserveSmallTermsAcrossOpposingUpdates) {
     // update x*x. Both residuals must survive the scaled LDL retry.
     constexpr double s = 0x1p512, d = 0x1.0000000000001p512, b = s / 4;
     constexpr double t = 0x1p256, x = 0x1p128;
-    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{{
-        d, 0, b, b, 0, d, b, -b, b, b, s, t, b, -b, t, s}};
+    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{
+        {d, 0, b, b, 0, d, b, -b, b, b, s, t, b, -b, t, s}};
     constexpr auto lower = md::linalg::cholesky(a);
     static_assert(lower.second && lower.first(3, 2) > 1.06904 &&
                   lower.first(3, 2) < 1.06905);
@@ -928,9 +935,11 @@ TEST(Cholesky, PreserveSmallTermsAcrossOpposingUpdates) {
         EXPECT_DOUBLE_EQ(upper ? f(2, 3) : f(3, 2), want);
         EXPECT_EQ(upper ? f(3, 2) : f(2, 3), 0.);
 
-        md::tensor<double, md::dims<2>> c{{
-            d, 0, 0, b, b, 0, 1, 0, x, x, 0, 0, d, b, -b,
-            b, x, b, s, 0, b, x, -b, 0, s}, 5, 5};
+        md::tensor<double, md::dims<2>> c{{d, 0, 0, b, b,  0,  1, 0, x,
+                                           x, 0, 0, d, b,  -b, b, x, b,
+                                           s, 0, b, x, -b, 0,  s},
+                                          5,
+                                          5};
         const auto [g, valid] = md::linalg::cholesky(c, upper);
         ASSERT_TRUE(valid);
         EXPECT_DOUBLE_EQ(upper ? g(3, 4) : g(4, 3), -want);
@@ -942,16 +951,18 @@ TEST(Cholesky, IndependentPivotKeepsOnePassAtEitherOffset) {
     using L = md::core::stdex::layout_right;
     for (int p : {0, 1}) {
         md::tensor<double, E> a{};
-        for (int i = 0; i < 4; ++i) a(i, i) = 1.;
+        for (int i = 0; i < 4; ++i)
+            a(i, i) = 1.;
         a(p, p + 1) = a(p + 1, p) = a(p, p + 2) = a(p + 2, p) = .25;
         a(p + 1, p + 2) = a(p + 2, p + 1) = .0625;
         for (bool upper : {false, true}) {
             int reads = 0;
             const md::mdspan<const double, E, L, CountingReader> input(
                 a.data(), L::mapping<E>{}, CountingReader{&reads});
-            const auto [f, ok] = md::linalg::cholesky<
-                void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
-                input, upper);
+            const auto [f, ok] =
+                md::linalg::cholesky<void, md::core::Backend::NATIVE,
+                                     md::core::AliasMode::NO_ALIAS>(input,
+                                                                    upper);
             ASSERT_TRUE(ok);
             EXPECT_EQ(f(p + 2, p + 1), 0.);
             EXPECT_EQ(f(p + 1, p + 2), 0.);
@@ -969,9 +980,8 @@ TEST(Cholesky, IndependentPivotKeepsOnePassAtEitherOffset) {
     }
     // A shared column that itself depends on an earlier pivot must
     // still include that earlier elimination in the update.
-    constexpr md::tensor<double, E> coupled{{
-        1, .5, 0, 0, .5, 1.25, .25, .25,
-        0, .25, 1, .0625, 0, .25, .0625, 1}};
+    constexpr md::tensor<double, E> coupled{
+        {1, .5, 0, 0, .5, 1.25, .25, .25, 0, .25, 1, .0625, 0, .25, .0625, 1}};
     constexpr auto f = md::linalg::cholesky(coupled, true);
     static_assert(f.second && f.first(2, 3) == 0);
 }
@@ -985,12 +995,9 @@ TEST(Cholesky, OpposingRationalUpdatesKeepSmallComponent) {
     using Matrix = md::tensor<double, md::extents<std::size_t, 6, 6>>;
     const auto make = [](double s, double c) {
         const double b = s / 8;
-        return Matrix{{3*s,     0, 0, 0, b,  b,
-                         0, 1.5*s, 0, 0, b,  b,
-                         0,     0, s, 0, b, -b,
-                         0,     0, 0, s, b,  c,
-                         b,     b, b, b, s,  0,
-                         b,     b,-b, c, 0,  s}};
+        return Matrix{{3 * s, 0, 0, 0, b, b,  0, 1.5 * s, 0,  0, b, b,
+                       0,     0, s, 0, b, -b, 0, 0,       0,  s, b, c,
+                       b,     b, b, b, s, 0,  b, b,       -b, c, 0, s}};
     };
     constexpr auto lower = md::linalg::cholesky(make(0x1p256, 0x1p128));
     static_assert(lower.second && lower.first(5, 4) < -.12803 &&
@@ -999,8 +1006,10 @@ TEST(Cholesky, OpposingRationalUpdatesKeepSmallComponent) {
         for (double c : {-0x1p256, 0., 0x1p256}) {
             auto a = make(0x1p512, c);
             // Put the small update first.
-            for (int k = 0; k < 6; ++k) std::swap(a(k, 0), a(k, 3));
-            for (int k = 0; k < 6; ++k) std::swap(a(0, k), a(3, k));
+            for (int k = 0; k < 6; ++k)
+                std::swap(a(k, 0), a(k, 3));
+            for (int k = 0; k < 6; ++k)
+                std::swap(a(0, k), a(3, k));
             const auto [f, valid] = md::linalg::cholesky(a, upper, a);
             ASSERT_TRUE(valid);
             EXPECT_DOUBLE_EQ(upper ? f(4, 5) : f(5, 4),
@@ -1011,8 +1020,8 @@ TEST(Cholesky, OpposingRationalUpdatesKeepSmallComponent) {
 
 TEST(Cholesky, FloatOpposingUpdatesKeepOriginalEntry) {
     constexpr float s = 0x1p120f, b = s / 4, t = 0x1p60f;
-    constexpr md::tensor<float, md::extents<std::size_t, 4, 4>> a{{
-        s, 0, b, b, 0, s, b, -b, b, b, s, t, b, -b, t, s}};
+    constexpr md::tensor<float, md::extents<std::size_t, 4, 4>> a{
+        {s, 0, b, b, 0, s, b, -b, b, b, s, t, b, -b, t, s}};
     constexpr auto upper = md::linalg::cholesky(a, true);
     static_assert(upper.second && upper.first(2, 3) > 1.06904f &&
                   upper.first(2, 3) < 1.06905f);
@@ -1031,21 +1040,24 @@ TEST(Cholesky, IndependentCancellationSkipsFullRetry) {
     using E = md::extents<std::size_t, 8, 8>;
     using L = md::core::stdex::layout_right;
     md::tensor<double, E> a{};
-    for (int i = 0; i < 8; ++i) a(i, i) = 1;
+    for (int i = 0; i < 8; ++i)
+        a(i, i) = 1;
     for (int i : {2, 3}) {
-        for (int j : {0, 1}) a(i, j) = a(j, i) = .25;
+        for (int j : {0, 1})
+            a(i, j) = a(j, i) = .25;
     }
     a(3, 2) = a(2, 3) = .125;
     for (int i = 4; i < 8; ++i) {
-        for (int j = 4; j < i; ++j) a(i, j) = a(j, i) = .01;
+        for (int j = 4; j < i; ++j)
+            a(i, j) = a(j, i) = .01;
     }
     for (bool upper : {false, true}) {
         int reads = 0;
         const md::mdspan<const double, E, L, CountingReader> input(
             a.data(), L::mapping<E>{}, CountingReader{&reads});
-        const auto [f, ok] = md::linalg::cholesky<
-            void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
-            input, upper);
+        const auto [f, ok] =
+            md::linalg::cholesky<void, md::core::Backend::NATIVE,
+                                 md::core::AliasMode::NO_ALIAS>(input, upper);
         ASSERT_TRUE(ok);
         EXPECT_EQ(upper ? f(2, 3) : f(3, 2), 0.);
         EXPECT_EQ(reads, 36);
@@ -1060,7 +1072,8 @@ TEST(Cholesky, CoupledLeadingColumnsPreserveSmallSchurEntry) {
     for (int offset : {0, 9}) {
         const int n = offset + 5;
         md::tensor<double, md::dims<2>> a(n, n);
-        for (int k = 0; k < n; ++k) a(k, k) = s;
+        for (int k = 0; k < n; ++k)
+            a(k, k) = s;
         a(offset, offset) = 9 * s;
         a(offset, offset + 1) = a(offset + 1, offset) = 6 * s;
         a(offset + 1, offset + 1) = 6 * s;
@@ -1088,7 +1101,8 @@ TEST(Cholesky, DenseSchurComplementAtCompileTime) {
         constexpr double s = 0x1p256;
         md::tensor<double, md::extents<std::size_t, k + 2, k + 2>> a{};
         for (int i = 0; i < k; ++i) {
-            for (int j = 0; j < k; ++j) a(i, j) = i == j ? 2 * s : s;
+            for (int j = 0; j < k; ++j)
+                a(i, j) = i == j ? 2 * s : s;
             a(i, k) = a(k, i) = s / 16;
             a(i, k + 1) = a(k + 1, i) = i % 2 ? -s / 16 : s / 16;
         }
@@ -1097,7 +1111,8 @@ TEST(Cholesky, DenseSchurComplementAtCompileTime) {
         return a;
     };
     constexpr auto r = md::linalg::cholesky(make.template operator()<4>());
-    static_assert(r.second && r.first(5, 4) > 1.00156 && r.first(5, 4) < 1.00157);
+    static_assert(r.second && r.first(5, 4) > 1.00156 &&
+                  r.first(5, 4) < 1.00157);
     const auto a = make.template operator()<14>();
     const auto [f, ok] = md::linalg::cholesky(a, true);
     ASSERT_TRUE(ok);
@@ -1109,7 +1124,8 @@ TEST(Cholesky, DenseSchurComplementAtCompileTime) {
         md::linalg::cholesky(make.template operator()<18>());
     static_assert(extended.second && extended.first(19, 18) > 1.00185 &&
                   extended.first(19, 18) < 1.00186);
-    EXPECT_DOUBLE_EQ(extended.first(19, 18), 1 / std::sqrt(1 - 18. / (256 * 19)));
+    EXPECT_DOUBLE_EQ(extended.first(19, 18),
+                     1 / std::sqrt(1 - 18. / (256 * 19)));
 }
 
 TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
@@ -1128,7 +1144,8 @@ TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
         }
         return a;
     };
-    constexpr auto f = md::linalg::cholesky(make.template operator()<float, 8>());
+    constexpr auto f =
+        md::linalg::cholesky(make.template operator()<float, 8>());
     static_assert(f.second && f.first(15, 15) > .98425f &&
                   f.first(15, 15) < .98426f && f.first(15, 14) == 0);
 
@@ -1140,9 +1157,9 @@ TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
         int reads = 0;
         const md::mdspan<const double, E, L, CountingReader> input(
             a.data(), L::mapping<E>{}, CountingReader{&reads});
-        const auto [g, ok] = md::linalg::cholesky<
-            void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
-            input, upper);
+        const auto [g, ok] =
+            md::linalg::cholesky<void, md::core::Backend::NATIVE,
+                                 md::core::AliasMode::NO_ALIAS>(input, upper);
         ASSERT_TRUE(ok);
         // Count source reads rather than timing the repeated corrections.
         EXPECT_LT(reads, n * n * n);
@@ -1160,7 +1177,8 @@ TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
         for (int i = 0; i < n; ++i) {
             for (int j = 0; j <= i; ++j) {
                 double value = 0;
-                for (int h = 0; h <= j; ++h) value += lower(i, h) * lower(j, h);
+                for (int h = 0; h <= j; ++h)
+                    value += lower(i, h) * lower(j, h);
                 EXPECT_NEAR(value, a(i, j), 1.e-14);
             }
         }
@@ -1171,8 +1189,8 @@ TEST(Cholesky, OrthogonalityAloneDoesNotCancelTheUpdate) {
     // x and y are orthogonal. Perturbing only one diagonal breaks
     // the eigenvector identity, leaving a small positive Schur entry.
     constexpr double t = 0x1p-42, b = .125;
-    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{{
-        2 + t, 1, b, b, 1, 2, b, -b, b, b, 1, 0, b, -b, 0, 1}};
+    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{
+        {2 + t, 1, b, b, 1, 2, b, -b, b, b, 1, 0, b, -b, 0, 1}};
     for (bool upper : {false, true}) {
         const auto [g, ok] = md::linalg::cholesky(a, upper);
         ASSERT_TRUE(ok);
@@ -1186,12 +1204,13 @@ TEST(Cholesky, MixedLeadingBlockPreservesSmallSchurEntry) {
     // are s*M*(1,1,1)/16 and s*M*(1,-1,0)/16. The basis change
     // leaves their Schur update exactly zero in real arithmetic.
     constexpr double s = 0x1p256, m = 0x1p-20;
-    const double matrix[3][3] = {{1, m, m}, {3*m, 1, m}, {3*m, 3*m, 1}};
+    const double matrix[3][3] = {{1, m, m}, {3 * m, 1, m}, {3 * m, 3 * m, 1}};
     md::tensor<double, md::extents<std::size_t, 5, 5>> a{};
     for (int i = 0; i < 3; ++i) {
         const auto &r = matrix[i];
         for (int j = 0; j < 3; ++j) {
-            for (int k = 0; k < 3; ++k) a(i, j) += s * r[k] * matrix[j][k];
+            for (int k = 0; k < 3; ++k)
+                a(i, j) += s * r[k] * matrix[j][k];
         }
         a(i, 3) = a(3, i) = s * (r[0] + r[1] + r[2]) / 16;
         a(i, 4) = a(4, i) = s * (r[0] - r[1]) / 16;
@@ -1212,13 +1231,13 @@ TEST(Cholesky, MixedLeadingBlockPreservesSmallSchurEntry) {
 TEST(Cholesky, GramPivotSignIsScaleInvariant) {
     // NumPy 2.3.5 float64 can reject this Gram matrix depending
     // on scale. d*c-b*b is exactly one, so the pivot is scale/d.
-    constexpr double n = 0x1p24, d = n*n + 1, b = d + n, c = b + n + 1;
+    constexpr double n = 0x1p24, d = n * n + 1, b = d + n, c = b + n + 1;
     using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
     constexpr auto f = md::linalg::cholesky(Matrix{{d, b, b, c}});
     static_assert(f.second && f.first(1, 1) > 0x1p-25);
     for (bool upper : {false, true}) {
         for (double s : {0x1p-900, 1., 2., 4., 8., 0x1p900}) {
-            Matrix a{{s*d, s*b, s*b, s*c}};
+            Matrix a{{s * d, s * b, s * b, s * c}};
             const auto [g, ok] = md::linalg::cholesky(a, upper);
             ASSERT_TRUE(ok);
             EXPECT_DOUBLE_EQ(g(1, 1), std::sqrt(s / d));
@@ -1234,19 +1253,22 @@ TEST(Cholesky, CoupledGramPivotUsesLeadingMinors) {
     // pivot contains a rounded division, so use the original minors.
     using Matrix = md::tensor<double, md::extents<std::size_t, 3, 3>>;
     constexpr auto make = [](double n, int sign, double s) {
-        return Matrix{{s*(n*n + sign), s*n, 0, s*n, s*(n*n + 1), s*n,
-                       0, s*n, s}};
+        return Matrix{{s * (n * n + sign), s * n, 0, s * n, s * (n * n + 1),
+                       s * n, 0, s * n, s}};
     };
     constexpr auto f = md::linalg::cholesky(make(0x1p24, 1, 1.));
-    static_assert(f.second && f.first(2, 2) > 0x1p-49 && f.first(2, 2) < 0x1p-48);
+    static_assert(f.second && f.first(2, 2) > 0x1p-49 &&
+                  f.first(2, 2) < 0x1p-48);
     for (double n : {0x1p24, 0x1p26}) {
         for (double s : {0x1p-800, 1., 2., 0x1p800}) {
             for (bool upper : {false, true}) {
                 for (int sign : {-1, 0, 1}) {
-                    const auto [g, ok] = md::linalg::cholesky(make(n, sign, s), upper);
+                    const auto [g, ok] =
+                        md::linalg::cholesky(make(n, sign, s), upper);
                     ASSERT_EQ(static_cast<bool>(ok), sign > 0);
                     if (ok) {
-                        EXPECT_DOUBLE_EQ(g(2, 2), std::sqrt(s / (n*n*n*n + n*n + 1)));
+                        EXPECT_DOUBLE_EQ(g(2, 2), std::sqrt(s / (n * n * n * n +
+                                                                 n * n + 1)));
                     }
                 }
             }
@@ -1262,7 +1284,8 @@ TEST(Cholesky, ProportionalColumnPreservesSchurEntry) {
     for (int k : {16, 17, 23}) {
         md::tensor<double, md::dims<2>> a(k + 2, k + 2);
         for (int i = 0; i < k; ++i) {
-            for (int j = 0; j < k; ++j) a(i, j) = s * (1 + (i == j));
+            for (int j = 0; j < k; ++j)
+                a(i, j) = s * (1 + (i == j));
         }
         a(k, k) = a(k + 1, k + 1) = s;
         for (int r : {0, k - 1}) {
@@ -1272,7 +1295,8 @@ TEST(Cholesky, ProportionalColumnPreservesSchurEntry) {
                     a(x, i) = a(i, x) = a(i, r) / 16;
                     a(y, i) = a(i, y) = i == r ? 0. : s / 16;
                 }
-                const double update = x == k ? 1. / 128 : (k - 1.) / (128 * (k + 1));
+                const double update =
+                    x == k ? 1. / 128 : (k - 1.) / (128 * (k + 1));
                 for (double cross : {-t, 0., t}) {
                     a(x, y) = a(y, x) = cross;
                     for (bool upper : {false, true}) {
@@ -1298,14 +1322,16 @@ TEST(Cholesky, RoundedDiagonalMustStayPositive) {
         const int n = b == 0 ? 15 : b == 1 ? 14 : 1;
         for (int i = 0; i < 15; ++i) {
             for (int j = 0; j < 15; ++j) {
-                const bool adjacent = i < n && j < n && (i == j + 1 || j == i + 1);
+                const bool adjacent =
+                    i < n && j < n && (i == j + 1 || j == i + 1);
                 a(b, i, j) = i == j ? (i + 1 < n ? 4194305.f : 1.f)
-                                     : (adjacent ? 2048.f : 0.f);
+                                    : (adjacent ? 2048.f : 0.f);
             }
         }
     }
     double d = 1;
-    for (int i = 1; i < 15; ++i) d = 4194304. * d + 1;
+    for (int i = 1; i < 15; ++i)
+        d = 4194304. * d + 1;
     for (bool upper : {false, true}) {
         const auto [f, ok] = md::linalg::cholesky(a, upper);
         const auto [w, ok_w] = md::linalg::cholesky(a, upper, wider);
@@ -1339,7 +1365,8 @@ TEST(Cholesky, TwoColumnSchurUpdate) {
             const int r = scaled ? k / 2 : k - 2, c = r + 1;
             const double b = scaled ? -2. : 1.;
             const auto d = [scaled](int i) {
-                return scaled ? std::ldexp(i % 3 ? 1. : -1., i * 7 % 41 - 20) : 1.;
+                return scaled ? std::ldexp(i % 3 ? 1. : -1., i * 7 % 41 - 20)
+                              : 1.;
             };
             for (int i = 0; i < k; ++i) {
                 for (int j = 0; j < k; ++j) {
@@ -1351,16 +1378,19 @@ TEST(Cholesky, TwoColumnSchurUpdate) {
                 double norm = 0, sum = 0;
                 for (int i = 0; i < k; ++i) {
                     double v = scaled && i % 2 == 0 ? -1. : 1.;
-                    if (i == r) v = scaled ? b : 0.;
-                    if (i == c) v = scaled ? -1. : 0.;
+                    if (i == r)
+                        v = scaled ? b : 0.;
+                    if (i == c)
+                        v = scaled ? -1. : 0.;
                     norm += v * v;
                     sum += v;
                     const double z = (1 + (i == r)) + b * (1 + (i == c));
                     a(x, i) = a(i, x) = s * d(i) * z / 16;
                     a(y, i) = a(i, y) = s * d(i) * v / 16;
                 }
-                const double update = x == k ? (1 + b + b * b) / 128
-                                             : (norm - sum * sum / (k + 1)) / 256;
+                const double update = x == k
+                                          ? (1 + b + b * b) / 128
+                                          : (norm - sum * sum / (k + 1)) / 256;
                 for (double cross : {-t, 0., t}) {
                     a(x, y) = a(y, x) = cross;
                     for (bool upper : {false, true}) {
@@ -1383,6 +1413,7 @@ TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
     using Dynamic = decltype(cholesky_rows<double>(std::declval<Large>()));
     static_assert(Fixed::static_extent(0) == 16);
     static_assert(Dynamic::static_extent(0) == md::core::dyn);
-    using Result = decltype(md::linalg::cholesky(std::declval<const Large &>()));
+    using Result =
+        decltype(md::linalg::cholesky(std::declval<const Large &>()));
     static_assert(Result::first_type::static_extent(0) == 1024);
 }

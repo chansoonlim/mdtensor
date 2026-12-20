@@ -36,7 +36,8 @@ struct layout_broadcast {
             : shape_(shape), strides_(strides) {}
 
         // Alias snapshots retain the view type but own a packed copy.
-        constexpr explicit mapping(const stdex::layout_right::mapping<Extents> &m)
+        constexpr explicit mapping(
+            const stdex::layout_right::mapping<Extents> &m)
             : shape_(m.extents()) {
             if constexpr (Extents::rank() > 0) {
                 for (rank_type i = 0; i < Extents::rank(); ++i) {
@@ -52,7 +53,7 @@ struct layout_broadcast {
         constexpr strides_type strides() const noexcept { return strides_; }
 
         template <class... I>
-            requires (sizeof...(I) == Extents::rank())
+            requires(sizeof...(I) == Extents::rank())
         constexpr index_type operator()(I... indices) const noexcept {
             const strides_type coords{static_cast<index_type>(indices)...};
             index_type offset = 0;
@@ -115,7 +116,7 @@ struct layout_broadcast {
         // extent_slice objects. Keep static extents, including on subviews.
         template <class... Slice>
         friend constexpr auto submdspan_mapping(const mapping &m,
-                                                 Slice... slices) {
+                                                Slice... slices) {
             auto shape = stdex::subextents(m.extents(), slices...);
             using result_t = mapping<decltype(shape)>;
             typename result_t::strides_type strides{};
@@ -130,7 +131,8 @@ struct layout_broadcast {
                     index_type start = 0;
                     if constexpr (std::is_convertible_v<S, index_type>) {
                         start = static_cast<index_type>(s);
-                    } else if constexpr (std::same_as<S, stdex::full_extent_t>) {
+                    } else if constexpr (std::same_as<S,
+                                                      stdex::full_extent_t>) {
                         strides[dst++] = m.stride(src);
                     } else {
                         start = static_cast<index_type>(s.offset);

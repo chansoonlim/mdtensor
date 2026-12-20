@@ -25,8 +25,8 @@ template <core::floating_c Calc, bool single_block = false, typename T>
 #if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
 __attribute__((optimize("no-associative-math")))
 #endif
-[[nodiscard]] constexpr Calc pairwise_sum(const T &data, std::size_t first,
-                                          std::size_t n) {
+[[nodiscard]] constexpr Calc
+pairwise_sum(const T &data, std::size_t first, std::size_t n) {
 #if defined(__clang__)
 #pragma clang fp reassociate(off)
 #endif

@@ -26,8 +26,9 @@
 #endif
 
 namespace md = mdtensor;
-using default_int_sum_t = std::conditional_t<
-    (sizeof(int) < sizeof(std::intptr_t)), std::intptr_t, int>;
+using default_int_sum_t =
+    std::conditional_t<(sizeof(int) < sizeof(std::intptr_t)), std::intptr_t,
+                       int>;
 
 TEST(run_time, 1) {
     using value_t = double;
@@ -59,8 +60,8 @@ TEST(run_time, 3) {
         md::tensor<value_t, md::dims<1>>{{0, 1, 0, 5}, md::dims<1>{4}};
     const auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, default_int_sum_t>);
 
     EXPECT_EQ(b, 6);
 }
@@ -73,8 +74,8 @@ TEST(run_time, 4) {
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
     const auto b = md::sum(a, md::axes<0>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<typename decltype(b)::value_type, default_int_sum_t>);
 
     const md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 6}};
     EXPECT_MD_EQ(b, expected);
@@ -88,8 +89,8 @@ TEST(run_time, 5) {
         md::tensor<value_t, md::dims<2>>{{0, 1, 0, 5}, md::dims<2>{2, 2}};
     const auto b = md::sum(a, md::axes<1>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<typename decltype(b)::value_type, default_int_sum_t>);
 
     const md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 5}};
     EXPECT_MD_EQ(b, expected);
@@ -118,8 +119,8 @@ TEST(run_time, 7) {
     const auto a = md::ones<value_t>(128);
     const auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 std::intptr_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, std::intptr_t>);
 
     EXPECT_EQ(b, 128);
     EXPECT_EQ(md::sum<value_t>(a), -128);
@@ -131,8 +132,8 @@ TEST(run_time, 8) {
     const auto a = md::tensor<value_t, md::dims<1>>{{10}, md::dims<1>{1}};
     const auto b = md::sum(a, 5);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, default_int_sum_t>);
 
     EXPECT_EQ(b, 15);
 }
@@ -170,8 +171,8 @@ TEST(compile_time, 3) {
         md::tensor<value_t, md::extents<index_t, 4>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, default_int_sum_t>);
 
     static_assert(b == 6);
 }
@@ -184,8 +185,8 @@ TEST(compile_time, 4) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a, md::axes<0>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<typename decltype(b)::value_type, default_int_sum_t>);
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{0, 6}};
     STATIC_ASSERT_MD_EQ(b, expected);
@@ -199,8 +200,8 @@ TEST(compile_time, 5) {
         md::tensor<value_t, md::extents<index_t, 2, 2>>{{0, 1, 0, 5}};
     constexpr auto b = md::sum(a, md::axes<1>{});
 
-    static_assert(std::is_same_v<typename decltype(b)::value_type,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<typename decltype(b)::value_type, default_int_sum_t>);
 
     constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{{1, 5}};
     STATIC_ASSERT_MD_EQ(b, expected);
@@ -229,8 +230,8 @@ TEST(compile_time, 7) {
     constexpr auto a = md::ones<value_t>(md::extents<index_t, 128>{});
     constexpr auto b = md::sum(a);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 std::intptr_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, std::intptr_t>);
 
     static_assert(b == 128);
     static_assert(md::sum<value_t>(a) == -128);
@@ -243,8 +244,8 @@ TEST(compile_time, 8) {
     constexpr auto a = md::tensor<value_t, md::extents<index_t, 1>>{{10}};
     constexpr auto b = md::sum(a, 5);
 
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(b)>,
-                                 default_int_sum_t>);
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(b)>, default_int_sum_t>);
 
     static_assert(b == 15);
 }
@@ -262,8 +263,8 @@ concept CanSumInto = requires(const Input &x, Output &&out) {
 
 TEST(SumAxes, DistinguishesAxesFromInitial) {
     static_assert(std::is_same_v<md::axes<>, std::integer_sequence<int>>);
-    static_assert(std::is_same_v<md::axes<0, -1>,
-                                 std::integer_sequence<int, 0, -1>>);
+    static_assert(
+        std::is_same_v<md::axes<0, -1>, std::integer_sequence<int, 0, -1>>);
 
     constexpr Fixed<std::int32_t, 2, 3> x{{1, 2, 3, 4, 5, 6}};
     static_assert(md::sum(x, 1) == 22);
@@ -311,14 +312,14 @@ TEST(SumDtype, OutputMustAcceptTheAccumulator) {
 }
 
 TEST(SumDtype, DefaultNeverNarrowsAnInteger) {
-    static_assert(std::is_same_v<decltype(md::sum(std::intptr_t{1})),
-                                 std::intptr_t>);
-    static_assert(std::is_same_v<decltype(md::sum(std::uintptr_t{1})),
-                                 std::uintptr_t>);
-    static_assert(std::is_same_v<decltype(md::sum(std::int64_t{1})),
-                                 std::int64_t>);
-    static_assert(std::is_same_v<decltype(md::sum(std::uint64_t{1})),
-                                 std::uint64_t>);
+    static_assert(
+        std::is_same_v<decltype(md::sum(std::intptr_t{1})), std::intptr_t>);
+    static_assert(
+        std::is_same_v<decltype(md::sum(std::uintptr_t{1})), std::uintptr_t>);
+    static_assert(
+        std::is_same_v<decltype(md::sum(std::int64_t{1})), std::int64_t>);
+    static_assert(
+        std::is_same_v<decltype(md::sum(std::uint64_t{1})), std::uint64_t>);
     constexpr Fixed<std::uint16_t, 2> x{{65535, 1}};
     static_assert(md::sum(x) == 65536);
     static_assert(md::sum<std::uint16_t>(x) == 0);
@@ -333,10 +334,10 @@ TEST(SumDtype, WideByDefaultAndNarrowOnRequest) {
     constexpr auto narrow =
         md::sum<std::int8_t>(x, last, std::nullopt, 5, mask);
     constexpr auto wide = md::sum(x, last, std::nullopt, 5, mask);
-    static_assert(std::is_same_v<typename decltype(narrow)::value_type,
-                                 std::int8_t>);
-    static_assert(std::is_same_v<typename decltype(wide)::value_type,
-                                 std::intptr_t>);
+    static_assert(
+        std::is_same_v<typename decltype(narrow)::value_type, std::int8_t>);
+    static_assert(
+        std::is_same_v<typename decltype(wide)::value_type, std::intptr_t>);
     STATIC_ASSERT_MD_EQ(narrow, (Fixed<std::int8_t, 2>{{-126, -123}}));
     STATIC_ASSERT_MD_EQ(wide, (Fixed<std::intptr_t, 2>{{130, 133}}));
 
@@ -344,10 +345,10 @@ TEST(SumDtype, WideByDefaultAndNarrowOnRequest) {
         {250, 99, 5, 247, 88, 18}, 2, 3};
     const auto bytes = md::sum<std::uint8_t>(y, last, std::nullopt, 5, mask);
     const auto counts = md::sum(y, last, std::nullopt, 5, mask);
-    static_assert(std::is_same_v<typename decltype(bytes)::value_type,
-                                 std::uint8_t>);
-    static_assert(std::is_same_v<typename decltype(counts)::value_type,
-                                 std::uintptr_t>);
+    static_assert(
+        std::is_same_v<typename decltype(bytes)::value_type, std::uint8_t>);
+    static_assert(
+        std::is_same_v<typename decltype(counts)::value_type, std::uintptr_t>);
     EXPECT_MD_EQ(bytes, (Fixed<std::uint8_t, 2>{{4, 14}}));
     EXPECT_MD_EQ(counts, (Fixed<std::uintptr_t, 2>{{260, 270}}));
 
@@ -371,8 +372,8 @@ TEST(SumDtype, FloatingOutputConvertsOnlyCompletedIntegerSums) {
 
     constexpr auto scalar = [=] {
         double value = 0.;
-        static_cast<void>(md::sum(Fixed<std::int64_t, 3>{{n, 1, -n}},
-                                  last, value));
+        static_cast<void>(
+            md::sum(Fixed<std::int64_t, 3>{{n, 1, -n}}, last, value));
         return value;
     }();
     static_assert(scalar == 1.);
@@ -389,8 +390,8 @@ TEST(SumRows, BooleanCountsAndExplicitBooleanDtype) {
     constexpr Fixed<bool, 3> mask{{true, false, true}};
     constexpr auto counts =
         md::sum<void, true, row_backend>(x, last, std::nullopt, 1, mask);
-    static_assert(std::is_same_v<typename decltype(counts)::value_type,
-                                 std::intptr_t>);
+    static_assert(
+        std::is_same_v<typename decltype(counts)::value_type, std::intptr_t>);
     STATIC_ASSERT_MD_EQ(counts, (Fixed<std::intptr_t, 2, 1>{{3, 1}}));
     constexpr auto flags = md::sum<bool>(x, last, std::nullopt, false, mask);
     STATIC_ASSERT_MD_EQ(flags, (Fixed<bool, 2>{{true, false}}));
@@ -409,7 +410,8 @@ TEST(SumRows, StagesOverlappingInputMaskAndBroadcastInitial) {
 
 TEST(SumRows, FloatingBatchesPreserveSlices) {
     constexpr Fixed<float, 1, 2, 2, 2> a{{1, 2, 3, 4, 5, 6, 7, 8}};
-    constexpr auto sums = md::sum<float, true, row_backend>(a, md::axes<1, 3>{});
+    constexpr auto sums =
+        md::sum<float, true, row_backend>(a, md::axes<1, 3>{});
     STATIC_ASSERT_MD_EQ(sums, (Fixed<float, 1, 1, 2, 1>{{14, 22}}));
 
     // The final row supplies a broadcast mask and a seed. Its first eight
@@ -428,8 +430,10 @@ TEST(SumRows, FloatingBatchesPreserveSlices) {
     const auto seed = md::submdspan(mask, md::slice<0, 1>{});
     const auto ref = md::sum<float, false, md::Backend::NATIVE>(
         x, last, std::nullopt, seed, mask);
-    static_cast<void>(md::sum<float, false, row_backend>(x, last, out, seed, mask));
-    for (int i = 0; i < 8; ++i) EXPECT_EQ(out(0, i), ref(0, i));
+    static_cast<void>(
+        md::sum<float, false, row_backend>(x, last, out, seed, mask));
+    for (int i = 0; i < 8; ++i)
+        EXPECT_EQ(out(0, i), ref(0, i));
 }
 
 TEST(SumRows, StridedInputAndEmptyReduction) {
@@ -439,20 +443,21 @@ TEST(SumRows, StridedInputAndEmptyReduction) {
     View pairs(x.data(), View::mapping_type{{}, std::array{4, 2}});
     EXPECT_MD_EQ(md::sum(pairs, last), (Fixed<default_int_sum_t, 2>{{1, 7}}));
     View padded(x.data(), View::mapping_type{{}, std::array{4, 1}});
-    EXPECT_MD_EQ(md::sum(padded, last), (Fixed<default_int_sum_t, 2>{{98, 102}}));
+    EXPECT_MD_EQ(md::sum(padded, last),
+                 (Fixed<default_int_sum_t, 2>{{98, 102}}));
 
     const Fixed<int, 2> seeds{{-3, 8}};
     const auto empty = md::ones<int>(md::dims<2>{2, 0});
     EXPECT_MD_EQ(md::sum(empty, last, std::nullopt, seeds), seeds);
 #ifdef MDTENSOR_USE_OPENMP
     // Reducing an empty axis still initializes every existing output.
-    const auto fill = md::sum<int, false, md::Backend::OPENMP>(
-        empty, last, std::nullopt, 7);
+    const auto fill =
+        md::sum<int, false, md::Backend::OPENMP>(empty, last, std::nullopt, 7);
     EXPECT_EQ(fill(0), 7);
     EXPECT_EQ(fill(1), 7);
     const auto none = md::ones<int>(md::dims<2>{0, 4});
-    const auto empty_rows = md::sum<int, false, md::Backend::OPENMP>(
-        none, last, std::nullopt, 7);
+    const auto empty_rows =
+        md::sum<int, false, md::Backend::OPENMP>(none, last, std::nullopt, 7);
     EXPECT_EQ(empty_rows.size(), 0u);
 #endif
     EXPECT_MD_EQ(md::sum(pairs, last, std::nullopt, seeds, false), seeds);
@@ -470,8 +475,8 @@ TEST(SumRows, BackendsPreserveModularArithmetic) {
     }
     const auto check = [&]<md::Backend backend>() {
         auto out = md::ones<std::int64_t>(md::dims<1>{rows});
-        static_cast<void>(md::sum<std::int32_t, false, backend>(
-            values, last, out, hi));
+        static_cast<void>(
+            md::sum<std::int32_t, false, backend>(values, last, out, hi));
         for (std::size_t i = 0; i < rows; ++i) {
             EXPECT_EQ(out(i), lo + static_cast<std::int32_t>(cols + i - 1));
         }
@@ -488,7 +493,8 @@ TEST(SumRows, BackendsPreserveModularArithmetic) {
 TEST(SumRows, SkipLeadingSingletonsBeforeSplitting) {
     using Shape = md::extents<std::size_t, 1, 1, md::core::dyn, 256>;
     auto src = md::ones<int>(Shape{512});
-    for (int i = 0; i < 512; ++i) src(0, 0, i, 0) = i;
+    for (int i = 0; i < 512; ++i)
+        src(0, 0, i, 0) = i;
     const auto check = [&]<md::Backend backend>() {
         const auto sums = md::sum<void, true, backend>(src, md::axes<-1>{});
         static_assert(decltype(sums)::static_extent(0) == 1);
@@ -516,9 +522,11 @@ TEST(SumRows, ShortPrefixKeepsBroadcastSeedsAndMasks) {
     auto where = md::ones<bool>(md::extents<std::size_t, 256>{});
     where(1) = false;
     auto seed = md::ones<int>(md::extents<std::size_t, 64>{});
-    for (int k = 0; k < 64; ++k) seed(k) = k;
+    for (int k = 0; k < 64; ++k)
+        seed(k) = k;
     for (int i = 0; i < 2; ++i) {
-        for (int j = 0; j < 4; ++j) src(i, j, 63, 0) += 4 * i + j;
+        for (int j = 0; j < 4; ++j)
+            src(i, j, 63, 0) += 4 * i + j;
     }
     const auto check = [&]<md::Backend backend>() {
         const auto out = md::sum<void, false, backend>(

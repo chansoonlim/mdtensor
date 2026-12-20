@@ -18,7 +18,8 @@ namespace detail {
 // Validate even identity permutations of scalars and vectors.
 template <typename Input, std::integral I, I... axes>
 consteval bool transpose_axes(std::integer_sequence<I, axes...>) {
-    constexpr auto rank = decltype(core::to_mdspan(std::declval<Input>()))::rank();
+    constexpr auto rank =
+        decltype(core::to_mdspan(std::declval<Input>()))::rank();
     if constexpr (sizeof...(axes) == 0) {
         return true;
     } else if constexpr (sizeof...(axes) != rank) {
@@ -43,9 +44,8 @@ consteval bool transpose_axes(std::integer_sequence<I, axes...>) {
 } // namespace detail
 
 template <std::integral axes_t, axes_t... axes>
-[[nodiscard]] constexpr auto
-transpose(core::detail::borrowed_source auto &&in,
-          std::integer_sequence<axes_t, axes...>)
+[[nodiscard]] constexpr auto transpose(core::detail::borrowed_source auto &&in,
+                                       std::integer_sequence<axes_t, axes...>)
     requires(detail::transpose_axes<decltype(in)>(
         std::integer_sequence<axes_t, axes...>{}))
 {
@@ -91,8 +91,7 @@ transpose(core::detail::borrowed_source auto &&in,
 }
 
 template <std::int64_t... axes>
-[[nodiscard]] constexpr auto
-transpose(core::detail::borrowed_source auto &&in)
+[[nodiscard]] constexpr auto transpose(core::detail::borrowed_source auto &&in)
     requires(detail::transpose_axes<decltype(in)>(
         std::integer_sequence<std::int64_t, axes...>{}))
 {
