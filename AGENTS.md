@@ -1,40 +1,103 @@
-# Contributing to mdtensor
+# Working with mdtensor
 
-## Design principles
+These instructions apply throughout the repository. mdtensor is a header-only C++20 tensor library. Read the [English](README.md), [Korean](README-ko.md), [Japanese](README-jp.md), or [Simplified Chinese](README-cn.md) README for the project goals and API index.
 
-1. Match the mathematical meaning, shape, values and result dtype of supported NumPy operations. Compare explicitly typed inputs and record the NumPy version in numerical regression tests.
-2. Preserve C++20 static types, known extents, static rank and constant evaluation. Keep a native implementation available during constant evaluation.
-3. Keep every existing positional argument unambiguous. Reject overloads that change the meaning of an existing call. Use an explicit type or tag when a choice changes the return type.
-4. Avoid copies, allocation and type erasure added for Python syntax. Retain storage needed for ownership, accumulator precision and overlapping operands.
-5. Explain deliberate differences in the public documentation and pin them with tests. Flag changes to accepted calls, result types or lifetimes when submitting a patch.
+## Development principles
 
-## Public contracts
+Lower numbers indicate higher design priority. Every optimization must preserve mathematical correctness and the meaning of existing calls.
 
-Here `md` means `mdtensor`.
+1. **Compile-time optimization** — Use C++ static types, shape information known at compile time, and constant evaluation to improve performance.
+2. **Hardware acceleration** — Make full use of SIMD and other forms of hardware acceleration, along with parallel execution across multiple cores and processes.
+3. **NumPy-style interfaces** — Prefer NumPy calling conventions for supported operations. A C++-specific interface is appropriate when it better supports compile-time computation.
+4. **Mathematical compatibility with NumPy** — Follow NumPy’s mathematical semantics for supported operations. Outside edge cases, results must match NumPy for the same input types and corresponding options. Apply operation-specific tolerances to floating-point results.
+5. **Edge cases** — Prefer NumPy’s algorithms for handling edge cases. An alternative algorithm may be used if it yields more accurate results or substantially improves performance.
+6. **Preserving the meaning of existing calls** — Do not add overloads that change the meaning of existing calls.
+7. **Minimal external dependencies** — Keep dependencies beyond the C++ standard library to a minimum so that internal algorithms remain easy to change and optimize.
+8. **AI-assisted and test-driven development** — Use AI to write and improve code. Support test-driven development (TDD) by writing and maintaining tests that specify the expected behavior of each operation in edge cases. When an interface or algorithm differs from NumPy’s, define its behavior and expected results explicitly in tests.
+9. **Documentation for AI agents** — Document the development principles, API contracts, and guidelines for implementation and verification in [AGENTS.md](AGENTS.md). Keep that guidance up to date. This helps other AI agents understand the library’s design and behavior and use it correctly.
 
-| Call | Meaning to preserve |
-|---|---|
-| `md::sum(x, 1)` | All axes with initial value 1. The same slot is the initial value for `min` and `max`. |
-| `md::sum(x, md::axes<-1>{})` | Reduce the last axis. Empty reduction axes mean all axes. Retain support for existing integer sequences. |
-| `md::all(x, mask)`, `md::any(x, mask)` | The second argument here is a mask. |
-| `md::eye(n, k)` | Square matrix with diagonal offset k. Pass extents for a rectangular shape. |
-| `md::linspace<N>(lo, hi)`, `md::linspace(n, lo, hi)` | Static or runtime count. Explicit integer results use floor after floating-point interpolation. |
-| `md::linalg::norm(x)` | L2 norm along the last axis. |
-| `md::linalg::solve(a, b)` | A vector RHS has rank one. A matrix RHS uses its penultimate dimension as the row count. Invalid shapes must fail before writing. Numerical failure uses the validity flag or batch mask. |
+## Using the library
 
-## Implementation checklist
+Include [mdtensor/mdtensor.hpp](mdtensor/mdtensor.hpp). For standalone builds, add the repository root and the Kokkos mdspan `include` directory to the include path. The [Bazel module](MODULE.bazel) pins the dependency. Keep `using namespace md::operators;` local to code that needs the optional operators.
 
-- Start with the public header, its closest sibling and the corresponding tests. Use `core::detail::apply_elementwise` for stateless, masked, single-output scalar kernels. Keep callbacks with observable state out of automatic parallel dispatch.
-- Keep operand promotion, explicit calculation dtype and output storage separate. Default `sum` counts booleans in a signed platform integer and promotes narrow integers to platform width with their sign preserved. Integer contractions use the same modular product and sum as element-wise arithmetic.
-- Validate derived lengths, dense sizes and indices before narrowing, allocating or writing. Preserve static dimensions. Check zero extents and all reduction axes before fast returns.
-- A non-owning result may borrow an lvalue or an mdspan with live backing storage. Never return a view into a temporary owner or scalar. Preserve mapping origins, strides, accessor offset policies and repeated axes. Repeated broadcast elements are read-only.
-- Public kernels accept supported scalars, tensors and mdspans. A user-defined `to_mdspan()` member alone is outside the public contract. Pass the resulting view explicitly. A value-returning accessor may be used as input. An output must refer to writable storage.
-- Preserve supplied output where a mask is false. Keep overlap checks and snapshot inputs before the first write, including initialization. Respect `md::noalias` and `md::always_copy`. Never rely on an assertion for runtime input validation.
-- Test type constraints with `requires`, known values with `static_assert`, and dynamic shapes and errors with GoogleTest. Cover independent NumPy references, supplied outputs, noncontiguous views and aliasing where relevant. Use tolerances for floating reductions, with separate checks for NaN, infinity and signed zero.
+Use `md::extents` for dimensions known at compile time and `md::dims<Rank>` for dynamic extents with a fixed rank. A tensor owns its data. An mdspan borrows storage. Keep the owner alive for as long as a view can be used.
 
-## Verification
+### Example of an existing call that must stay unambiguous
 
-Run the relevant targets during development and the full suite before merging. Generate the root header locally for the second test mode. Keep generated headers out of source changes on main.
+```cpp
+#include <cstddef>
+#include "mdtensor/mdtensor.hpp"
+
+namespace md = mdtensor;
+
+constexpr md::tensor<int, md::extents<std::size_t, 2, 3>> x{{1, 2, 3, 4, 5, 6}};
+constexpr auto rows = md::sum(x, md::axes<-1>{});
+static_assert(decltype(rows)::static_extent(0) == 2);
+static_assert(rows(0) == 6 && rows(1) == 15);
+static_assert(md::sum(x, 1) == 22);  // Sum all elements with initial value 1.
+```
+
+## Public API contracts and NumPy differences
+
+Here `md` stands for `mdtensor`. Compare equivalent operations with matching input types and options. The README lists related functions. Check the signatures below before translating a NumPy call or adding an overload.
+
+| mdtensor call | NumPy comparison and reason | Regression tests |
+|---|---|---|
+| `md::sum(x, 1)`, `md::min(x, 1)`, `md::max(x, 1)` | Reduce all axes with `initial=1`. Keep the existing initial-value slot unambiguous by passing axes as types. | [SumAxes.DistinguishesAxesFromInitial](tests/math/sum/main.cpp), [min](tests/math/min/main.cpp) and [max](tests/math/max/main.cpp) |
+| `md::sum(x, md::axes<-1>{})` | Equivalent to `np.sum(x, axis=-1)`. Axis types let the compiler infer the result rank and retain known extents. Empty `md::axes<>{}` means all axes, like `axis=None`. Retain support for existing integer sequences. | [SumAxes.MixedAxesKeepStaticShape](tests/math/sum/main.cpp) |
+| `md::all(x, mask)`, `md::any(x, mask)` | The second argument selects elements like NumPy's `where=mask`. Keep axis selection separate so a mask cannot change the result rank. | [BooleanReduction.EmptyInputsAndScalarMasks](tests/logic/boolean_reduction/main.cpp) |
+| `md::eye(n, k)` | Build a square matrix with diagonal offset `k`, as in `np.eye(n, k=k, dtype=np.int8)` for the default element type. Use extents for a rectangular matrix to preserve the meaning of the second argument. | [Eye.OffsetRangeOnSignedAndUnsignedShapes](tests/creation/eye/main.cpp) |
+| `md::linspace<N>(lo, hi)`, `md::linspace(n, lo, hi)` | Pass NumPy's sample count as a template argument to retain a static extent, or pass it first at runtime. Explicit integer results use floor after floating-point interpolation. | [Static and runtime samples](tests/creation/linspace/main.cpp) |
+| `md::sign(x)` for integers | The default `std::int8_t` result covers all three signs. NumPy retains the input integer dtype. mdtensor also accepts `bool` and returns `std::int8_t` where NumPy 2.3.5 rejects Boolean input. Preserve explicit `sign<void>` and `sign<T>` choices. | [Sign.PreservesIntegralDefaultsAndExplicitDtypes](tests/math/sign/main.cpp) |
+| `md::linalg::norm(x)` | Compute `np.linalg.norm(x, axis=-1)` so the leading axes remain batch axes. | [Norm.ReduceOnlyLastAxis](tests/linalg/norm/main.cpp) |
+| `md::dot<int>(2.9, 3.9)` | The explicit C++ computation type determines the operands before multiplication. Truncating each operand toward zero gives 6. A wider output buffer only changes storage. NumPy requires the exact result dtype for `dot` output. | [ElementwiseDtype.DotKeepsItsOwnComputationType](tests/core/elementwise_dtype/main.cpp), [Contraction.DotWiderOutputOnlyChangesStorage](tests/linalg/contracts/main.cpp) |
+| `md::matmul(a, b, out)` | The operands determine the result shape, so the same static shape checks apply with and without `out`. NumPy can expand a batch to fit a larger output. | [Contraction.MatmulOutputCannotExpandTheInputBatch](tests/linalg/contracts/main.cpp) |
+| `md::linalg::solve(a, b)` | A vector right-hand side has rank one. For a matrix, the penultimate dimension counts rows. Reject invalid shapes before writing. Return the solution with a validity flag or batch mask so callers can handle numerical failure separately for each system. | [FactorizationShape.RejectBeforeWriting](tests/linalg/contracts/main.cpp), [Solve.RejectsUnrepresentableSolutionsPerBatch](tests/linalg/solve/main.cpp) |
+| `md::broadcast(a, b)` | Returns a tuple of views, similar to `np.broadcast_arrays(a, b)`. Keep the backing storage alive while using the views. | [ViewLifetime.RejectsTemporaryOwnersAndBorrowsTemporaryViews](tests/manipulation/transpose/main.cpp) |
+
+One promotion detail deserves special care. With `float` arguments, `md::arange(3.f)`, `md::arange(0.f, 3.f)` and `md::arange(0.f, 3.f, 1.f)` currently produce `float`, `double` and `float`, respectively. The two-argument form includes an implicit integer step in promotion. Treat this as observed behavior. Before changing a default, test all affected return types and assess source compatibility.
+
+### Numerical edge cases
+
+Use explicitly typed NumPy inputs and record the NumPy version in the test. These examples use NumPy 2.3.5 as a reference. Floating-point results can depend on the platform and BLAS implementation. For an accuracy exception, give an exact or higher-precision reference. For a speed exception, record the baseline, measured gain and numerical error on the affected inputs.
+
+| Operation and condition | Reason for the different strategy | Regression tests |
+|---|---|---|
+| `arange` with extended-precision endpoints or large integer seeds | For an increasing range, keep a representable sample that rounding the stop to double would exclude. Round the integer seed directly to the requested type when an intermediate double would lose the tie-breaking bit. | [ArangeLength.KeepsExtendedPrecisionThroughTheCeiling and ArangeValues.FloatSeedPreservesTheIntegerTieBreaker](tests/creation/arange/main.cpp) |
+| `linspace` with an explicitly wider floating dtype | Use the wider type only where subtracting finite endpoints overflows. For float32 endpoints ±2e38 and three float64 samples, this recovers the midpoint 0 where NumPy returns infinity. | [Linspace.ExplicitWiderDtypeRecoversFiniteInterval and Linspace.WidenOnlyWhenTheRoundedDeltaOverflows](tests/creation/linspace/main.cpp) |
+| Float32 contractions with cancellation | Widen products and accumulation to preserve exact cancellation. For example, the dot product of `[2e38, 2e38, -2e38, -2e38]` with four twos is zero even when individual float32 products would overflow. | [Contraction.FloatCancellationBeforeFinalRounding](tests/linalg/contracts/main.cpp) |
+| `solve` near the largest finite value | Preserve exact endpoints. Reject a proven out-of-range solution even if narrowing would round it to a finite value. A finite rounded candidate alone cannot establish that the exact answer fits. | [Solve.FloatEndpointSurvivesCancellation and Solve.FloatEndpointRequiresAnExactCertificate](tests/linalg/solve/main.cpp) |
+
+## Changing an operation
+
+1. Find the public header, a similar operation, and the corresponding tests. For example, start with [add.hpp](mdtensor/math/add.hpp), [its tests](tests/math/add/main.cpp), and [the shared element-wise implementation](mdtensor/core/ufunc/elementwise.hpp). Export new public headers through the relevant module header. Check that the top-level include exposes them.
+2. Write a focused regression test first. State the input types, shapes, options, and expected results. For a change to an overload, test existing calls and their result types. Include any calls that must remain ill-formed in dependent `requires` checks.
+3. Implement the change with the smallest practical effect on unrelated code. Preserve static rank and known extents, including in temporary storage. Keep a native C++20 path for constant evaluation. Select runtime backends only outside constant evaluation.
+4. Verify correctness before measuring speed. For each intentional difference from NumPy, capture the expected behavior in tests and explain the choice. Update the relevant contract here and any affected README examples in all four languages.
+
+### Implementation checks
+
+- Separate operand promotion, calculation type, and output storage. Default `sum` counts Boolean values in a signed platform integer and promotes narrow integers to platform width with their signedness preserved. Keep integer contractions consistent with the modular product and sum used by element-wise arithmetic.
+- Validate shapes, axes, derived lengths, dense sizes, and indices before narrowing, allocation, or writes. Check zero extents and all reduction axes before fast returns. Keep runtime checks active in release builds.
+- Reuse `core::detail::apply_elementwise` for stateless, single-output scalar kernels with optional masks. Keep callbacks with observable state out of automatic parallel dispatch. Check backend availability before selecting a path. OpenMP support is conditional on `MDTENSOR_USE_OPENMP`.
+- Public kernels take supported scalars, tensors, or mdspans. If a custom type provides `to_mdspan()`, pass the view explicitly. A value-returning accessor may be used as input. Outputs need writable storage.
+- Preserve mapping origins, strides, accessor offset policies, and repeated axes. Keep repeated broadcast elements read-only. Never return a view into a temporary owner or scalar.
+- Preserve supplied output where a mask is false. With automatic alias handling, snapshot inputs that could be overwritten before their last read. Include initialization in this analysis. `md::noalias(out)` is a caller guarantee that permits skipping overlap checks. `md::always_copy(out)` requests input snapshots. See [alias policies](mdtensor/core/base/alias.hpp) and [overlap handling](mdtensor/core/ufunc/overlap.hpp).
+- Avoid extra copies, allocation, and type erasure solely to mimic Python syntax. Retain storage needed for ownership, accumulation precision, and overlapping operands. Prefer the C++ standard library and the existing project utilities when selecting dependencies.
+
+## Testing and benchmarking
+
+Use [the shared test helpers](tests/common/gtest.hpp) with GoogleTest. Use `static_assert` to check constant results and static extents. Exercise dynamic shapes and error paths at runtime. Cover the cases relevant to the operation, including empty and singleton dimensions, incompatible shapes, strided views, masks, supplied outputs, aliasing, integer bounds, NaNs, infinities, and signed zeros. Compare floating-point results with an operation-specific tolerance and test special values separately.
+
+Run commands from the repository root. Use `bazelisk` in place of `bazel` in the [development container](.devcontainer/dockerfile). Replace the example targets with those for the operation you changed.
+
+```sh
+bazel test //tests/math/add:main //tests/math/sum:main
+bazel test -c opt //tests/math/sum:main
+bazel run //benchmarks/math/add:main
+```
+
+Before merging, run the full suite against both the modular headers and the locally generated single header.
 
 ```sh
 bazel test //tests/...
@@ -42,4 +105,7 @@ python3 make_single_header.py mdtensor/mdtensor.hpp > mdtensor.hpp
 bazel test --config=single-header //tests/...
 ```
 
-Check both GCC and Clang when changing concepts or constant evaluation. Test release builds for runtime validation. Measure allocation counts and representative sizes before changing performance thresholds. Record the compiler, flags, thread count and selected backend. The normal floating-point build is the numerical reference.
+- Edit the modular headers. Regenerate the root `mdtensor.hpp` for testing and keep it out of source changes. The [single-header workflow](.github/workflows/single-header.yml) handles publication.
+- For changes to concepts or constant evaluation, check both GCC and Clang. Use the normal floating-point build as the numerical reference. Test optimized builds when validating runtime errors.
+- Compare performance with the native path across representative sizes and layouts. Record the CPU, compiler and flags, input shapes and dtypes, thread count, selected backend, allocation counts when relevant, and timings. Confirm the intended SIMD or parallel path ran before changing dispatch thresholds.
+- When handing off changes, summarize the affected calls, types, lifetimes, and numerical behavior. Report the tests and benchmarks run, the results, and any unverified cases.
