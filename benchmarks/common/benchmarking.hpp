@@ -410,7 +410,13 @@ template <typename... Targets>
             return EXIT_FAILURE;
         }
 
-        benchmark::RunSpecifiedBenchmarks();
+        try {
+            benchmark::RunSpecifiedBenchmarks();
+        } catch (const std::exception &error) {
+            benchmark::Shutdown();
+            std::cerr << "Benchmark execution failed: " << error.what() << '\n';
+            return EXIT_FAILURE;
+        }
         benchmark::Shutdown();
         return EXIT_SUCCESS;
 

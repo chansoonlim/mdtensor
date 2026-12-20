@@ -96,3 +96,34 @@ TEST(compile_time, 4) {
 
     static_assert(md::all(a));
 }
+
+namespace {
+#ifdef MDTENSOR_USE_OPENMP
+constexpr auto backend = md::Backend::OPENMP;
+#else
+constexpr auto backend = md::Backend::AUTO;
+#endif
+
+TEST(AllColumns, StagesOverlappingInputAndBroadcastMask) {
+    using Row = md::extents<std::size_t, 5>;
+    md::tensor<int, md::extents<std::size_t, 3, 5>> x{
+        {1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1}};
+    auto out = md::submdspan(x, 2, md::full_extent);
+    // The mask [1, 0, 1, 0, 1] starts one element before the output.
+    // Both views must be staged before any worker initializes its columns.
+    const md::mdspan<const int, Row> where(out.data_handle() - 1);
+    static_cast<void>(md::all<false, backend>(x, md::axes<0>{}, out, where));
+    EXPECT_MD_EQ(out, (md::tensor<int, Row>{{0, 1, 0, 1, 0}}));
+}
+
+TEST(AllColumns, EmptyAxisInitializesOnlyExistingColumns) {
+    using Matrix = md::tensor<bool, md::dims<2>>;
+    const Matrix no_rows{md::dims<2>{0, 5}};
+    const Matrix no_columns{md::dims<2>{5, 0}};
+    md::tensor<bool, md::extents<std::size_t, 5>> out{};
+    static_cast<void>(md::all<false, backend>(no_rows, md::axes<0>{}, out));
+    EXPECT_MD_ALL(out);
+    const auto empty = md::all<false, backend>(no_columns, md::axes<0>{});
+    EXPECT_EQ(empty.size(), 0u);
+}
+} // namespace

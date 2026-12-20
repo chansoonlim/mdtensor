@@ -9,6 +9,8 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <array>
+
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
@@ -164,3 +166,46 @@ TEST(compile_time, 6) {
         {true, true, false}};
     STATIC_ASSERT_MD_EQ(md::any(a, md::axes<1>{}), expected_axis1);
 }
+
+namespace {
+#ifdef MDTENSOR_USE_OPENMP
+constexpr auto backend = md::Backend::OPENMP;
+#else
+constexpr auto backend = md::Backend::AUTO;
+#endif
+
+TEST(AnyColumns, StridedViewsAndBroadcastRowMask) {
+    using Layout = md::core::stdex::layout_stride;
+    using Input = md::mdspan<int, md::dims<2>, Layout>;
+    using Output = md::mdspan<int, md::extents<std::size_t, 5>, Layout>;
+    std::array<int, 30> values{
+        0, 9, -1, 9, 0, 9, 0, 9, 0, 9,
+        1, 9,  1, 9, 1, 9, 1, 9, 1, 9,
+        0, 9,  0, 9, 2, 9, 0, 9, 3, 9};
+    std::array<int, 10> result;
+    result.fill(7);
+    const Input x(values.data(),
+                  Input::mapping_type{md::dims<2>{3, 5}, std::array{10, 2}});
+    Output out(result.data(), Output::mapping_type{{}, std::array{2}});
+    constexpr md::tensor<bool, md::extents<std::size_t, 3, 1>> where{
+        {true, false, true}};
+    static_cast<void>(md::any<false, backend>(x, md::axes<0>{}, out, where));
+    EXPECT_EQ(result, (std::array{0, 7, 1, 7, 1, 7, 0, 7, 1, 7}));
+
+    const md::tensor<int, md::dims<2>> empty{md::dims<2>{0, 5}};
+    static_cast<void>(md::any<false, backend>(empty, md::axes<0>{}, out));
+    EXPECT_EQ(result, (std::array{0, 7, 0, 7, 0, 7, 0, 7, 0, 7}));
+}
+
+TEST(AnyColumns, MultipleAxesPreserveStaticShape) {
+    constexpr md::tensor<int, md::extents<std::size_t, 2, 3, 2>> x{
+        {0, 0, 0, 1, 0, 0, 0, 0, 0, 0, -1, 0}};
+    constexpr auto axes = md::axes<-1, 0>{};
+    constexpr auto expected = md::any<true, backend>(x, axes);
+    static_assert(decltype(expected)::static_extent(0) == 1);
+    static_assert(decltype(expected)::static_extent(1) == 3);
+    static_assert(decltype(expected)::static_extent(2) == 1);
+    static_assert(!expected(0, 0, 0) && expected(0, 1, 0) && expected(0, 2, 0));
+    EXPECT_MD_EQ((md::any<true, backend>(x, axes)), expected);
+}
+} // namespace

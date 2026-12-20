@@ -57,6 +57,8 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
         //tests/core/{alias,elementwise}:main \
         //tests/linalg/{alias,dot,matmul,norm}:main \
+        //tests/logic/{all,any,boolean_reduction}:main \
+        //tests/logic/boolean_reduction:regions \
         //tests/math/{reduce_alias,sum}:main
 
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \

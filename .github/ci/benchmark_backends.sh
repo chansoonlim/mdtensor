@@ -22,7 +22,13 @@ fi
 expect() {
     local mode=$1 lo=$2 hi=$3 output actual expected
     shift 3
-    if ! output=$("$exe" --benchmark_color=false --benchmark_min_time=1x \
+    local -a dtype_args=()
+    if [[ $1 == --dtype=* ]]; then
+        local dtype=${1#*=}
+        dtype_args=("$1")
+        shift
+    fi
+    if ! output=$("$exe" "${dtype_args[@]}" --benchmark_color=false --benchmark_min_time=1x \
             --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
         echo "$target failed: $output" >&2
         exit 1
@@ -102,6 +108,15 @@ for target in "${targets[@]}"; do
     case $target in
         linalg/inv) expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu" ;;
         linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" ;;
+        math/sign)
+            # Exercise the benchmark's default-sign value check on inputs that
+            # can change sign if narrowed to int8 before comparison.
+            for input in u8 i32 u32; do
+                expect all 37 37 --dtype="$input" "auto/37 selected=simd" \
+                    "native/37 selected=native" "simd/37 selected=simd" \
+                    "openmp/37 selected=openmp"
+            done
+            ;;
         math/add)
             expect auto 1 100 "auto/1 selected=native" "auto/10 selected=native" \
                 "auto/100 selected=simd"

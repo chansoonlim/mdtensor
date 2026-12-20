@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "../util/fill.hpp"
+#include "detail/reduction.hpp"
 #include "logical_and.hpp"
 
 namespace mdtensor {
@@ -52,18 +52,12 @@ template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), dims,
             core::extents<std::uint8_t>{}, in_mds);
 
-        // Initialize only after reduce_masked has staged overlapping inputs
-        // and masks. Empty or fully masked slices retain the identity.
-        core::detail::reduce_masked<keepdims, backend, policy>(
-            [&] { fill<backend>(out_md, true); },
+        detail::logical_reduce<true, keepdims, backend, policy>(
+            dims, in_mds, out_md, where_mds,
             [](const auto &in_u, auto &out_u, const auto &where_u) {
                 const auto value = static_cast<value_t>(in_u);
                 ufunc::logical_and_ufunc(value, out_u, out_u, where_u);
-            },
-            dims,
-            std::integer_sequence<bool, true, false, true>{}, in_mds, out_md,
-            where_mds);
-
+            });
         return out_md;
     }
 }

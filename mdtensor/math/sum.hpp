@@ -19,7 +19,7 @@
 #include <utility>
 
 #include "../core/ufunc/parallel_rows.hpp"
-#include "../manipulation/transpose.hpp"
+#include "../util/reduction_views.hpp"
 #include "add.hpp"
 #include "detail/pairwise_sum.hpp"
 #include "detail/reduction.hpp"
@@ -43,32 +43,6 @@ template <typename dtype, typename Input> struct sum_accumulator {
 
 template <typename dtype, typename Input>
 using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
-
-// Move the reduced axes to the end of a view.
-template <auto Reduced, typename View>
-[[nodiscard]] constexpr auto sum_rows(const View &view) {
-    constexpr auto rank = View::rank();
-    constexpr auto order = [&] {
-        std::array<std::size_t, rank> axes{};
-        std::size_t n = 0;
-        for (std::size_t i = 0; i < rank; ++i) {
-            if (!core::detail::contains(Reduced, i)) {
-                axes[n++] = i;
-            }
-        }
-        for (auto axis : Reduced) {
-            axes[n++] = axis;
-        }
-        return axes;
-    }();
-    return [&]<std::size_t... I>(std::index_sequence<I...>) {
-        if constexpr (((order[I] == I) && ...)) {
-            return view;
-        } else {
-            return transpose(view, std::index_sequence<order[I]...>{});
-        }
-    }(std::make_index_sequence<rank>{});
-}
 
 // Choose the traversal before an alias snapshot can change either layout.
 // Axes are stored fastest first, in the coordinates of the reduced slice.
@@ -360,26 +334,6 @@ constexpr void sum_batch(auto &&op, const auto &src, const auto &...rest) {
     core::detail::batch_impl<backend, brank>(op, src, rest...);
 }
 
-// The output and its initial values have one element per reduction row.
-// Strip any retained singleton axes from both views for the batch loop.
-template <bool Keep, auto Reduced, typename View>
-[[nodiscard]] constexpr auto sum_batch_view(const View &view) {
-    if constexpr (!Keep) {
-        return view;
-    } else {
-        const auto slice = []<std::size_t I>() {
-            if constexpr (core::detail::contains(Reduced, I)) {
-                return 0;
-            } else {
-                return core::full_extent;
-            }
-        };
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return core::submdspan(view, slice.template operator()<I>()...);
-        }(std::make_index_sequence<View::rank()>{});
-    }
-}
-
 // A value-returning accessor may perform a read just by being called.
 // A masked snapshot must therefore test the mask before accessing the input.
 template <typename Rows, std::size_t N>
@@ -506,14 +460,14 @@ template <typename dtype = void, bool keepdims = false,
 
         // Keep the reduced axes together for batching. Pad the mask with
         // singleton axes only, keeping its snapshot proportional to the mask.
-        const auto rows = detail::sum_rows<reduced>(values);
+        const auto rows = detail::reduction_rows<reduced>(values);
         const auto selection = [&] {
             if constexpr (scalar_mask) {
                 return mask;
             } else {
                 using leading =
                     std::make_index_sequence<rank - decltype(mask)::rank()>;
-                return detail::sum_rows<reduced>(
+                return detail::reduction_rows<reduced>(
                     core::expand_dims(mask, leading{}));
             }
         }();
@@ -526,7 +480,7 @@ template <typename dtype = void, bool keepdims = false,
                 return detail::sum_plan(values, mask, reduced, convert);
             }
         }();
-        const auto out_rows = detail::sum_batch_view<keepdims, reduced>(dest);
+        const auto out_rows = detail::reduction_batch_view<keepdims, reduced>(dest);
         const auto run = [&](const auto &src, const auto &use) {
             const auto masks = core::broadcast_to(use, src.extents());
             constexpr auto brank = rank - reduced.size();
@@ -539,7 +493,7 @@ template <typename dtype = void, bool keepdims = false,
                 // Stage the seed in its own shape before broadcasting. Unlike
                 // the input, it is read even for completely masked rows.
                 const auto seeded = [&](const auto &init, const auto &) {
-                    const auto starts = detail::sum_batch_view<keepdims, reduced>(
+                    const auto starts = detail::reduction_batch_view<keepdims, reduced>(
                         core::broadcast_to(init, dest.extents()));
                     detail::sum_batch<backend, brank, integer_rows>(
                         [plan](const auto &row, auto &out, const auto &selected,
