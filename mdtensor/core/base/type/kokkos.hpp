@@ -371,6 +371,13 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
     using values_arg = std::conditional_t<borrowed_storage, borrowed_values,
                                           container_type>;
 
+    // These bindings matched the original values-first parameters exactly.
+    // A mutable lvalue instead preferred the shape-first forwarding reference.
+    template <typename T>
+    static constexpr bool exact_borrowed_values =
+        borrowed_storage && (std::same_as<T, const container_type &> ||
+                             std::same_as<T, container_type>);
+
     static constexpr decltype(auto) unwrap_values(auto &&arg) {
         if constexpr (borrowed_storage) {
             return (std::forward<decltype(arg)>(arg).storage);
@@ -704,6 +711,12 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
 
     template <typename Shape, typename... Args>
         requires(!owner<Shape> && (safe_storage<Args> && ...) &&
+                 // A fixed span can also encode extents. Don't let the
+                 // borrowed_values conversion reverse the arguments. Keep
+                 // shape first if both are exact (including delegation).
+                 !(exact_borrowed_values<Shape> && sizeof...(Args) == 1 &&
+                   (!exact_borrowed_values<Args> && ...) &&
+                   std::is_constructible_v<base_type, Args &&..., Shape &&>) &&
                  (sizeof...(Args) != 2 ||
                   allocator_arg<std::tuple_element_t<1, std::tuple<Args...>>>) &&
                  !(sizeof...(Args) == 0 && same_owner<Shape>) &&

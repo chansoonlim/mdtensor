@@ -545,13 +545,37 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             [&](auto j) { return j == length ? 1. : static_cast<double>(value(j)); },
             std::numeric_limits<double>::quiet_NaN());
     };
+    // Follow dependencies of a tentative float endpoint in pivot order.
+    // The selected equations use only the selected variables, with one row
+    // per variable. Since A has full rank, this square subsystem determines
+    // those components uniquely. Other equations may still need rounding.
+    const auto exact_endpoint_block = [&](col_t col) {
+        const auto value = [&](index_t j) { return rows(j).value; };
+        auto &marks = workspace();
+        for (index_t j = 0; j < n; ++j) {
+            marks(j).value = magnitude(value(j)) == std::numeric_limits<Calc>::max();
+        }
+        // Reuse the correction buffer: 0 unseen, 1 pending, 2 verified.
+        for (;;) {
+            index_t i = 0;
+            while (i < n && marks(i).value != 1) ++i;
+            if (i == n) return true;
+            if (exact_residual(i, col, value) != 0) return false;
+            marks(i).value = 2;
+            for (index_t j = 0; j < n; ++j) {
+                if (marks(j).value == 0 && coefficient(i, j) != 0) {
+                    marks(j).value = 1;
+                }
+            }
+        }
+    };
     const auto tol = (2.L * n + 1) * std::numeric_limits<Calc>::epsilon();
     // A rank certificate alone does not select the most accurate solution.
     // On sensitive systems form b - A*x with one final rounding, including
     // the RHS in the same exact dot product. Keep the best iterate even
     // when rounding temporarily increases the residual. Reuse the correction
     // buffer for the trial solution and its update, one column at a time.
-    const auto refine_sensitive = [&](col_t col) {
+    const auto refine_sensitive = [&](col_t col, bool endpoint = false) {
         constexpr int max_corrections = 16;
         auto &trial = workspace();
         // The bound field holds the candidate until verify() needs it.
@@ -641,11 +665,30 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 const auto v = t.bound + t.value;
                 if (!core::is_finite_value(v) ||
                     magnitude(v) > std::numeric_limits<Calc>::max()) return;
-                const auto next = static_cast<Calc>(rhs_precision<true>(v));
+                auto next = static_cast<Calc>(rhs_precision<true>(v));
+                if constexpr (std::same_as<Calc, float>) {
+                    // Fast-math can elide the round trip through float when
+                    // storing into a wider trial slot. Evaluate the residual
+                    // at the actual result precision, including exact zeros.
+                    if (!std::is_constant_evaluated()) {
+                        const volatile float rounded = next;
+                        next = rounded;
+                    }
+                }
                 changed |= next != t.bound;
                 t.bound = next;
             }
-            if (!changed) return;
+            if (!changed) {
+                // An unrelated rounding floor can favor an earlier iterate
+                // with a spurious small component. At the float boundary
+                // prefer the fixed point if it satisfies every row.
+                if (endpoint && error <= tol) {
+                    for (index_t j = 0; j < n; ++j) {
+                        rows(j).value = trial(j).bound;
+                    }
+                }
+                return;
+            }
         }
     };
     const auto verify = [&](col_t col, long double shrink) {
@@ -915,11 +958,10 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 constexpr auto top = std::numeric_limits<Calc>::max();
                 const T limit = top * shrink;
                 if (magnitude(v) > limit) {
-                    // A wide LU retry can exceed the exact boundary by
-                    // a few work units. Only consider the finite endpoint
-                    // within half a result ulp, then certify it below.
-                    if constexpr (check && wider_solve_v<Calc> &&
-                                  std::same_as<T, long double>) {
+                    // A wider LU can overshoot an exact endpoint by a few
+                    // work units. Consider it only within half a result
+                    // ulp and certify it against the original equations.
+                    if constexpr (check && !std::same_as<T, Calc>) {
                         if (magnitude(v) - limit >
                             limit * (std::numeric_limits<Calc>::epsilon() / 4)) {
                             return false;
@@ -941,8 +983,15 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             if constexpr (check) {
                 if constexpr (std::same_as<Calc, float>) {
                     lost = largest != 0 && smallest <= float_roundoff * largest;
-                }
-                if (boundary) {
+                    constexpr auto top = std::numeric_limits<Calc>::max();
+                    // Correct cancellation from the original A and b before
+                    // a row-local update pushes a finite solution past max().
+                    if (boundary || (lost && largest > top / 2)) {
+                        refine_sensitive(col, true);
+                        if (boundary && !exact_endpoint_block(col)) return false;
+                        return verify(col, factor);
+                    }
+                } else if (boundary) {
                     // Every equation involving a boundary candidate must
                     // hold exactly, even when individual products overflow.
                     for (index_t i = 0; i < n; ++i) {

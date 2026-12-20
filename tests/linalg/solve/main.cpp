@@ -82,6 +82,68 @@ TEST(Solve, LargeFiniteIntermediates) {
     EXPECT_MD_EQ(rhs, (Fixed<float, 2, 2>{{0, 0, 1, big}}));
 }
 
+TEST(Solve, FloatEndpointSurvivesCancellation) {
+    // NumPy 2.3.5, float32. The RHS is exactly a multiple of column 1.
+    // Substitution can leave nonzero components around 1e22 in the other
+    // two positions, even when the largest component rounds correctly.
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr Fixed<float, 3, 3> a{{.75f, .25f, .25f,
+                                    -1.25f, 0, .75f,
+                                    -.25f, .5f, -.5f}};
+    constexpr Fixed<float, 3> b{{top / 4, 0, top / 2}};
+    constexpr auto r = md::linalg::solve(a, b);
+    static_assert(r.second && r.first(0) == 0 && r.first(1) == top &&
+                  r.first(2) == 0);
+
+    for (float v : {top, std::nextafter(top, 0.f)}) {
+        Fixed<float, 3, 2> rhs{{v / 4, -v / 4, 0, 0, v / 2, -v / 2}};
+        const auto [view, ok] = md::linalg::solve(a, rhs, rhs);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(view.data_handle(), rhs.data());
+        EXPECT_MD_EQ(rhs, (Fixed<float, 3, 2>{{0, 0, v, -v, 0, 0}}));
+    }
+
+    // A genuine small component can share a row with a cancelled one.
+    const Fixed<float, 3, 3> coupled{{.25f, -.75f, 0,
+                                      -.25f, -1, 0,
+                                      0, 1, 1}};
+    const Fixed<float, 3> rhs{{top / 4, -top / 4, 1}};
+    const auto [x, valid] = md::linalg::solve(coupled, rhs);
+    ASSERT_TRUE(valid);
+    EXPECT_MD_EQ(x, (Fixed<float, 3>{{top, 0, 1}}));
+
+    // x2 needs rounding, whether independent or dependent on x1.
+    // Neither equation for x0 and x1 depends on x2.
+    for (const float link : {0.f, 1.f}) {
+        const Fixed<float, 3, 3> block{{.25f, -.75f, 0,
+                                        -.25f, -1, 0,
+                                        0, link, 3}};
+        const auto [y, success] = md::linalg::solve(block, rhs);
+        ASSERT_TRUE(success);
+        EXPECT_MD_EQ(y, (Fixed<float, 3>{{top, 0, 1.f / 3}}));
+    }
+}
+
+TEST(Solve, FloatEndpointRequiresAnExactCertificate) {
+    // NumPy 2.3.5, float32. The first solution is [top/2, -top].
+    // Batch 1 needs top*(1+2^-29), less than half an ulp beyond top.
+    // In batch 2, rounding x1 to top/2 hides the overflow of x0 in row 0.
+    // The validity mask rejects both unrepresentable solutions even if
+    // narrowing a wider solution would round it back to a finite value.
+    constexpr float top = std::numeric_limits<float>::max();
+    const Fixed<float, 3, 2, 2> a{{.5f, .25f, -.9375f, -.96875f,
+                                    .5f, -0x1p-30f, 0, 1,
+                                    .25f, .5f, 0, .75f}};
+    const Fixed<float, 3, 2, 1> b{{0, top / 2, top / 2, top,
+                                    top / 2, 0x1.7ffffep126f}};
+    const auto [x, valid] = md::linalg::solve(a, b);
+    ASSERT_TRUE(valid(0));
+    EXPECT_EQ(x(0, 0, 0), top / 2);
+    EXPECT_EQ(x(0, 1, 0), -top);
+    EXPECT_FALSE(valid(1));
+    EXPECT_FALSE(valid(2));
+}
+
 TEST(Solve, ExplicitFloatRoundsInputsBeforeElimination) {
     // Rounding the last diagonal to float makes the system singular.
     constexpr Fixed<double, 2, 2> a{{1., 1., 1., 1. + 0x1p-25}};

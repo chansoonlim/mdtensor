@@ -144,6 +144,35 @@ template <typename Array>
 constexpr bool accepts_temporary_c_array =
     requires { Array({{1, 2}}, typename Array::extents_type{}); };
 
+TEST(mdarray, BorrowedValuesPreserveArgumentOrder) {
+    using Span = std::span<int, 2>;
+    using Array = md::core::mdarray<int, md::dims<2>,
+                                    md::core::stdex::layout_right, Span>;
+    static_assert([] {
+        std::array<int, 2> data{1, 2}, shape{2, 1};
+        const Span values(data);
+        Span axes(shape);
+        // A mutable span lvalue still prefers shape first. Two exact
+        // spans also retain shape first, even with braced storage.
+        const auto correct = [&](const Array &a) {
+            return a.extent(0) == 2 && a.extent(1) == 1 && a.data() == data.data();
+        };
+        return correct(Array(values, shape)) && correct(Array(Span(data), shape)) &&
+               correct(Array(shape, values)) && correct(Array(axes, data)) &&
+               correct(Array(values, axes)) && correct(Array(Span(shape), values)) &&
+               correct(Array({values}, Span(shape)));
+    }());
+
+    std::array<int, 2> data{1, 2}, shape{2, 1};
+    const Span values(data);
+    Array a(values, shape);
+    a(0, 0) = 99;
+    EXPECT_EQ(data[0], 99);
+    EXPECT_EQ(shape[0], 2);
+    shape[0] = 3;
+    EXPECT_THROW(static_cast<void>(Array(values, shape)), std::length_error);
+}
+
 TEST(mdarray, BorrowedValuesCheckSourceBeforeImplicitConversion) {
     using E = md::extents<std::size_t, 2>;
     using L = md::core::stdex::layout_right;
