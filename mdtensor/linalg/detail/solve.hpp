@@ -209,16 +209,29 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
     if constexpr (Independent) {
         if (verify())
             return true;
-        // A diagonally dominant block may need more slack than the
-        // relative weights provide. Try a common radius that fits every
-        // rounding interval, then verify the same strict inequalities.
-        double radius = 0x1p127;
+        // Recover more slack from the rounding intervals. Use a
+        // common absolute radius for diagonally dominant blocks.
+        double radius = 0x1p127, fraction = 1;
         for (index_t i = 0; i < n; ++i) {
-            const double x = static_cast<double>(trial(i).bound);
-            radius = std::min(radius, float_midpoint_gap(magnitude(x)) / 4);
+            const auto x = magnitude(static_cast<double>(trial(i).bound));
+            const auto gap = float_midpoint_gap(x) / 4;
+            radius = std::min(radius, gap);
+            if (gap < fraction * x)
+                fraction = gap / x;
         }
         for (index_t i = 0; i < n; ++i)
             trial(i).value = radius;
+        if (verify())
+            return true;
+        // Scaling one variable can destroy diagonal dominance. Fit a
+        // common relative radius and give homogeneous rows extra slack
+        // to break equality when the off-diagonal terms share a sign.
+        // Verify the same strict inequalities for the new weights.
+        for (index_t i = 0; i < n; ++i) {
+            const auto extra = !relative && right(i) == 0 ? 16 * guard : 0;
+            trial(i).value = (fraction + extra) *
+                             magnitude(static_cast<double>(trial(i).bound));
+        }
     }
     return verify();
 }
@@ -286,6 +299,7 @@ constexpr bool excessive_growth(const auto &lu, const auto &rows, auto peak,
 // U^T z = s, L^T y = z, choosing each sign of s to reinforce the partial
 // sum. A chain of moderate pivots can amplify errors even if no individual
 // pivot is small. The probe only requests verification, never rejects A.
+template <bool ScreenFloat>
 constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
                                 auto &inverse_peak) {
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
@@ -298,17 +312,46 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
         }
         v = (v + (v < 0 ? -1 : 1)) / lu(i, i);
     }
+    bool cancelled = false;
     for (index_t k = n; k > 0; --k) {
         const index_t i = k - 1;
         auto &v = rows(i).value;
+        const auto z = v;
         for (index_t j = k; j < n; ++j) {
             v -= lu(j, i) * rows(j).value;
+        }
+        if constexpr (ScreenFloat) {
+            // L^T can cancel a large intermediate from U^T. Keep that
+            // warning for component screening only, never for rank.
+            inverse_peak =
+                std::max(inverse_peak, magnitude(z) * rows(i).weight);
+            cancelled |= magnitude(v) <= 0x1p-8 * magnitude(z);
         }
         const auto growth = magnitude(v) * rows(i).weight;
         inverse_peak = std::max(inverse_peak, growth);
         if (!core::is_finite_value(growth) ||
             (growth > 1 && threshold * growth >= 1 / growth)) {
             return true;
+        }
+    }
+    if constexpr (ScreenFloat) {
+        // If L^T lost a third of a float significand, screen its
+        // amplification separately. Choose reciprocal pivot signs
+        // to reinforce the sum. Reuse the row buffer once per LU.
+        if (!cancelled)
+            return false;
+        // Stop when cutoff_for() will already flag every component.
+        constexpr auto full = std::numeric_limits<float>::epsilon() /
+                              (2 * std::numeric_limits<double>::epsilon());
+        for (index_t k = n; k > 0 && inverse_peak < full; --k) {
+            const index_t i = k - 1;
+            auto &v = rows(i).value;
+            v = 0;
+            for (index_t j = k; j < n; ++j)
+                v -= lu(j, i) * rows(j).value;
+            v += (v < 0 ? -1 : 1) / magnitude(lu(i, i));
+            inverse_peak =
+                std::max(inverse_peak, magnitude(v) * rows(i).weight);
         }
     }
     return false;
@@ -770,7 +813,8 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 return true;
             }
         }
-        return needs_rank_check(lu, rows, eps * norm, inverse_peak);
+        return needs_rank_check<std::same_as<Calc, float>>(
+            lu, rows, eps * norm, inverse_peak);
     };
     const auto variable = [&](index_t j) {
         return columns ? (*columns)(j) : j;
@@ -1112,6 +1156,12 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         // leave the rounded column intact for the usual fallback.
         for (index_t i = 0; i < n; ++i) {
             const auto next = value(i) + delta(i).value;
+            // Preserve a structural zero, including its sign. Every
+            // original row must still pass the exact residual check.
+            if (next == 0 && value(i) == 0) {
+                delta(i).bound = value(i);
+                continue;
+            }
             if (!(magnitude(next) >= 0x1p-126 &&
                   magnitude(next) <= std::numeric_limits<float>::max()))
                 return false;
@@ -1799,14 +1849,20 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     // A uniform RHS can leave tiny noise or cancel a true
                     // component to zero. Skip the zeros only when their
                     // paired pivot rows form a closed homogeneous subsystem.
-                    const auto tiny_component = [&] {
+                    const auto needs_blocks = [&] {
                         if (smallest != 0)
                             return true;
+                        // Match the normal-column test above. After complete
+                        // pivoting keep the independent inverse warning.
+                        const T floor =
+                            (growth ? cutoff_for(1) : float_roundoff) * largest;
+                        bool needs_correction = false;
                         for (index_t i = 0; i < n; ++i) {
                             const auto v = magnitude(rows(i).value);
                             if (v != 0) {
-                                if (v <= cutoff)
+                                if (v <= floor)
                                     return true;
+                                needs_correction |= v <= cutoff;
                                 continue;
                             }
                             if (input(rhs(rows(i).source, col)) != 0)
@@ -1817,6 +1873,13 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                                     return true;
                             }
                         }
+                        // Every zero is structural. As for a normal
+                        // column, retain verify() after complete pivoting.
+                        if (needs_correction) {
+                            if (n <= cap || !small_correction(col, false))
+                                return true;
+                            lost = false;
+                        }
                         return false;
                     };
                     // A small row residual need not bound a component
@@ -1824,7 +1887,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     // sensitive column can also err inwards at max().
                     if (sensitive || tiny || boundary || largest == top ||
                         (largest >= top / 2 && (growth || lost)) ||
-                        (lost && (mixed || tiny_component()))) {
+                        (lost && (mixed || needs_blocks()))) {
                         return solve_blocks(col);
                     }
                 } else if (boundary) {

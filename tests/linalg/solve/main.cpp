@@ -824,6 +824,46 @@ TEST(Solve, FloatEndpointWithThreeRowDenominators) {
     }
 }
 
+TEST(Solve, GrowthWithIndependentZeroRows) {
+    // H is a Hadamard matrix. Its growth and the inverse of the leading
+    // pair together flag q/48, although 3H x = H q/16 is well conditioned.
+    // The trailing pair is homogeneous in the first column. The zero in
+    // the last column, however, comes from cancellation in a nonzero RHS.
+    constexpr int m = 64, n = m + 4, k = 3;
+    constexpr float h = 0x1p-16f;
+    std::array<float, n * n> matrix{};
+    std::array<float, n * k> values{};
+    md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+    md::mdspan<float, md::dims<2>> b(values.data(), n, k);
+    a(0, 0) = a(0, 1) = a(1, 0) = 1;
+    a(1, 1) = 1 - h;
+    const auto sign = [](unsigned i, unsigned j) {
+        return std::popcount(i & j) % 2 ? -1.f : 1.f;
+    };
+    for (int i = 0; i < m; ++i) {
+        for (int j = 0; j < m; ++j)
+            a(i + 2, j + 2) = 3 * sign(i, j);
+        for (int c = 0; c < k; ++c)
+            b(i + 2, c) = ((i == 0 ? m : 0) - 2 * sign(i, c)) / 16;
+    }
+    a(n - 2, n - 2) = a(n - 2, n - 1) = a(n - 1, n - 2) = 1;
+    a(n - 1, n - 1) = -1;
+    b(n - 2, 1) = 2;
+    b(n - 2, 2) = b(n - 1, 2) = 1;
+    for (int c = 0; c < k; ++c)
+        b(1, c) = h;
+    const auto [x, ok] = md::linalg::solve(a, b);
+    ASSERT_TRUE(ok);
+    for (int c = 0; c < k; ++c) {
+        EXPECT_EQ(x(0, c), 1);
+        EXPECT_EQ(x(1, c), -1);
+        for (int i = 0; i < m; ++i)
+            EXPECT_EQ(x(i + 2, c), (i == c ? -1.f : 1.f) / 48);
+        EXPECT_EQ(x(n - 2, c), c == 0 ? 0 : 1);
+        EXPECT_EQ(x(n - 1, c), c == 1 ? 1 : 0);
+    }
+}
+
 TEST(Solve, MixedScalesRefineThroughZero) {
     // Exact x = (t, t/2, 1-t/2, 1-t/2, 1, 0). A correction to zero
     // can be 100% of an already tiny component. It must not cause the
@@ -889,6 +929,78 @@ TEST(Solve, FloatGrowthPreservesSmallComponent) {
                 EXPECT_EQ(x(i), expected[i]);
         }
     }
+}
+
+TEST(Solve, FloatInverseProbeCancellation) {
+    // At e = 0, A^T (0,0,0,2,2) = 1. A single probe can miss the
+    // small pivot's amplification even when A and b are exact floats.
+    constexpr auto check = [](float d, float e) {
+        constexpr float t = 0x1p-23f;
+        constexpr float u = 35.f / 32, v = 50.f / 32, w = -29.f / 16;
+        Fixed<float, 5, 5> a{};
+        a(0, 0) = u;
+        a(1, 1) = v;
+        a(2, 0) = a(2, 1) = w;
+        a(2, 2) = d;
+        for (int j = 0; j < 3; ++j)
+            a(3, j) = a(4, j) = .25f;
+        a(3, 3) = 1 + e;
+        a(4, 4) = 1 - e;
+        a(3, 4) = a(4, 3) = -.5f;
+        const Fixed<float, 5> b{{u, -v, d * t, .125f + (t + e) / 4,
+                                  .125f + (t - e) / 4}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        return ok && x(0) == 1 && x(1) == -1 && x(2) == t &&
+               x(3) == .25f && x(4) == .25f;
+    };
+    static_assert(check(0x1p-17f, 0));
+    static_assert(check(0x1p-15f, 0x1p-6f));
+
+    // The same cancellation masks an entire triangular chain. Losing
+    // the small component here can change its sign. All RHS entries
+    // are exact, since the first m-1 components sum to zero.
+    const auto chain = [](int m, float diag, float lower, float e, float t,
+                          bool permute) {
+        constexpr int capacity = 42;
+        const int n = m + 2;
+        std::array<float, capacity * capacity> matrix{};
+        std::array<float, capacity> expected{}, values{};
+        md::mdspan<float, md::dims<2>> a(matrix.data(), n, n);
+        md::mdspan<float, md::dims<1>> b(values.data(), n);
+        for (int i = 0; i < m; ++i) {
+            for (int j = 0; j < i; ++j)
+                a(i, j) = lower;
+            a(i, i) = diag;
+            a(m, i) = a(m + 1, i) = .25f;
+            expected[i] = i == 0 ? 1.f : i < 3 ? -.5f : i % 2 ? 1.f : -1.f;
+        }
+        expected[m - 1] = t;
+        expected[m] = expected[m + 1] = 1;
+        a(m, m + 1) = a(m + 1, m) = -.5f;
+        a(m, m) = 1 + e;
+        a(m + 1, m + 1) = 1 - e;
+        if (permute) {
+            for (int i = 0; i < n; ++i)
+                std::swap(a(i, 0), a(i, 1));
+            std::swap(expected[0], expected[1]);
+        }
+        for (int i = 0; i < n; ++i) {
+            double sum = 0;
+            for (int j = 0; j < n; ++j)
+                sum += double(a(i, j)) * expected[j];
+            b(i) = static_cast<float>(sum);
+            ASSERT_EQ(double(b(i)), sum);
+        }
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        for (int i = 0; i < n; ++i)
+            EXPECT_EQ(x(i), expected[i]);
+    };
+    for (float t : {-0x1p-22f, 0x1p-22f}) {
+        chain(40, 35.f / 32, -29.f / 32, 0, t, false);
+        chain(40, 35.f / 32, -29.f / 32, 0x1p-14f, t, false);
+    }
+    chain(28, 73.f / 64, -59.f / 64, 7.f / 512, 0x1p-17f, true);
 }
 
 TEST(Solve, SensitiveFloatPreservesIndependentComponents) {
@@ -1012,10 +1124,10 @@ TEST(Solve, SensitiveFloatBlockWithPermutedRows) {
 
 TEST(Solve, DiagonallyDominantFloatBlock) {
     // The sensitive pair requires a retry. In the other block x_i = 1/3
-    // cancels the two tiny terms. Its diagonal exceeds the sum of the
-    // other large coefficients by just 3d. Relative weights are too
-    // small and full exact elimination exceeds the constexpr budget.
-    static_assert([] {
+    // cancels the two tiny terms. With one coordinate scaled by r,
+    // solving (R A R)y = R b gives y = inv(R)x for R = diag(r,1,...).
+    // Exact elimination would exceed the constant evaluation budget.
+    constexpr auto check = [](float r, bool homogeneous = false) {
         constexpr int m = 12;
         constexpr float h = 0x1p-24f, d = 0x1p120f, t = 0x1p-120f;
         Fixed<float, m + 2, m + 2> a{};
@@ -1026,19 +1138,38 @@ TEST(Solve, DiagonallyDominantFloatBlock) {
         for (int i = 0; i < m; ++i) {
             for (int j = 0; j < m; ++j)
                 a(i + 2, j + 2) = 3 * d;
+            if (homogeneous && i == 0) {
+                // Negate x_0 so the first equation has zero RHS.
+                a(2, 2) = 3 * (m - 1) * d;
+                continue;
+            }
+            // Keep both tiny terms off the negated coordinate.
+            const auto other = [&](int k) {
+                return homogeneous ? 1 + (i + k - 1) % (m - 1) : i ^ k;
+            };
             a(i + 2, i + 2) = 3 * (m - 2) * d;
-            a(i + 2, (i ^ 1) + 2) = t;
-            a(i + 2, (i ^ 2) + 2) = -t;
-            b(i + 2) = (2 * m - 5) * d;
+            a(i + 2, other(1) + 2) = t;
+            a(i + 2, other(2) + 2) = -t;
+            b(i + 2) = (2 * m - (homogeneous ? 7 : 5)) * d;
         }
+        for (int i = 2; i < m + 2; ++i) {
+            a(i, 2) *= r;
+            a(2, i) *= r;
+        }
+        b(2) *= r;
         const auto [x, ok] = md::linalg::solve(a, b);
-        if (!ok || x(0) != 1 || x(1) != -1)
+        const float first = (homogeneous ? -1.f : 1.f) / (3 * r);
+        if (!ok || x(0) != 1 || x(1) != -1 || x(2) != first)
             return false;
-        for (int i = 2; i < m + 2; ++i)
+        for (int i = 3; i < m + 2; ++i)
             if (x(i) != 1.f / 3)
                 return false;
         return true;
-    }());
+    };
+    static_assert(check(1.f));
+    // The first row loses strict diagonal dominance after scaling.
+    static_assert(check(0.75f));
+    static_assert(check(0.75f, true));
 }
 
 TEST(Solve, ScaledFloatMatrixRhs) {
