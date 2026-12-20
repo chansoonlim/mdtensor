@@ -9,12 +9,74 @@
 
 #pragma once
 
+#include <cstddef>
+#include <limits>
+#include <type_traits>
+
 #include "detail/contract.hpp"
 #include "dot.hpp"
 #include "matvec.hpp"
 #include "vecmat.hpp"
 
 namespace mdtensor::linalg {
+namespace detail {
+
+// Keep the existing contraction order and all its rounding checks. With
+// ordinary strided views, cache offsets instead of invoking two mappings
+// per product. Keep indexing inside the lambdas so empty inputs need no
+// pointer arithmetic, including when their handles are null.
+template <class Calc, class A, class B, class C>
+constexpr void matmul_row(const A &a, const B &b, const C &out,
+                          typename C::index_type i) {
+    if constexpr (core::detail::direct_view<A> && core::detail::direct_view<B>) {
+        const auto *x = a.data_handle();
+        const auto *y = b.data_handle();
+        const std::size_t row = std::size_t(i) * a.stride(0);
+        const std::size_t sx = a.stride(1), sy = b.stride(0);
+        for (typename C::index_type j = 0; j < out.extent(1); ++j) {
+            const std::size_t col = std::size_t(j) * b.stride(1);
+            out(i, j) = contract<Calc>(
+                a.extent(1), [&](auto k) { return x[row + k * sx]; },
+                [&](auto k) { return y[k * sy + col]; });
+        }
+    } else {
+        for (typename C::index_type j = 0; j < out.extent(1); ++j) {
+            out(i, j) = contract<Calc>(
+                a.extent(1),
+                [&](auto k) -> decltype(auto) { return a(i, k); },
+                [&](auto k) -> decltype(auto) { return b(k, j); });
+        }
+    }
+}
+
+#ifdef MDTENSOR_USE_OPENMP
+
+// Split the outer batch axis when present and independent rows otherwise.
+// Estimate work in scalar products, saturating before multiplication.
+template <core::Backend backend, class C>
+[[nodiscard]] bool parallel_matmul(std::size_t n, const C &out) {
+    const std::size_t outer = out.extent(0);
+    if (outer < 2 || !n || !out.is_unique()) return false;
+    const auto count = core::extents_size(out.extents());
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    const auto work = count > max / n ? max : count * n;
+    if constexpr (backend == core::Backend::AUTO) {
+        // Team startup can dominate a single 64^3 product. Apply a larger
+        // minimum here before the common per-worker and nesting checks.
+        return work >= 1048576 &&
+               core::detail::select_elementwise_backend(
+                   backend, outer, n, work) == core::Backend::OPENMP;
+    } else {
+        // Keep the existing explicit batch path for small matrices.
+        return (C::rank() > 2 || work >= 32768) && !omp_in_parallel() &&
+               omp_get_max_threads() > 1;
+    }
+}
+
+#endif
+
+} // namespace detail
+
 namespace ufunc {
 
 template <core::arithmetic_c calc_t>
@@ -29,12 +91,7 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     using out_index_t = typename decltype(out_mds)::index_type;
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
-        for (out_index_t j = 0; j < out_mds.extent(1); j++) {
-            out_mds(i, j) = detail::contract<calc_t>(
-                in1_mds.extent(1),
-                [&](auto k) -> decltype(auto) { return in1_mds(i, k); },
-                [&](auto k) -> decltype(auto) { return in2_mds(k, j); });
-        }
+        detail::matmul_row<calc_t>(in1_mds, in2_mds, out_mds, i);
     }
 }
 
@@ -88,14 +145,51 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), std::index_sequence<2, 2>{},
             uout_exts, in1_mds, in2_mds);
 
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&...elems) {
-                ufunc::matmul_ufunc_native<calc_t>(
-                    std::forward<decltype(elems)>(elems)...);
-            },
-            std::index_sequence<2, 2, 2>{},
-            std::integer_sequence<bool, true, true, false>{}, in1_mds,
-            in2_mds, out_md);
+#ifdef MDTENSOR_USE_OPENMP
+        // Resolve the full output type before capture by reference. Each
+        // batch slice has rank two even when the full result is batched.
+        using result_type = std::remove_cvref_t<decltype(out_md)>;
+#endif
+        // Alias staging and broadcast validation precede the parallel loop.
+        const auto run = [&]<core::Backend selected>() {
+            core::batch<selected, core::alias_mode_v<out_t, mode>>(
+                [](const auto &a, const auto &b, const auto &dst) {
+#ifdef MDTENSOR_USE_OPENMP
+                    if constexpr (selected == core::Backend::OPENMP &&
+                                  result_type::rank() == 2) {
+#pragma omp parallel for schedule(static)
+                        for (std::size_t i = 0; i < std::size_t(dst.extent(0));
+                             ++i) {
+                            detail::matmul_row<calc_t>(a, b, dst, i);
+                        }
+                        return;
+                    }
+#endif
+                    ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
+                },
+                std::index_sequence<2, 2, 2>{},
+                std::integer_sequence<bool, true, true, false>{}, in1_mds,
+                in2_mds, out_md);
+        };
+#ifdef MDTENSOR_USE_OPENMP
+        if constexpr ((backend == core::Backend::AUTO ||
+                       backend == core::Backend::OPENMP) &&
+                      core::detail::direct_view<decltype(in1_mds)> &&
+                      core::detail::direct_view<decltype(in2_mds)> &&
+                      core::detail::direct_view<decltype(core::to_mdspan(out_md))>) {
+            if (!std::is_constant_evaluated() &&
+                detail::parallel_matmul<backend>(uin1_exts.extent(1),
+                                                  core::to_mdspan(out_md))) {
+                run.template operator()<core::Backend::OPENMP>();
+                return out_md;
+            }
+        }
+        constexpr auto fallback = backend == core::Backend::OPENMP
+                                      ? core::Backend::NATIVE : backend;
+#else
+        constexpr auto fallback = backend;
+#endif
+        run.template operator()<fallback>();
 
         return out_md;
     }

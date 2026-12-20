@@ -22,7 +22,7 @@ template <core::floating_c calc_t>
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
 
-    return detail::solve_columns<calc_t>(
+    return detail::solve_columns<calc_t, decltype(b_mds)::static_extent(0)>(
         a_mds, x_mds, [&](auto i, auto col) {
             if constexpr (decltype(b_mds)::rank() == 1) {
                 return b_mds(i);

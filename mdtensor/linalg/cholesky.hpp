@@ -204,9 +204,20 @@ struct cholesky_pair {
 
         constexpr bool append(T v, int blocks) {
             if (v == 0) return true;
-            if (used == capacity) return false;
-            add([&](std::size_t k) -> part & { return terms[k]; },
-                used, v, blocks);
+            const auto at = [&](std::size_t k) -> part & { return terms[k]; };
+            if (used == capacity) {
+                // A cancellation can leave several short residuals.
+                // Reinsert largest first to merge adjacent parts before
+                // abandoning the exact correction. Keep the same budget.
+                const auto old = *this;
+                used = 0;
+                for (std::size_t k = capacity; k > 0; --k) {
+                    const auto x = old.terms[k - 1];
+                    add(at, used, x.value, x.blocks);
+                }
+                if (used == capacity) return false;
+            }
+            add(at, used, v, blocks);
             return true;
         }
 
@@ -261,6 +272,56 @@ struct cholesky_pair {
         }
     };
 
+    // For the leading block B and cross columns x = A[:j,i],
+    // y = A[:j,j], B*x = lambda*x and y^T*x = 0 imply
+    // y^T*inv(B)*x = 0. If Aij is also zero, (x,0) remains an
+    // eigenvector of the next leading block. Reuse that proof across
+    // this row. Any inexact operation falls back to the general minor.
+    template <class Index>
+    struct eigen_prefix {
+        Index row{}, order{};
+
+        constexpr bool orthogonal(Index i, Index j, const auto &element) {
+            const auto dot = [&](Index r) {
+                cholesky_pair result{};
+                for (Index k = 0; k < j && result.exact; ++k) {
+                    if constexpr (std::same_as<decltype(element(i, k)), float>) {
+                        // Every float32 product fits exactly in double.
+                        const T x = element(i, k), y = element(r, k);
+                        result = sum(result.hi, -x * y);
+                    } else {
+                        const auto x = cholesky_pair{element(i, k)}.normalized();
+                        const auto y = cholesky_pair{element(r, k)}.normalized();
+                        auto p = product(x, y);
+                        p.blocks = x.blocks + y.blocks;
+                        result = result - p;
+                    }
+                }
+                return result.normalized();
+            };
+            const auto cross = dot(j);
+            if (!cross.exact || cross.hi != 0) return false;
+            if (row != i || order != j) {
+                cholesky_pair eigenvalue{};
+                for (Index r = 0; r < j; ++r) {
+                    const auto x = cholesky_pair{element(i, r)}.normalized();
+                    const auto d = dot(r);
+                    if (!d.exact) return false;
+                    if (x.hi == 0) {
+                        if (d.hi != 0) return false;
+                        continue;
+                    }
+                    const auto q = update(d, {-1}, x);
+                    if (!q.exact || q.hi == 0) return false;
+                    if (eigenvalue.hi != 0 && (q.hi != eigenvalue.hi ||
+                        q.blocks != eigenvalue.blocks)) return false;
+                    eigenvalue = q;
+                }
+            }
+            return true;
+        }
+    };
+
     // Coupled columns can contain rounded divisions already. A bordered
     // minor divided by its leading minor gives the original Schur entry
     // without intermediate division. Limit the order of this O(m^4)
@@ -268,9 +329,16 @@ struct cholesky_pair {
     // parts. If either budget runs out, use the scaled LDL estimate.
     template <class Index>
     static constexpr std::optional<cholesky_pair> bordered(
-        Index i, Index j, const auto &ld, const auto &element) {
-        // Dense 16-predecessor cancellation may exceed the default
-        // C++20 constant evaluation budget on GCC 14.
+        Index i, Index j, const auto &ld, const auto &element,
+        eigen_prefix<Index> &prefix) {
+        if (prefix.orthogonal(i, j, element)) {
+            const T a = element(i, j);
+            if (a == 0) {
+                prefix.row = i;
+                prefix.order = j + 1;
+            }
+            return cholesky_pair{a}.normalized();
+        }
         constexpr unsigned limit = 17;
         Index active[limit - 1]{};
         unsigned count = 0;
@@ -347,12 +415,26 @@ constexpr std::size_t cholesky_offset(std::size_t i) {
     return i % 2 ? i * (i / 2 + 1) : (i / 2) * (i + 1);
 }
 
+// A float32 factor can still be live when a retry needs the second
+// packed triangle, row scales and two expansion parts per row. Bound
+// their combined static storage without changing the public shape.
 template <class T, class Matrix>
-constexpr auto cholesky_storage(const Matrix &src) {
-    constexpr auto dim = Matrix::static_extent(0);
+constexpr auto cholesky_rows(const Matrix &src) {
+    using pair = cholesky_pair<T>;
+    constexpr auto n = std::min(Matrix::static_extent(0), Matrix::static_extent(1));
+    constexpr auto row = sizeof(T) + 2 * sizeof(typename pair::part);
+    constexpr auto packed = sizeof(pair) + sizeof(T);
+    constexpr bool small = n <= factorization_stack_bytes / row &&
+        cholesky_offset(n) * packed + n * row <= factorization_stack_bytes;
+    return core::extents<std::size_t, small ? n : core::dyn>{src.extent(0)};
+}
+
+template <class T, class Rows>
+constexpr auto cholesky_storage(const Rows &rows) {
+    constexpr auto dim = Rows::static_extent(0);
     constexpr auto count = dim == core::dyn ? core::dyn : cholesky_offset(dim);
     return core::make_tensor<T>(
-        core::extents<std::size_t, count>{cholesky_offset(src.extent(0))});
+        core::extents<std::size_t, count>{cholesky_offset(rows.extent(0))});
 }
 
 template <class calc_t, class T, class Matrix>
@@ -361,8 +443,8 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
     using pair = cholesky_pair<T>;
     using index_t = typename Matrix::index_type;
     const auto n = src.extent(0);
-    auto tmp = cholesky_storage<pair>(src);
-    const auto rows = core::slice_extents_from_left<1>(src.extents());
+    const auto rows = cholesky_rows<T>(src);
+    auto tmp = cholesky_storage<pair>(rows);
     auto scale = core::make_tensor<T>(rows);
     // A partial sum of the off-diagonal updates can dwarf both Aij
     // and the final answer. Keep a nonoverlapping expansion until all
@@ -379,6 +461,7 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         return tmp(cholesky_offset(i) + j);
     };
 
+    typename pair::template eigen_prefix<index_t> prefix{};
     // Equilibrate by exact powers of two before splitting products.
     // Normalized diagonals are in [1,4), even for very different scales.
     for (index_t i = 0; i < n; ++i) {
@@ -400,12 +483,11 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         // exact even when 3072 / 9 is inexact. Keeping row i in its own
         // units avoids losing small, representable off-diagonal factors.
         for (index_t j = 0; j <= i; ++j) {
-            const T a = static_cast<calc_t>(entry(src, i, j));
+            const T a = i == j ? d : static_cast<calc_t>(entry(src, i, j));
             if (!core::is_finite_value(a)) return false;
-            pair r = pair{a}.normalized().scaled(scale(j));
-            if (i == j) {
-                r = r.scaled(scale(i));
-            }
+            const pair initial = i == j ? pair{d}
+                                        : pair{a}.normalized().scaled(scale(j));
+            pair r = initial;
             std::size_t used = 0;
             // An off-diagonal entry with two predecessors requires
             // at least four rows. Exclude shorter fixed shapes here.
@@ -430,50 +512,53 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                     r = r - term;
                 }
             }
-            if (i != j) {
-                // Subtract largest first so leading cancellations expose
-                // the smaller parts before rounding to a pair.
-                while (used != 0) {
-                    const auto p = at(--used);
-                    r = r - pair{p.value, 0, true, p.blocks};
+            // Subtract largest first so leading cancellations expose
+            // the smaller parts before rounding to a pair.
+            while (used != 0) {
+                const auto p = at(--used);
+                r = r - pair{p.value, 0, true, p.blocks};
+            }
+            // Crossing a normalization boundary can change blocks by
+            // one even for almost equal magnitudes. Compare them on
+            // the same scale before running the bordered correction.
+            const auto gap = peak.blocks - r.blocks;
+            constexpr T rel = sqrt(std::numeric_limits<T>::epsilon());
+            bool proven = r.exact;
+            if (!proven && (r.hi == 0 || gap > 1 ||
+                (gap >= 0 && magnitude(r.hi) * (gap ? T{0x1p-256} : T{1}) <
+                                  rel * magnitude(peak.hi)))) {
+                // The exact numerator also certifies a tiny diagonal's
+                // sign. Its quotient may still be rounded, so do not
+                // mark the resulting LDL entry exact for later columns.
+                typename pair::fraction exact(initial);
+                bool possible = true;
+                for (index_t k = 0; k < j && possible; ++k) {
+                    auto x = ld(i, k);
+                    if (i == j) x = x.scaled(scale(i));
+                    possible = exact.subtract(x, ld(j, k).scaled(scale(j)),
+                                              ld(k, k));
                 }
-                // Crossing a normalization boundary can change blocks by
-                // one even for almost equal magnitudes. Compare them on
-                // the same scale before running the bordered correction.
-                const auto gap = peak.blocks - r.blocks;
-                constexpr T rel = sqrt(std::numeric_limits<T>::epsilon());
-                if (expand && !r.exact &&
-                    (r.hi == 0 || gap > 1 ||
-                     (gap >= 0 && magnitude(r.hi) * (gap ? T{0x1p-256} : T{1}) <
-                                      rel * magnitude(peak.hi)))) {
-                    // Independent columns can also occur beside a
-                    // sensitive block that triggered a full retry.
-                    typename pair::fraction exact(pair{a}.normalized().scaled(scale(j)));
-                    bool possible = true;
-                    for (index_t k = 0; k < j && possible; ++k) {
-                        possible = exact.subtract(ld(i, k), ld(j, k).scaled(scale(j)),
-                                                  ld(k, k));
-                    }
-                    if (possible) {
-                        r = exact.value();
-                    } else if (auto rem = pair::bordered(i, j, ld,
-                                   [&](index_t row, index_t col) {
-                                       return static_cast<calc_t>(entry(
-                                           src, std::max(row, col),
-                                           std::min(row, col)));
-                                   })) {
+                if (possible) {
+                    r = exact.value();
+                    proven = true;
+                } else if (i != j) {
+                    if (auto rem = pair::bordered(i, j, ld,
+                            [&](index_t row, index_t col) {
+                                return static_cast<calc_t>(entry(
+                                    src, std::max(row, col), std::min(row, col)));
+                            }, prefix)) {
                         r = rem->scaled(scale(j));
                     }
                 }
+            }
+            if (i != j) {
                 ld(i, j) = r;
                 continue;
             }
             if (!(r.hi > 0 && core::is_finite_value(r.hi))) {
                 return false;
             }
-            // Exact elimination has no rounding error to propagate, even
-            // for a badly conditioned block with a large inverse factor.
-            if (r.exact) {
+            if (proven) {
                 ld(i, i) = r;
                 continue;
             }
@@ -559,12 +644,16 @@ template <bool upper, core::floating_c calc_t>
         using pair = detail::cholesky_pair<work_t>;
         const auto independent = [&](index_t i, index_t j, work_t aij)
             -> std::optional<pair> {
-            typename pair::fraction exact(pair{aij}.normalized());
-            for (index_t k = 0; k < j; ++k) {
+            // Check dependencies before building any exact fractions.
+            for (index_t k = 1; k < j; ++k) {
                 if (work(i, k) == 0 || work(j, k) == 0) continue;
                 for (index_t h = 0; h < k; ++h) {
                     if (work(k, h) != 0) return {};
                 }
+            }
+            typename pair::fraction exact(pair{aij}.normalized());
+            for (index_t k = 0; k < j; ++k) {
+                if (work(i, k) == 0 || work(j, k) == 0) continue;
                 const work_t d = diagonal(k);
                 const auto original = [&](index_t row) {
                     const work_t x = !widen && d == 1
@@ -577,6 +666,7 @@ template <bool upper, core::floating_c calc_t>
             }
             return exact.value();
         };
+        typename pair::template eigen_prefix<index_t> prefix{};
         const auto corrected = [&](index_t i, index_t j, work_t aij)
             -> std::optional<work_t> {
             auto rem = independent(i, j, aij);
@@ -588,7 +678,7 @@ template <bool upper, core::floating_c calc_t>
                     [&](index_t row, index_t k) {
                         return static_cast<calc_t>(entry(
                             src, std::max(row, k), std::min(row, k)));
-                    });
+                    }, prefix);
                 if (!rem) return {};
             }
             const work_t value = pair::restore(rem->hi, 2 * rem->blocks);
@@ -829,8 +919,9 @@ template <bool upper, core::floating_c calc_t>
 
     if constexpr (widen && std::same_as<output_t, float>) {
         // Only a narrow destination needs separate storage. Pack one
-        // triangle and retain static allocation for known dimensions.
-        auto tmp = detail::cholesky_storage<work_t>(src);
+        // triangle and retain static storage for small known dimensions.
+        auto tmp = detail::cholesky_storage<work_t>(
+            detail::cholesky_rows<work_t>(src));
         return factor([&](index_t i, index_t j) -> work_t & {
             return tmp(detail::cholesky_offset(i) + j);
         });

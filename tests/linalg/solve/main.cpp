@@ -9,6 +9,8 @@
 
 #include "tests/common/property.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -142,6 +144,182 @@ TEST(Solve, FloatEndpointRequiresAnExactCertificate) {
     EXPECT_EQ(x(0, 1, 0), -top);
     EXPECT_FALSE(valid(1));
     EXPECT_FALSE(valid(2));
+}
+
+TEST(Solve, RoundedColumnKeepsExactZeroComponents) {
+    // b is proportional to column 0. Its quotient needs rounding to
+    // binary32, but the two other components are exactly zero.
+    constexpr float h = 0x1p126f;
+    constexpr float rounded = static_cast<float>(0x1p129 / 3.);
+    constexpr float coeff[] = {.125f, .25f, .375f, .5f, .625f,
+                               .75f, .875f, 1, 1.5f, 2};
+    for (float c : {.375f, .75f}) {
+        const float b = c == .375f ? h : 2 * h;
+        const Fixed<float, 3> rhs{{b, b, b}};
+        for (float u : coeff) {
+            for (float v : coeff) {
+                for (float w : coeff) {
+                    const Fixed<float, 3, 3> a{{c, u, 0, c, -v, 0, c, 0, w}};
+                    const auto [x, ok] = md::linalg::solve(a, rhs);
+                    ASSERT_TRUE(ok);
+                    EXPECT_EQ(x(0), rounded);
+                    EXPECT_EQ(x(1), 0);
+                    EXPECT_EQ(x(2), 0);
+                }
+            }
+        }
+    }
+
+    constexpr float half = std::numeric_limits<float>::max() / 2;
+    constexpr Fixed<float, 3, 3> a{{.75f, .25f, .25f,
+                                    -1.25f, 0, .75f,
+                                    -.25f, .5f, -.5f}};
+    constexpr Fixed<float, 3> b{{half / 4, 0, half / 2}};
+    constexpr auto v = md::linalg::solve(a, b);
+    static_assert(v.second && v.first(0) == 0 && v.first(1) == half &&
+                  v.first(2) == 0);
+}
+
+TEST(Solve, MixedScalesPreserveSmallComponents) {
+    // The first two equations determine x0 = 2^129 / 3 and x1 = 0.
+    // The rounding error in x0 cannot change x2 = 1.
+    constexpr float h = 0x1p126f;
+    constexpr float rounded = static_cast<float>(0x1p129 / 3.);
+    constexpr Fixed<float, 3, 3> a{{.375f, .5f, 0, .375f, -.375f, 0, 0, 1, 1}};
+    constexpr Fixed<float, 3> b{{h, h, 1}};
+    constexpr auto v = md::linalg::solve(a, b);
+    static_assert(v.second && v.first(0) == rounded && v.first(1) == 0 &&
+                  v.first(2) == 1);
+
+    Fixed<float, 3, 2> rhs{{h, -h, h, -h, 1, -1}};
+    const auto [out, valid] = md::linalg::solve(a, rhs, rhs);
+    ASSERT_TRUE(valid);
+    EXPECT_EQ(out.data_handle(), rhs.data());
+    EXPECT_MD_EQ(rhs, (Fixed<float, 3, 2>{{rounded, -rounded, 0, 0, 1, -1}}));
+
+    // b equals 2^60 times column 0 minus column 2. In the homogeneous
+    // third equation the relative residual alone can stay at 1 even as
+    // both components converge rapidly to zero.
+    constexpr double k = 0x1p60;
+    const Fixed<double, 4, 4> m{{0, 1, 5, -3, -4, -3, 0, 3,
+                                  0, 3, 0, -4, -3, 5, 0, 2}};
+    const Fixed<double, 4> d{{-5, -4 * k, 0, -3 * k}};
+    const auto [x, ok] = md::linalg::solve(m, d);
+    ASSERT_TRUE(ok);
+    EXPECT_MD_EQ(x, (Fixed<double, 4>{{k, 0, -1, 0}}));
+}
+
+TEST(Solve, FloatEndpointIsIndependentOfEquationAndVariableOrder) {
+    // Eliminating x1 - x2 from the first two rows gives x0 = top.
+    // A rounded c/3 cannot certify all rows exactly. The range decision
+    // for x0 must still be independent of the ordering of the system.
+    constexpr float top = std::numeric_limits<float>::max();
+    constexpr Fixed<float, 3, 3> a{{.25f, -.75f, .75f,
+                                    -.25f, -1, 1,
+                                    0, 1, 2}};
+    for (float c : {1.f, 3.f}) {
+        const Fixed<float, 3> b{{top / 4, -top / 4, c}};
+        const Fixed<float, 3> ref{{top, c / 3, c / 3}};
+        std::array<int, 3> p{0, 1, 2}, q{0, 1, 2};
+        do {
+            do {
+                Fixed<float, 3, 3> m{};
+                Fixed<float, 3> rhs{};
+                for (int i = 0; i < 3; ++i) {
+                    rhs(i) = b(p[i]);
+                    for (int j = 0; j < 3; ++j) m(i, j) = a(p[i], q[j]);
+                }
+                const auto [x, ok] = md::linalg::solve(m, rhs);
+                ASSERT_TRUE(ok);
+                for (int j = 0; j < 3; ++j) EXPECT_EQ(x(j), ref(q[j]));
+            } while (std::next_permutation(q.begin(), q.end()));
+        } while (std::next_permutation(p.begin(), p.end()));
+    }
+}
+
+TEST(Solve, FloatEndpointBeyondWorkingPrecision) {
+    // x0 = top * (1 + d). NumPy 2.3.5 returns top for both signs.
+    // The validity flag rejects overflow before rounding to double or
+    // float. An equally small change toward zero must remain valid.
+    constexpr float top = std::numeric_limits<float>::max();
+    for (float d : {0x1p-53f, 0x1p-54f, -0x1p-53f, -0x1p-54f}) {
+        const Fixed<float, 2, 2> a{{1, -d, 0, 1}};
+        const Fixed<float, 2> b{{top, top}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_EQ(bool(ok), d < 0);
+        if (ok) {
+            EXPECT_MD_EQ(x, b);
+        }
+
+        // Independent rows must not hide an overflow in this block.
+        const Fixed<float, 4, 4> block{{1, -d, 0, 0, 0, 1, 0, 0,
+                                         0, 0, 1, 0, 0, 0, 0, 1}};
+        const Fixed<float, 4> rhs{{top, top, 1, 1}};
+        const auto [y, valid] = md::linalg::solve(block, rhs);
+        ASSERT_EQ(bool(valid), d < 0);
+        if (valid) {
+            EXPECT_MD_EQ(y, rhs);
+        }
+    }
+}
+
+TEST(Solve, FloatEndpointInsideLargerSystems) {
+    constexpr float top = std::numeric_limits<float>::max();
+    for (float d : {0x1p-54f, -0x1p-54f}) {
+        // This 2x2 block gives (+top, -top)/(1-d). A dense, independent
+        // 4x4 block must not suppress its range check in either order.
+        for (int k : {0, 4}) {
+            Fixed<float, 6, 6> a{};
+            Fixed<float, 6> b{};
+            a(k, k) = a(k + 1, k) = a(k + 1, k + 1) = 1;
+            a(k, k + 1) = d;
+            b(k) = top;
+            const int start = k == 0 ? 2 : 0;
+            for (int i = start; i < start + 4; ++i) {
+                for (int j = start; j < start + 4; ++j) a(i, j) = 1 + (i == j);
+            }
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_EQ(bool(ok), d < 0);
+            if (ok) {
+                EXPECT_EQ(x(k), top);
+                EXPECT_EQ(x(k + 1), -top);
+            }
+        }
+
+        // The last equation determines the last component exactly.
+        // The penultimate one then requires h*(1+d) before rounding.
+        const Fixed<float, 4, 4> a{{1, -d, 0, 0, 0, 1, -d, 0,
+                                     0, 0, 1, -d, 0, 0, 0, 1}};
+        std::array<int, 4> p{0, 1, 2, 3}, q{0, 1, 2, 3};
+        do {
+            do {
+                Fixed<float, 4, 4> m{};
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+                }
+                for (float h : {top, -top}) {
+                    const Fixed<float, 4> b{{h, h, h, h}};
+                    const auto [v, valid] = md::linalg::solve(m, b);
+                    ASSERT_EQ(bool(valid), d < 0);
+                    if (valid) {
+                        EXPECT_MD_EQ(v, b);
+                    }
+                }
+            } while (std::next_permutation(q.begin(), q.end()));
+        } while (std::next_permutation(p.begin(), p.end()));
+    }
+}
+
+TEST(Solve, FloatMixedScaleMidpoint) {
+    // The exact first component is 1 + 2^-24 +/- 2^-66. Binary64 rounds
+    // both cases to the same binary32 midpoint. Round the exact quotient.
+    for (float d : {0x1p-24f, 0.f, -0x1p-24f}) {
+        const Fixed<float, 3, 3> a{{1, -0x1p-24f, -d, 0, 1, 0, 0, 0, 1}};
+        const Fixed<float, 3> b{{1, 1, 0x1p-42f}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0), d > 0 ? 1.f + 0x1p-23f : 1.f);
+    }
 }
 
 TEST(Solve, ExplicitFloatRoundsInputsBeforeElimination) {

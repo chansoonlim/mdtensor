@@ -492,3 +492,60 @@ TEST(Inverse, SensitivePivotPreservesTheExactInverse) {
         check(d, std::ldexp(1., rng.integer(-32, 32)));
     });
 }
+
+TEST(Inverse, InferOnlySmallSquareWorkspacesFromValidatedAxes) {
+    using Rows = md::extents<std::size_t, md::dyn, 3>;
+    using Cols = md::extents<std::size_t, 3, md::dyn>;
+    using Square = md::extents<std::size_t, 3, 3>;
+    using md::linalg::detail::solve_workspace_extents;
+    static constexpr double data[]{0, 4, 0, 2, 0, 0, 0, 0, 8};
+    static constexpr md::mdspan<const double, Rows> ar(data, 3);
+    const md::mdspan<const double, Cols> ac(data, 3);
+    const md::mdspan<const double, md::dims<2>> a(data, 3, 3);
+    double storage[9]{};
+    md::mdspan<double, Rows> out(storage, 3);
+    md::mdspan<double, md::dims<1>> x(storage, 3);
+    md::mdspan<double, md::extents<std::size_t, 3>> fixed(storage);
+    static_assert(std::same_as<
+        decltype(solve_workspace_extents<double, md::dyn>(ar, x)), Square>);
+    static_assert(std::same_as<
+        decltype(solve_workspace_extents<double, md::dyn>(ac, x)), Square>);
+    static_assert(std::same_as<
+        decltype(solve_workspace_extents<double, 3>(a, x)), Square>);
+    static_assert(std::same_as<
+        decltype(solve_workspace_extents<double, md::dyn>(a, fixed)), Square>);
+    // For a general solve, output columns count RHSs, not equations.
+    static_assert(decltype(solve_workspace_extents<double, md::dyn>(
+                      a, out))::rank_dynamic() == 2);
+    static_assert(decltype(solve_workspace_extents<double, 1024>(
+                      a, x))::rank_dynamic() == 2);
+
+    // Even a fully static input must not force an 8 MiB LU on the stack.
+    using Large = md::mdspan<const double, md::extents<std::size_t, 1024, 1024>>;
+    using Tall = md::mdspan<const double, md::extents<std::size_t, 4096, md::dyn>>;
+    static_assert(decltype(solve_workspace_extents<double, md::dyn>(
+                      std::declval<Large>(), x))::rank_dynamic() == 2);
+    static_assert(decltype(solve_workspace_extents<double, md::dyn>(
+                      std::declval<Tall>(), x))::rank_dynamic() == 2);
+
+    const auto [inverse, ok] = md::linalg::inv(ar);
+    static_assert(std::same_as<decltype(inverse), const md::tensor<double, Rows>>);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(inverse(0, 1), .5);
+    EXPECT_EQ(inverse(1, 0), .25);
+    EXPECT_EQ(inverse(2, 2), .125);
+    const auto inv_out = md::linalg::inv(a, out);
+    static_assert(std::same_as<decltype(inv_out.first), decltype(out)>);
+    ASSERT_TRUE(inv_out.second);
+    EXPECT_MD_ALLCLOSE(inv_out.first, inverse);
+
+    constexpr md::tensor<double, md::extents<std::size_t, 3>> b{{8, 2, 24}};
+    static_assert(md::linalg::solve(ar, b).first(1) == 2.);
+    static_assert(decltype(md::linalg::solve(ar, x).first)::rank_dynamic() == 1);
+    const auto sol = md::linalg::solve(a, b, x);
+    static_assert(std::same_as<decltype(sol.first), decltype(x)>);
+    ASSERT_TRUE(sol.second);
+    EXPECT_EQ(sol.first(0), 1.);
+    EXPECT_EQ(sol.first(1), 2.);
+    EXPECT_EQ(sol.first(2), 3.);
+}

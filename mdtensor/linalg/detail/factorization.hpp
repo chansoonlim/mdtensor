@@ -49,6 +49,39 @@ constexpr void check_square(const A &a, const B &...b) {
         core::slice_extents<B::rank() - rhs_rank_v<B>, 1>(b.extents())...);
 }
 
+inline constexpr std::size_t factorization_stack_bytes = 64 * 1024;
+
+// In each validated system the two axes of A, the RHS rows and the
+// solution rows agree. dyn is the largest size_t, so any known size wins.
+// Only infer new static LU storage for small (up to 4 KiB) systems.
+template <core::floating_c Work, std::size_t RhsRows, core::mdspan_c A,
+          core::mdspan_c X>
+[[nodiscard]] constexpr auto solve_workspace_extents(const A &a, const X &) {
+    using index_t = typename A::index_type;
+    constexpr auto n = std::min({A::static_extent(0), A::static_extent(1),
+                                 RhsRows, X::static_extent(0)});
+    if constexpr (n > 0 && n <= 4096 / sizeof(Work) / n &&
+                  n <= std::numeric_limits<index_t>::max() / n) {
+        return core::extents<index_t, n, n>{};
+    } else {
+        // Bound existing static arrays too. Budget four scalar slots for
+        // each row record, one for a pivot and two for refinement. Divide
+        // before multiplying so even very large static axes are safe.
+        constexpr auto rows = A::static_extent(0);
+        constexpr auto aux = 7 * std::max({sizeof(index_t), sizeof(Work),
+                                            sizeof(long double)});
+        constexpr auto budget = factorization_stack_bytes / (rows ? rows : 1);
+        if constexpr (rows != core::dyn &&
+                      (budget < aux || (A::rank_dynamic() == 0 &&
+                                        rows > (budget - aux) / sizeof(Work)))) {
+            return core::extents<index_t, core::dyn, core::dyn>{
+                a.extent(0), a.extent(1)};
+        } else {
+            return a.extents();
+        }
+    }
+}
+
 // As in divide(), integral dtypes request floating division. Even a matrix
 // with an exact integer inverse can require fractional elimination steps.
 template <typename dtype, typename... Ts>

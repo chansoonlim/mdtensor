@@ -203,6 +203,21 @@ template <typename A, typename B, typename S>
     }
 }
 
+// Template deduction treats a braced argument (e.g. {1}) like an omitted
+// argument. Keep such calls on their original, explicitly typed int path.
+struct arange_default_step {
+    constexpr arange_default_step(int step = 0) : value(step) {}
+    int value;
+    bool omitted = false;
+};
+
+template <typename Step>
+constexpr auto arange_unit() {
+    auto unit = Step{1};
+    if constexpr (std::same_as<Step, arange_default_step>) unit.omitted = true;
+    return unit;
+}
+
 } // namespace detail
 
 template <typename dtype = void, core::extents_c exts_t,
@@ -321,15 +336,33 @@ template <typename dtype = void, core::extents_c exts_t,
 /// of their exact sum. This can differ by one float32 ULP from NumPy 2.3.5
 /// when converting Python integers through binary64 loses a tie-breaking bit.
 template <typename dtype = void, core::arithmetic_c start_t,
-          core::arithmetic_c stop_t, core::arithmetic_c step_t = int,
+          core::arithmetic_c stop_t, typename step_t = detail::arange_default_step,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto arange(start_t &&start, stop_t &&stop,
-                                    step_t &&step = step_t{1},
-                                    out_t &&out = out_t{std::nullopt}) {
-    const auto num = detail::arange_length(start, stop, step);
-    using calc_t = core::calc_type_t<dtype, start_t, stop_t, step_t>;
-    return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
-                          std::forward<step_t>(step), std::forward<out_t>(out));
+    requires(core::arithmetic_c<step_t> ||
+             std::same_as<step_t, detail::arange_default_step>)
+[[nodiscard]] constexpr auto arange(
+    start_t &&start, stop_t &&stop,
+    step_t &&step = detail::arange_unit<step_t>(),
+    out_t &&out = out_t{std::nullopt}) {
+    // Keep the historical integer unit for result promotion. For an omitted
+    // unit NumPy adds one in the floating start type before casting the seed.
+    constexpr bool default_step =
+        std::same_as<step_t, detail::arange_default_step>;
+    using nominal_t = std::conditional_t<default_step, int, step_t>;
+    using calc_t = core::calc_type_t<dtype, start_t, stop_t, nominal_t>;
+    const auto generate = [&](auto stride) {
+        const auto num = detail::arange_length(start, stop, stride);
+        return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
+                              stride, std::forward<out_t>(out));
+    };
+    if constexpr (default_step) {
+        if constexpr (core::floating_c<start_t>) {
+            if (step.omitted) return generate(std::remove_cvref_t<start_t>{1});
+        }
+        return generate(step.value);
+    } else {
+        return generate(step);
+    }
 }
 
 template <typename dtype = void, core::arithmetic_c stop_t>

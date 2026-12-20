@@ -479,6 +479,29 @@ TEST(Contraction, PaddingDotKeepsOnePass) {
     }
 }
 
+TEST(Contraction, ZeroPaddingAcrossTheLengthBound) {
+    // At 33 terms the length-dependent bound can trigger an exact retry.
+    // Both lengths should retain at least 20 reliable bits, even if the
+    // shorter contraction rounds away all 29 half-ulp addends.
+    constexpr double exact = 1. + 0x1p-6 + 29 * 0x1p-27;
+    for (int n : {32, 33}) {
+        auto x = md::full(md::dims<1>{n}, 0.);
+        const auto y = md::full(md::dims<1>{n}, 1.);
+        x(0) = 0x1p26;
+        for (int i = 1; i < 31; ++i) {
+            if (i != 16) x(i) = 0x1p-27;
+        }
+        x(31) = -0x1p26 + 1. + 0x1p-6;
+        const md::mdspan<const double, md::dims<2>> a(x.data(), 1, n);
+        const md::mdspan<const double, md::dims<2>> b(y.data(), n, 1);
+        const double result = md::dot(x, y);
+        EXPECT_NEAR(result, exact, exact * 0x1p-20);
+        EXPECT_EQ(la::matvec(a, y)(0), result);
+        EXPECT_EQ(la::vecmat(x, b)(0), result);
+        EXPECT_EQ(la::matmul(a, b)(0, 0), result);
+    }
+}
+
 TEST(Contraction, ACancelledLeadingSumCanUseTheSignedRemainder) {
     using Shape = md::dims<1>;
     using View = md::mdspan<const float, Shape, md::core::stdex::layout_right,

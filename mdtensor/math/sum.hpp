@@ -20,6 +20,7 @@
 
 #include "../manipulation/transpose.hpp"
 #include "add.hpp"
+#include "detail/pairwise_sum.hpp"
 #include "detail/reduction.hpp"
 
 namespace mdtensor {
@@ -41,49 +42,6 @@ template <typename dtype, typename Input> struct sum_accumulator {
 
 template <typename dtype, typename Input>
 using sum_accumulator_t = typename sum_accumulator<dtype, Input>::type;
-
-inline constexpr std::size_t sum_block_size = 128;
-
-// For each selected range, keep eight independent partial sums
-// within each block and add the blocks in a balanced tree. This bounds the
-// length of each serial chain without changing the accumulator precision.
-template <core::floating_c Calc, bool single_block = false, typename T>
-#if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
-__attribute__((optimize("no-associative-math")))
-#endif
-[[nodiscard]] constexpr Calc pairwise_sum(const T &data, std::size_t first,
-                                          std::size_t n) {
-#if defined(__clang__)
-#pragma clang fp reassociate(off)
-#endif
-    if constexpr (!single_block) {
-        if (n > sum_block_size) {
-            const std::size_t mid = n / 2 / 8 * 8;
-            return pairwise_sum<Calc>(data, first, mid) +
-                   pairwise_sum<Calc>(data, first + mid, n - mid);
-        }
-    }
-    std::size_t i = 0;
-    // A negative-zero initial and only negative zeros must retain the sign.
-    Calc total = -Calc{0};
-    if (n >= 8) {
-        std::array<Calc, 8> part{};
-        part.fill(-Calc{0});
-        for (; i + part.size() <= n; i += part.size()) {
-            for (std::size_t j = 0; j < part.size(); ++j) {
-                part[j] += static_cast<Calc>(data[first + i + j]);
-            }
-        }
-        // Reassociation can overflow intermediate sums even if each
-        // pair and the final result are finite. Preserve the tree order.
-        total = ((part[0] + part[1]) + (part[2] + part[3])) +
-                ((part[4] + part[5]) + (part[6] + part[7]));
-    }
-    for (; i < n; ++i) {
-        total += static_cast<Calc>(data[first + i]);
-    }
-    return total;
-}
 
 // Move the reduced axes to the end of a view.
 template <auto Reduced, typename View>
@@ -341,6 +299,40 @@ __attribute__((optimize("no-associative-math")))
     return seed;
 }
 
+// Each independent output is written once. Retain the scalar add kernel's
+// unsigned modular arithmetic (or logical OR for an explicit bool dtype).
+struct integer_sum_plan {};
+
+template <bool scalar_mask, core::integral_c Calc>
+[[nodiscard]] constexpr Calc sum_row(const auto &row, const auto &mask,
+                                      Calc seed, integer_sum_plan) {
+    const auto n = static_cast<std::size_t>(row.extent(0));
+    for (std::size_t i = 0; i < n; ++i) {
+        if (scalar_mask || core::detail::where_enabled(mask(i))) {
+            ufunc::add_ufunc<Calc>(row.data_handle()[i], seed, seed, std::nullopt);
+        }
+    }
+    return seed;
+}
+
+template <core::Backend backend, std::size_t brank, bool integer_rows>
+constexpr void sum_batch(auto &&op, const auto &src, const auto &...rest) {
+#ifdef MDTENSOR_USE_OPENMP
+    // Only the direct integer kernel can opt into automatic parallelism.
+    // Test the work for the entire reduction, then split the outer batch once.
+    if constexpr (integer_rows && brank > 0 && backend == core::Backend::AUTO) {
+        if (!std::is_constant_evaluated() &&
+            core::detail::select_elementwise_backend(
+                backend, src.extent(0), src.extent(brank),
+                core::extents_size(src.extents())) == core::Backend::OPENMP) {
+            return core::detail::batch_impl<core::Backend::OPENMP, brank>(
+                op, src, rest...);
+        }
+    }
+#endif
+    core::detail::batch_impl<backend, brank>(op, src, rest...);
+}
+
 // The output and its initial values have one element per reduction row.
 // Strip any retained singleton axes from both views for the batch loop.
 template <bool Keep, auto Reduced, typename View>
@@ -419,8 +411,48 @@ template <typename dtype = void, bool keepdims = false,
     using view_t = decltype(values);
     constexpr auto rank = view_t::rank();
     constexpr auto reduced = core::detail::reduction_axes<rank, true>(dims);
-    if constexpr (core::floating_c<calc_t> && rank > 0 &&
-                  view_t::is_always_strided() && decltype(mask)::is_always_strided()) {
+    using dest_t = decltype(core::to_mdspan(result));
+    constexpr bool integer_rows =
+        core::integral_c<calc_t> && core::integral_c<typename view_t::value_type> &&
+        rank > 0 && reduced.size() == 1 && reduced[0] == rank - 1 &&
+        core::detail::direct_view<view_t> &&
+        core::detail::direct_view<decltype(mask)> &&
+        core::detail::direct_view<decltype(core::to_const_mdspan(initial))> &&
+        core::detail::direct_view<dest_t> && dest_t::is_always_unique();
+
+    const auto reduce_slices = [&](auto &sums) {
+        // Seed after staging. Empty or fully masked sums use zero.
+        core::detail::reduce_masked<keepdims, backend, policy>(
+            [&] {
+                if constexpr (core::nullopt_t_c<initial_t>) {
+                    fill<backend>(sums, calc_t{0});
+                } else {
+                    static_cast<void>(full<calc_t, backend, policy>(
+                        core::to_mdspan(sums).extents(), initial, sums));
+                }
+            },
+            [](const auto &value, auto &sum, const auto &selected) {
+                if (core::detail::where_enabled(selected)) {
+                    ufunc::add_ufunc<calc_t>(
+                        static_cast<typename view_t::value_type>(value),
+                        sum, sum, std::nullopt);
+                }
+            },
+            dims, std::integer_sequence<bool, true, false, true>{}, values,
+            sums, mask);
+    };
+
+    // Keep the existing traversal for transposes and column-major input.
+    // A sliced or padded view can still have contiguous rows.
+    if constexpr (integer_rows && !core::is_always_c_contiguous<view_t>()) {
+        if (!values.empty() && values.stride(rank - 1) != 1) {
+            detail::with_accumulator<calc_t, backend>(result, reduce_slices);
+            return result;
+        }
+    }
+    if constexpr (integer_rows ||
+                  (core::floating_c<calc_t> && rank > 0 &&
+                   view_t::is_always_strided() && decltype(mask)::is_always_strided())) {
         const auto dest = core::to_mdspan(result);
         const auto seeds = core::to_const_mdspan(initial);
         constexpr bool scalar_seed = decltype(seeds)::rank() == 0;
@@ -456,14 +488,21 @@ template <typename dtype = void, bool keepdims = false,
                     core::expand_dims(mask, leading{}));
             }
         }();
-        constexpr bool convert = !std::is_same_v<typename view_t::value_type, calc_t>;
-        const detail::sum_plan plan(values, mask, reduced, convert);
+        const auto plan = [&] {
+            if constexpr (integer_rows) {
+                return detail::integer_sum_plan{};
+            } else {
+                constexpr bool convert =
+                    !std::is_same_v<typename view_t::value_type, calc_t>;
+                return detail::sum_plan(values, mask, reduced, convert);
+            }
+        }();
         const auto out_rows = detail::sum_batch_view<keepdims, reduced>(dest);
         const auto run = [&](const auto &src, const auto &use) {
             const auto masks = core::broadcast_to(use, src.extents());
             constexpr auto brank = rank - reduced.size();
             if constexpr (scalar_seed) {
-                core::detail::batch_impl<backend, brank>(
+                detail::sum_batch<backend, brank, integer_rows>(
                     [seed, plan](const auto &row, auto &out, const auto &selected) {
                         out = detail::sum_row<scalar_mask>(row, selected, seed, plan);
                     }, src, out_rows, masks);
@@ -473,7 +512,7 @@ template <typename dtype = void, bool keepdims = false,
                 const auto seeded = [&](const auto &init, const auto &) {
                     const auto starts = detail::sum_batch_view<keepdims, reduced>(
                         core::broadcast_to(init, dest.extents()));
-                    core::detail::batch_impl<backend, brank>(
+                    detail::sum_batch<backend, brank, integer_rows>(
                         [plan](const auto &row, auto &out, const auto &selected,
                                const auto &start) {
                             out = detail::sum_row<scalar_mask>(
@@ -507,27 +546,7 @@ template <typename dtype = void, bool keepdims = false,
                 dest, selection);
         }
     } else {
-        detail::with_accumulator<calc_t, backend>(result, [&](auto &sums) {
-            // Seed after staging. Empty or fully masked sums use zero.
-            core::detail::reduce_masked<keepdims, backend, policy>(
-                [&] {
-                    if constexpr (core::nullopt_t_c<initial_t>) {
-                        fill<backend>(sums, calc_t{0});
-                    } else {
-                        static_cast<void>(full<calc_t, backend, policy>(
-                            core::to_mdspan(sums).extents(), initial, sums));
-                    }
-                },
-                [](const auto &value, auto &sum, const auto &selected) {
-                    if (core::detail::where_enabled(selected)) {
-                        ufunc::add_ufunc<calc_t>(
-                            static_cast<typename view_t::value_type>(value),
-                            sum, sum, std::nullopt);
-                    }
-                },
-                dims, std::integer_sequence<bool, true, false, true>{}, values,
-                sums, mask);
-        });
+        detail::with_accumulator<calc_t, backend>(result, reduce_slices);
     }
     return result;
 }

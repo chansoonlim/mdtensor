@@ -23,6 +23,15 @@
 
 namespace md = mdtensor;
 
+TEST(Sqrt, SmallIntegersUseAtLeastFloat) {
+    // NumPy 2.3.5 defaults to float16 here. Use its explicit float32 result,
+    // without requiring a non-standard half type or rounding via float16.
+    const md::tensor<std::uint8_t, md::extents<std::size_t, 1>> x{{2}};
+    const auto y = md::sqrt(x);
+    static_assert(std::is_same_v<typename decltype(y)::value_type, float>);
+    EXPECT_FLOAT_EQ(y(0), 1.41421354f);
+}
+
 TEST(run_time, 1) {
     using value_t = int;
     using index_t = std::size_t;

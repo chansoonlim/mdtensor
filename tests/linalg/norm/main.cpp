@@ -9,14 +9,20 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
+#include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/linalg/norm.hpp"
+#include "mdtensor/manipulation/transpose.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -110,4 +116,114 @@ TEST(Norm, WiderOutputPreservesFloatCalculation) {
     EXPECT_MD_EQ(out, ref);
     static_cast<void>(md::linalg::norm<float, md::Backend::SIMD>(x, out));
     EXPECT_MD_EQ(out, ref);
+}
+
+TEST(Norm, FloatBlockBoundaries) {
+    // The leading square is 2^24. A linear float32 accumulator loses
+    // every one that follows. Compare with the exact sum in double.
+    constexpr auto check = []<std::size_t N>() {
+        md::tensor<float, md::extents<std::size_t, N>> x{};
+        x(0) = 4096.f;
+        for (std::size_t i = 1; i < N; ++i) {
+            x(i) = 1.f;
+        }
+        const auto ref = md::sqrt(16777216. + (N - 1));
+        const auto n = md::linalg::norm(x);
+        return n > ref - .003 && n < ref + .003 &&
+               n == md::linalg::norm<void, md::Backend::SIMD>(x);
+    };
+    static_assert(check.template operator()<127>());
+    static_assert(check.template operator()<128>());
+    static_assert(check.template operator()<129>());
+}
+
+TEST(Norm, LongFloatVectors) {
+    // NumPy 2.3.5, np.linalg.norm(x, axis=-1), dtype float32.
+    std::vector<float> data(65537, .1f);
+    const auto check = [&](std::size_t n, float expected) {
+        const md::mdspan<const float, md::dims<1>> x(data.data(), n);
+        static_assert(std::is_same_v<decltype(md::linalg::norm(x)), float>);
+        EXPECT_MD_ALLCLOSE(md::linalg::norm(x), expected);
+        EXPECT_MD_ALLCLOSE((md::linalg::norm<void, md::Backend::SIMD>(x)),
+                           expected);
+    };
+    check(4096, 6.4f);
+    check(65536, 25.6f);
+    std::fill(data.begin(), data.end(), 1.f);
+    data.front() = 4096.f;
+    check(data.size(), 4103.99023f);
+    std::swap(data.front(), data.back());
+    check(data.size(), 4103.99219f);
+}
+
+TEST(Norm, StridedVectorsWithOverlappingOutput) {
+    constexpr std::size_t n = 65536;
+    std::vector<float> data(2 * n, 1.f);
+    for (std::size_t i = 0; i < n; ++i) {
+        data[2 * i] = .1f;
+    }
+    const md::mdspan<float, md::dims<2>> rows(data.data(), n, 2);
+    const auto x = md::transpose(rows);
+    const auto y = md::linalg::norm(x);
+    EXPECT_MD_ALLCLOSE(y(0), 25.6f);
+    EXPECT_EQ(y(1), 256.f);
+
+    // Writing the first result early would change the second vector.
+    md::mdspan<float, md::dims<1>> out(data.data() + 1, 2);
+    static_cast<void>(md::linalg::norm<void, md::Backend::SIMD>(x, out));
+    EXPECT_MD_ALLCLOSE(out(0), 25.6f);
+    EXPECT_EQ(out(1), 256.f);
+}
+
+TEST(Norm, FloatSpecialValues) {
+    using limits = std::numeric_limits<float>;
+    std::array<float, 129> data{};
+    const md::mdspan<const float, md::dims<1>> empty(data.data(), 0);
+    const auto zero = md::linalg::norm(empty);
+    EXPECT_EQ(zero, 0.f);
+    EXPECT_FALSE(std::signbit(zero));
+
+    const md::mdspan<const float, md::dims<1>> x(data.data(), data.size());
+    data.front() = -0.f;
+    EXPECT_FALSE(std::signbit(md::linalg::norm(x)));
+    // As with NumPy float32, square in the calculation type.
+    data.back() = 2e20f;
+    EXPECT_EQ(md::linalg::norm(x), limits::infinity());
+    EXPECT_EQ(md::linalg::norm<double>(x), double(data.back()));
+    data.back() = -limits::infinity();
+    EXPECT_EQ(md::linalg::norm(x), limits::infinity());
+    data.front() = limits::quiet_NaN();
+    EXPECT_TRUE(std::isnan(md::linalg::norm<void, md::Backend::SIMD>(x)));
+}
+
+namespace {
+struct ScaledReader {
+    using offset_policy = ScaledReader;
+    using element_type = const float;
+    using reference = float;
+    using data_handle_type = const float *;
+    std::size_t *reads;
+    float access(data_handle_type p, std::size_t i) const {
+        ++*reads;
+        return 2.f * p[i];
+    }
+    data_handle_type offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+} // namespace
+
+TEST(Norm, ReadEachAccessorValueOnce) {
+    using E = md::extents<std::size_t, 129>;
+    using L = md::core::stdex::layout_right;
+    std::array<float, 129> data{};
+    data.front() = 3.f;
+    data.back() = 4.f;
+    std::size_t reads = 0;
+    const md::mdspan<const float, E, L, ScaledReader> x(
+        data.data(), L::mapping<E>{}, ScaledReader{&reads});
+    const auto n = md::linalg::norm<void, md::Backend::SIMD,
+                                     md::core::AliasMode::NO_ALIAS>(x);
+    EXPECT_EQ(n, 10.f);
+    EXPECT_EQ(reads, data.size());
 }

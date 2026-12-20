@@ -10,9 +10,11 @@
 #include "tests/common/gtest.hpp"
 #include "tests/common/property.hpp"
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -1101,10 +1103,139 @@ TEST(Cholesky, DenseSchurComplementAtCompileTime) {
     ASSERT_TRUE(ok);
     EXPECT_DOUBLE_EQ(f(14, 15), 1 / std::sqrt(1 - 14. / (256 * 15)));
 
-    // The order-17 correction preserves the last Schur entry even
-    // when all sixteen predecessors interact. Check it at runtime.
-    const auto extended = make.template operator()<16>();
-    const auto [lower, valid] = md::linalg::cholesky(extended);
-    ASSERT_TRUE(valid);
-    EXPECT_DOUBLE_EQ(lower(17, 16), 1 / std::sqrt(1 - 16. / (256 * 17)));
+    // The eigenvector proof also applies beyond the former limit
+    // of sixteen interacting predecessors, without a determinant.
+    constexpr auto extended =
+        md::linalg::cholesky(make.template operator()<18>());
+    static_assert(extended.second && extended.first(19, 18) > 1.00185 &&
+                  extended.first(19, 18) < 1.00186);
+    EXPECT_DOUBLE_EQ(extended.first(19, 18), 1 / std::sqrt(1 - 18. / (256 * 19)));
+}
+
+TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
+    // NumPy 2.3.5 float32/float64 semantics. The Walsh rows are
+    // orthogonal eigenvectors of I + 11^T, so all trailing
+    // off-diagonals are exactly zero, independent of LAPACK rounding.
+    constexpr auto make = []<class T, int k>() {
+        md::tensor<T, md::extents<std::size_t, 2 * k, 2 * k>> a{};
+        for (int i = 0; i < k; ++i) {
+            for (int j = 0; j < k; ++j) {
+                a(i, j) = 1 + (i == j);
+                a(i + k, j) = a(j, i + k) =
+                    std::popcount(unsigned(i & j)) % 2 ? -.0625 : .0625;
+            }
+            a(i + k, i + k) = 1;
+        }
+        return a;
+    };
+    constexpr auto f = md::linalg::cholesky(make.template operator()<float, 8>());
+    static_assert(f.second && f.first(15, 15) > .98425f &&
+                  f.first(15, 15) < .98426f && f.first(15, 14) == 0);
+
+    constexpr int n = 32, k = n / 2;
+    const auto a = make.template operator()<double, k>();
+    using E = md::extents<std::size_t, n, n>;
+    using L = md::core::stdex::layout_right;
+    for (bool upper : {false, true}) {
+        int reads = 0;
+        const md::mdspan<const double, E, L, CountingReader> input(
+            a.data(), L::mapping<E>{}, CountingReader{&reads});
+        const auto [g, ok] = md::linalg::cholesky<
+            void, md::core::Backend::NATIVE, md::core::AliasMode::NO_ALIAS>(
+            input, upper);
+        ASSERT_TRUE(ok);
+        // Count source reads rather than timing the repeated corrections.
+        EXPECT_LT(reads, n * n * n);
+        for (int i = k; i < n; ++i) {
+            const double eigenvalue = i == k ? k + 1 : 1;
+            EXPECT_DOUBLE_EQ(g(i, i), std::sqrt(1 - k / (256 * eigenvalue)));
+            for (int j = k; j < i; ++j) {
+                EXPECT_EQ(g(i, j), 0.);
+                EXPECT_EQ(g(j, i), 0.);
+            }
+        }
+        const auto lower = [&](int i, int j) {
+            return upper ? g(j, i) : g(i, j);
+        };
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j <= i; ++j) {
+                double value = 0;
+                for (int h = 0; h <= j; ++h) value += lower(i, h) * lower(j, h);
+                EXPECT_NEAR(value, a(i, j), 1.e-14);
+            }
+        }
+    }
+}
+
+TEST(Cholesky, OrthogonalityAloneDoesNotCancelTheUpdate) {
+    // x and y are orthogonal. Perturbing only one diagonal breaks
+    // the eigenvector identity, leaving a small positive Schur entry.
+    constexpr double t = 0x1p-42, b = .125;
+    constexpr md::tensor<double, md::extents<std::size_t, 4, 4>> a{{
+        2 + t, 1, b, b, 1, 2, b, -b, b, b, 1, 0, b, -b, 0, 1}};
+    for (bool upper : {false, true}) {
+        const auto [g, ok] = md::linalg::cholesky(a, upper);
+        ASSERT_TRUE(ok);
+        EXPECT_DOUBLE_EQ((upper ? g(2, 3) : g(3, 2)) * g(2, 2),
+                         b * b * t / (3 + 2 * t));
+    }
+}
+
+TEST(Cholesky, MixedLeadingBlockPreservesSmallSchurEntry) {
+    // The leading block is s*M*M^T and the two cross columns
+    // are s*M*(1,1,1)/16 and s*M*(1,-1,0)/16. The basis change
+    // leaves their Schur update exactly zero in real arithmetic.
+    constexpr double s = 0x1p256, m = 0x1p-20;
+    const double matrix[3][3] = {{1, m, m}, {3*m, 1, m}, {3*m, 3*m, 1}};
+    md::tensor<double, md::extents<std::size_t, 5, 5>> a{};
+    for (int i = 0; i < 3; ++i) {
+        const auto &r = matrix[i];
+        for (int j = 0; j < 3; ++j) {
+            for (int k = 0; k < 3; ++k) a(i, j) += s * r[k] * matrix[j][k];
+        }
+        a(i, 3) = a(3, i) = s * (r[0] + r[1] + r[2]) / 16;
+        a(i, 4) = a(4, i) = s * (r[0] - r[1]) / 16;
+    }
+    a(3, 3) = a(4, 4) = s;
+    for (double t : {-0x1p128, 0., 0x1p128}) {
+        for (bool upper : {false, true}) {
+            auto input = a;
+            input(upper ? 3 : 4, upper ? 4 : 3) = t;
+            const auto [f, ok] = md::linalg::cholesky(input, upper, input);
+            ASSERT_TRUE(ok);
+            EXPECT_DOUBLE_EQ(upper ? f(3, 4) : f(4, 3),
+                             t / std::sqrt(s * (1 - 3. / 256)));
+        }
+    }
+}
+
+TEST(Cholesky, GramPivotSignIsScaleInvariant) {
+    // NumPy 2.3.5 float64 can reject this Gram matrix depending
+    // on scale. d*c-b*b is exactly one, so the pivot is scale/d.
+    constexpr double n = 0x1p24, d = n*n + 1, b = d + n, c = b + n + 1;
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    constexpr auto f = md::linalg::cholesky(Matrix{{d, b, b, c}});
+    static_assert(f.second && f.first(1, 1) > 0x1p-25);
+    for (bool upper : {false, true}) {
+        for (double s : {0x1p-900, 1., 2., 4., 8., 0x1p900}) {
+            Matrix a{{s*d, s*b, s*b, s*c}};
+            const auto [g, ok] = md::linalg::cholesky(a, upper);
+            ASSERT_TRUE(ok);
+            EXPECT_DOUBLE_EQ(g(1, 1), std::sqrt(s / d));
+            a(1, 1) -= s / 16;
+            EXPECT_FALSE(md::linalg::cholesky(a, upper).second);
+        }
+    }
+}
+
+TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
+    using Small = md::mdspan<float, md::extents<std::size_t, 16, 16>>;
+    using Large = md::mdspan<float, md::extents<std::size_t, 1024, 1024>>;
+    using md::linalg::detail::cholesky_rows;
+    using Fixed = decltype(cholesky_rows<double>(std::declval<Small>()));
+    using Dynamic = decltype(cholesky_rows<double>(std::declval<Large>()));
+    static_assert(Fixed::static_extent(0) == 16);
+    static_assert(Dynamic::static_extent(0) == md::core::dyn);
+    using Result = decltype(md::linalg::cholesky(std::declval<const Large &>()));
+    static_assert(Result::first_type::static_extent(0) == 1024);
 }

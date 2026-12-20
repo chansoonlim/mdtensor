@@ -9,55 +9,47 @@
 
 #pragma once
 
-#include <cmath>
-#include <type_traits>
+#include <cstddef>
+#include <utility>
 
+#include "../math/detail/pairwise_sum.hpp"
 #include "../math/sqrt.hpp"
 
 #include "detail/factorization.hpp"
 
 namespace mdtensor::linalg {
+namespace detail {
+
+// Square on access, preserving the view's mapping and accessor. Convert
+// before the product so integral inputs never square in the integer type.
+template <core::floating_c Calc, typename View> struct norm_squares {
+    const View &view;
+
+    [[nodiscard]] constexpr Calc operator[](std::size_t i) const {
+        const auto x = static_cast<Calc>(view(i));
+        return x * x;
+    }
+};
+
+} // namespace detail
+
 namespace ufunc {
 
-#if defined(_OPENMP)
-// OpenMP statements are not permitted in a C++20 constexpr function on
-// Clang. Dispatch here only at runtime for direct, unit-stride vectors.
-template <core::floating_c Calc, typename T, typename Index>
-inline Calc norm_simd(const T *data, Index n) {
-    Calc sum{};
-#pragma omp simd reduction(+ : sum)
-    for (Index i = 0; i < n; ++i) {
-        const auto x = static_cast<Calc>(data[i]);
-        sum += x * x;
-    }
-    return std::sqrt(sum);
-}
-#endif
-
-template <core::arithmetic_c calc_t,
+template <core::floating_c calc_t,
           core::Backend backend = core::Backend::NATIVE>
 [[nodiscard]] constexpr auto norm_ufunc_native(auto &&in) {
-    const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
-
-    using index_t = typename decltype(in_mds)::index_type;
-
-    calc_t sum = 0;
-
-#if defined(_OPENMP)
-    if constexpr (backend == core::Backend::SIMD &&
-                  core::detail::direct_view<decltype(in_mds)>) {
-        if (!std::is_constant_evaluated() && in_mds.stride(0) == 1) {
-            return norm_simd<calc_t>(in_mds.data_handle(), in_mds.extent(0));
-        }
-    }
-#endif
-
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        const auto x = static_cast<calc_t>(in_mds(i));
-        sum += x * x;
+    const auto v = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    const auto n = static_cast<std::size_t>(v.extent(0));
+    if (n == 0) {
+        return calc_t{0}; // pairwise_sum uses a negative-zero identity.
     }
 
-    return sqrt(sum);
+    // The same eight independent lanes vectorize without an unbounded
+    // SIMD reduction. Small fixed extents need no recursive splitting.
+    constexpr bool small =
+        decltype(v)::static_extent(0) <= mdtensor::detail::sum_block_size;
+    const detail::norm_squares<calc_t, decltype(v)> squares{v};
+    return sqrt(mdtensor::detail::pairwise_sum<calc_t, small>(squares, 0, n));
 }
 
 } // namespace ufunc

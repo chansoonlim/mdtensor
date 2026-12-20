@@ -29,6 +29,39 @@
 
 namespace md = mdtensor;
 
+TEST(Arange, OmittedStepPreservesTypesAndRoundsTheSecondSeed) {
+    const auto stop_only = md::arange(3.f);
+    const auto implicit = md::arange(1.1f, 5.1f);
+    const auto typed = md::arange(1.1f, 5.1f, 1.f);
+    static_assert(std::is_same_v<typename decltype(stop_only)::value_type, float>);
+    static_assert(std::is_same_v<typename decltype(implicit)::value_type, double>);
+    static_assert(std::is_same_v<typename decltype(typed)::value_type, float>);
+    ASSERT_EQ(implicit.extent(0), 4u);
+    EXPECT_EQ(implicit(3), 4.0999996662139892578125);
+
+    // In NumPy 2.3.5 the implicit unit is weak. A typed int32 unit instead
+    // promotes the addition to double, changing the truncated second seed.
+    const float start = 0x1.fffffep-1f;
+    const auto weak = md::arange<int>(start, 5.f);
+    const auto real = md::arange<int>(start, 5.f, 1.f);
+    const auto integer = md::arange<int>(start, 5.f, 1);
+    const auto braced = md::arange<int>(start, 5.f, {1});
+    ASSERT_EQ(weak.extent(0), 4u);
+    ASSERT_EQ(real.extent(0), 4u);
+    ASSERT_EQ(integer.extent(0), 4u);
+    ASSERT_EQ(braced.extent(0), 4u);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(weak(i), 2 * i);
+        EXPECT_EQ(real(i), 2 * i);
+        EXPECT_EQ(integer(i), i);
+        EXPECT_EQ(braced(i), i);
+    }
+    const auto explicit_type = md::arange<int, float, float, int>(
+        0x1.fffffep-1f, 5.f);
+    EXPECT_MD_EQ(explicit_type, integer);
+    EXPECT_THROW((void)md::arange(0, 3, {}), std::invalid_argument);
+}
+
 TEST(run_time, 1) {
     const auto out = md::arange<int>(0, 5, 0.5);
 

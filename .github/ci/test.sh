@@ -10,10 +10,13 @@ if ! grep -Fxq "Build label: $(<.bazelversion)" <<< "$bazel_info"; then
     exit 1
 fi
 
-args=(
+cache_args=(
     --repository_cache=/ci/downloads/repository
     --repo_contents_cache=/ci/repos
     --disk_cache=/ci/build
+)
+args=(
+    "${cache_args[@]}"
     --nocache_test_results
     --test_output=errors
     --verbose_failures
@@ -33,8 +36,19 @@ fi
 
 bazelisk --output_user_root=/ci/bazel-root test //tests/... -c "$CI_MODE" "${args[@]}"
 
-# Run a second, focused pass without replacing the normal IEEE checks.
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    # Instantiate matmul with the benchmark's dtype and backend dispatcher.
+    bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
+        //benchmarks/linalg/matmul:main
+
+    # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
+        -c opt --cxxopt=-fopenmp --linkopt=-fopenmp \
+        --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
+        //tests/core/{alias,elementwise}:main \
+        //tests/linalg/{alias,dot,matmul,norm}:main \
+        //tests/math/{reduce_alias,sum}:main
+
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath --cxxopt=-fopenmp --linkopt=-fopenmp \
         --test_env=OMP_NUM_THREADS=4 \
@@ -42,6 +56,37 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/creation/{arange,eye,linspace}:main \
         //tests/linalg/{cholesky,contracts,inv,solve}:main \
         //tests/math/reduction_contract:main
+fi
+
+# Build from a separate module so the library cannot rely on its dev deps.
+# Include Kokkos first to check that Bazel propagates its configuration.
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    (
+        root=$PWD
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        cd "$tmp"
+        cat > MODULE.bazel <<EOF
+module(name = "consumer")
+bazel_dep(name = "mdtensor")
+local_path_override(module_name = "mdtensor", path = "$root")
+EOF
+        grep '^bazel_dep(name = "rules_cc",' "$root/MODULE.bazel" >> MODULE.bazel
+        cat > BUILD.bazel <<'EOF'
+load("@rules_cc//cc:defs.bzl", "cc_test")
+cc_test(name = "consumer", srcs = ["main.cpp"], deps = ["@mdtensor//:mdtensor"])
+EOF
+        cat > main.cpp <<'EOF'
+#include <mdspan/mdarray.hpp>
+#include "mdtensor/mdtensor.hpp"
+int main() {
+    constexpr auto x = mdtensor::arange<3>();
+    static_assert(x(1) == 1);
+}
+EOF
+        bazelisk --batch --output_user_root=/ci/bazel-root test "${args[@]}" \
+            --cxxopt=-std=c++23 //:consumer
+    )
 fi
 
 # Exercise the same floating-point regressions with and without FMA.

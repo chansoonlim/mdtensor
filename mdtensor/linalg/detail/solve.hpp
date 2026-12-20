@@ -242,16 +242,76 @@ inline constexpr bool wider_solve_v =
     std::numeric_limits<long double>::max_exponent >
         2 * std::numeric_limits<double>::max_exponent;
 
+// For a suspect 2x2 or 3x3 float solve, Cramer's rule can recover each
+// component independently. Pad a 2x2 system with x2 = 0. A pair of binary32
+// factors fits exactly in double. retry_product can therefore sum even the
+// four-factor terms of det(A_j) - limit * det(A) before any rounding. A
+// nonzero difference (even at a binary32 midpoint) is at least 2^-597.
+struct small_float_system {
+    double a[3][4]{};
+
+    // Expand along column j. Replace that column by b (index 3) for
+    // a numerator, or by b - limit*A[:,j] for a range comparison.
+    constexpr double determinant(int j, int column, double limit = 0) const {
+        const int u = (j + 1) % 3, v = (j + 2) % 3;
+        return retry_product<double>(
+            limit == 0 ? 6 : 12,
+            [&](int t) {
+                const int i = t % 3;
+                return t < 6 ? a[i][column] : -limit * a[i][j];
+            },
+            [&](int t) {
+                const int r = (t + 1) % 3, s = (t + 2) % 3;
+                return t % 6 < 3 ? a[r][u] * a[s][v] : -a[s][u] * a[r][v];
+            }, 0.);
+    }
+
+    constexpr bool solve(int n, double (&x)[3]) const {
+        const auto d = determinant(0, 0);
+        if (d == 0) return false;
+        constexpr double top = std::numeric_limits<float>::max();
+        for (int j = 0; j < n; ++j) {
+            const auto num = determinant(j, 3);
+            const auto q = num / d;
+            // Comparing the rounded quotient alone misses a true excess
+            // smaller than a binary64 ulp. Test the signed difference.
+            const auto mag = magnitude(q);
+            if (mag >= top * (1 - 0x1p-50)) {
+                const auto diff = determinant(j, 3, q < 0 ? -top : top);
+                if (diff != 0 && (diff < 0) == (num < 0)) return false;
+                x[j] = q < 0 ? -top : top;
+                continue;
+            }
+            // Two rounded determinants and the division can obscure a
+            // binary32 midpoint as well. At most 25 significant bits
+            // are needed for a midpoint, so the same comparison works.
+            float rounded = static_cast<float>(mag);
+            if (mag != rounded && !same_float_rounding(mag, mag * 0x1p-50)) {
+                const auto bits = std::bit_cast<std::uint32_t>(rounded);
+                const bool up = mag > rounded;
+                const auto next = std::bit_cast<float>(up ? bits + 1 : bits - 1);
+                const double mid = (double(rounded) + next) / 2;
+                const auto diff = determinant(j, 3, q < 0 ? -mid : mid);
+                const bool above = (diff < 0) == (num < 0);
+                if (diff == 0 ? (bits & 1) != 0 : above == up) rounded = next;
+            }
+            x[j] = q < 0 ? -rounded : rounded;
+        }
+        return true;
+    }
+};
+
 // nullopt asks the caller to retry with a wider exponent range after
 // releasing the first workspace. Numerical failure is always false.
-template <core::floating_c Calc, core::floating_c work_t,
+template <core::floating_c Calc, core::floating_c work_t, std::size_t RhsRows,
           core::mdspan_c A, core::mdspan_c X>
 [[nodiscard]] constexpr std::optional<bool>
 try_solve_columns(const A &a, const X &x, const auto &rhs) {
     constexpr bool can_widen = wider_solve_v<Calc> && std::same_as<Calc, work_t>;
     using index_t = typename A::index_type;
     using col_t = typename X::index_type;
-    const index_t n = a.extent(0);
+    const auto shape = solve_workspace_extents<work_t, RhsRows>(a, x);
+    const index_t n = shape.extent(0);
     if (n == 0) {
         return true;
     }
@@ -262,9 +322,9 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         work_t weight;
         work_t value;
     };
-    const auto axis = core::slice_extents_from_left<1>(a.extents());
+    const auto axis = core::slice_extents_from_left<1>(shape);
     auto rows = core::make_tensor<row>(axis);
-    auto lu = core::make_tensor<work_t>(a.extents());
+    auto lu = core::make_tensor<work_t>(shape);
 
     // Convert to the requested dtype first. Row equilibration gives small,
     // independent equations the same weight as rows with large coefficients.
@@ -533,6 +593,88 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         }
         return true;
     };
+    // In binary32, certify any multiple of a column by comparing exact
+    // cross products. Rounding the quotient before this check can spread
+    // the irreducible error of its only nonzero component into exact zeros.
+    const auto proportional_rhs = [&](col_t col) {
+        index_t k = 0;
+        for (index_t j = 1; j < n; ++j) {
+            if (magnitude(rows(j).value) > magnitude(rows(k).value)) k = j;
+        }
+        const auto src = variable(k);
+        index_t r = 0;
+        while (r < n && static_cast<Calc>(a(r, src)) == 0) ++r;
+        if (r == n) return false;
+        const double p = static_cast<Calc>(rhs(r, col));
+        const double q = static_cast<Calc>(a(r, src));
+        if (p == 0 || magnitude(p) > std::numeric_limits<float>::max() * magnitude(q))
+            return false;
+        for (index_t i = 0; i < n; ++i) {
+            if (p * static_cast<Calc>(a(i, src)) !=
+                q * static_cast<Calc>(rhs(i, col))) return false;
+        }
+        for (index_t j = 0; j < n; ++j) rows(j).value = 0;
+        rows(k).value = p / q;
+        return true;
+    };
+    // LU pivot order pairs each row with a variable in its own independent
+    // block. Include a small block even when it is embedded in a larger
+    // system. Leave the LU candidate intact if any block is too large.
+    const auto small_blocks = [&](col_t col) -> std::optional<bool> {
+        const auto block = [&](int size, const index_t *ids, double (&x)[3]) {
+            small_float_system system{};
+            system.a[1][1] = system.a[2][2] = 1;
+            for (int i = 0; i < size; ++i) {
+                const auto r = rows(ids[i]).source;
+                system.a[i][3] = static_cast<Calc>(rhs(r, col));
+                for (int j = 0; j < size; ++j) {
+                    system.a[i][j] = static_cast<Calc>(a(r, variable(ids[j])));
+                }
+            }
+            return system.solve(size, x);
+        };
+        double x[3]{};
+        if (n <= 3) {
+            const index_t ids[3]{0, 1, 2};
+            if (!block(static_cast<int>(n), ids, x)) return false;
+            for (index_t j = 0; j < n; ++j) rows(j).value = x[j];
+            return true;
+        }
+        auto &trial = workspace();
+        bool complete = true;
+        // 0 unseen, 1 pending, 2 visited. Visit every block even if an
+        // earlier one is too large: a small block can still prove overflow.
+        for (index_t i = 0; i < n; ++i) trial(i).bound = 0;
+        for (index_t i = 0; i < n; ++i) {
+            if (trial(i).bound != 0) continue;
+            index_t ids[3]{};
+            int size = 0;
+            trial(i).bound = 1;
+            for (;;) {
+                index_t u = 0;
+                while (u < n && trial(u).bound != 1) ++u;
+                if (u == n) break;
+                trial(u).bound = 2;
+                if (size < 3) ids[size++] = u;
+                else size = 4;
+                for (index_t j = 0; j < n; ++j) {
+                    if (trial(j).bound == 0 &&
+                        (coefficient(u, j) != 0 || coefficient(j, u) != 0)) {
+                        trial(j).bound = 1;
+                    }
+                }
+            }
+            if (size > 3) {
+                complete = false;
+                continue;
+            }
+            if (!block(size, ids, x)) return false;
+            for (int k = 0; k < size; ++k) trial(ids[k]).value = x[k];
+        }
+        if (!complete) return std::nullopt;
+        for (index_t i = 0; i < n; ++i) rows(i).value = trial(i).value;
+        return true;
+    };
     const auto exact_residual = [&](index_t i, col_t col, const auto &value) {
         const auto src = rows(i).source;
         const auto length = static_cast<std::size_t>(n);
@@ -544,6 +686,33 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             },
             [&](auto j) { return j == length ? 1. : static_cast<double>(value(j)); },
             std::numeric_limits<double>::quiet_NaN());
+    };
+    // Even inside a larger block a triangular tail may determine an
+    // endpoint exactly. When every other term is certified, the sign of
+    // the exact residual divided by the diagonal decides which side of
+    // the endpoint the true component lies on.
+    const auto endpoint_overflow = [&](col_t col) {
+        auto &marks = workspace();
+        for (index_t j = 0; j < n; ++j) marks(j).bound = 0;
+        for (index_t k = n; k > 0; --k) {
+            const index_t i = k - 1;
+            const auto d = coefficient(i, i);
+            if (d == 0) continue;
+            index_t j = 0;
+            while (j < n && (j == i || marks(j).bound != 0 ||
+                             coefficient(i, j) == 0)) ++j;
+            if (j != n) continue;
+            const auto r = exact_residual(i, col, [&](index_t p) {
+                return rows(p).value;
+            });
+            if (r == 0) {
+                marks(i).bound = 1;
+            } else if (magnitude(rows(i).value) == std::numeric_limits<float>::max() &&
+                       ((r < 0) != (d < 0)) == (rows(i).value < 0)) {
+                return true;
+            }
+        }
+        return false;
     };
     // Follow dependencies of a tentative float endpoint in pivot order.
     // The selected equations use only the selected variables, with one row
@@ -621,6 +790,28 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             long double change = 0;
             if (error != 0) {
                 substitute(lu, trial);
+                if constexpr (std::same_as<Calc, double>) {
+                    // A homogeneous equation can retain relative error 1
+                    // while its components converge rapidly to zero. Try
+                    // removing just those cancelled by their correction,
+                    // and accept only if *all* original equations agree.
+                    if (step != 0 && error > tol && !tiny) {
+                        const auto candidate = [&](index_t j) {
+                            const auto &t = trial(j);
+                            return magnitude(t.bound + t.value) <=
+                                           0x1p-26 * magnitude(t.bound)
+                                       ? 0.L : t.bound;
+                        };
+                        index_t i = 0;
+                        while (i < n && exact_residual(i, col, candidate) == 0) ++i;
+                        if (i == n) {
+                            for (index_t j = 0; j < n; ++j) {
+                                rows(j).value = candidate(j);
+                            }
+                            return;
+                        }
+                    }
+                }
                 if (error <= tol) {
                     for (index_t j = 0; j < n; ++j) {
                         const auto d = magnitude(trial(j).value);
@@ -984,6 +1175,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                 if constexpr (std::same_as<Calc, float>) {
                     lost = largest != 0 && smallest <= float_roundoff * largest;
                     constexpr auto top = std::numeric_limits<Calc>::max();
+                    if (lost && proportional_rhs(col)) return true;
+                    if (boundary || largest == top ||
+                        (lost && (mixed || largest >= top / 2))) {
+                        if (const auto ok = small_blocks(col)) return *ok;
+                        if ((boundary || largest == top) && endpoint_overflow(col)) {
+                            return false;
+                        }
+                    }
                     // Correct cancellation from the original A and b before
                     // a row-local update pushes a finite solution past max().
                     if (boundary || (lost && largest > top / 2)) {
@@ -1042,14 +1241,15 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
     return true;
 }
 
-template <core::floating_c Calc, core::mdspan_c A, core::mdspan_c X>
+template <core::floating_c Calc, std::size_t RhsRows, core::mdspan_c A,
+          core::mdspan_c X>
 [[nodiscard]] constexpr bool solve_columns(const A &a, const X &x,
                                             const auto &rhs) {
     using work_t = std::conditional_t<std::same_as<Calc, float>, double, Calc>;
-    const auto result = try_solve_columns<Calc, work_t>(a, x, rhs);
+    const auto result = try_solve_columns<Calc, work_t, RhsRows>(a, x, rhs);
     if constexpr (wider_solve_v<Calc>) {
         if (!result.has_value()) {
-            return *try_solve_columns<Calc, long double>(a, x, rhs);
+            return *try_solve_columns<Calc, long double, RhsRows>(a, x, rhs);
         }
     }
     return *result;

@@ -15,6 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  standalone:
+    name: C++20 and C++23 standalone examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the pinned mdspan revision
+        id: mdspan
+        run: |
+          revision=$(sed -nE 's/.*strip_prefix = "mdspan-([[:xdigit:]]{40})".*/\1/p' MODULE.bazel)
+          test "${#revision}" = 40
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: kokkos/mdspan
+          ref: ${{ steps.mdspan.outputs.revision }}
+          path: .ci-mdspan
+          persist-credentials: false
+      - run: bash .github/ci/standalone.sh .ci-mdspan/include
+
   build:
     name: ${{ matrix.compiler }} / ${{ matrix.mode }}
     runs-on: ubuntu-24.04

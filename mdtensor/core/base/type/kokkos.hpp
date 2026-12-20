@@ -25,6 +25,14 @@
 #include "../checked_cast.hpp"
 #include "bool_buffer.hpp"
 
+// mdtensor uses operator() in every language mode. Leave Kokkos's C++23
+// multidimensional operator[] setting intact for code that uses both.
+#ifndef MDSPAN_USE_PAREN_OPERATOR
+#define MDSPAN_USE_PAREN_OPERATOR 1
+#elif !MDSPAN_USE_PAREN_OPERATOR
+#error "Define MDSPAN_USE_PAREN_OPERATOR=1 before including Kokkos mdspan in every translation unit"
+#endif
+
 // The Kokkos single header may already provide mdarray and mdspan.
 #ifndef MDARRAY_HPP_
 #include <mdspan/mdarray.hpp>

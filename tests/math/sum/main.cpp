@@ -9,6 +9,7 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -375,5 +376,75 @@ TEST(SumDtype, FloatingOutputConvertsOnlyCompletedIntegerSums) {
         return value;
     }();
     static_assert(scalar == 1.);
+}
+
+#ifdef MDTENSOR_USE_OPENMP
+constexpr auto row_backend = md::Backend::OPENMP;
+#else
+constexpr auto row_backend = md::Backend::AUTO;
+#endif
+
+TEST(SumRows, BooleanCountsAndExplicitBooleanDtype) {
+    constexpr Fixed<bool, 2, 3> x{{true, true, true, false, true, false}};
+    constexpr Fixed<bool, 3> mask{{true, false, true}};
+    constexpr auto counts =
+        md::sum<void, true, row_backend>(x, last, std::nullopt, 1, mask);
+    static_assert(std::is_same_v<typename decltype(counts)::value_type,
+                                 std::intptr_t>);
+    STATIC_ASSERT_MD_EQ(counts, (Fixed<std::intptr_t, 2, 1>{{3, 1}}));
+    constexpr auto flags = md::sum<bool>(x, last, std::nullopt, false, mask);
+    STATIC_ASSERT_MD_EQ(flags, (Fixed<bool, 2>{{true, false}}));
+}
+
+TEST(SumRows, StagesOverlappingInputMaskAndBroadcastInitial) {
+    // Output aliases a later row, which also supplies the column mask.
+    // The initial is broadcast from the first output element.
+    Fixed<int, 3, 3> x{{1, 4, 2, 3, 7, 5, 2, 0, 1}};
+    auto out = md::submdspan(x, 2, md::full_extent);
+    auto initial = md::submdspan(out, md::slice<0, 1>{});
+    static_cast<void>(
+        md::sum<int, false, row_backend>(x, last, out, initial, out));
+    EXPECT_MD_EQ(out, (Fixed<int, 3>{{5, 10, 5}}));
+}
+
+TEST(SumRows, StridedInputAndEmptyReduction) {
+    Fixed<int, 2, 4> x{{-1, 99, 2, 99, 3, 99, 4, 99}};
+    using View = md::mdspan<int, md::extents<std::size_t, 2, 2>,
+                            md::core::stdex::layout_stride>;
+    View pairs(x.data(), View::mapping_type{{}, std::array{4, 2}});
+    EXPECT_MD_EQ(md::sum(pairs, last), (Fixed<default_int_sum_t, 2>{{1, 7}}));
+    View padded(x.data(), View::mapping_type{{}, std::array{4, 1}});
+    EXPECT_MD_EQ(md::sum(padded, last), (Fixed<default_int_sum_t, 2>{{98, 102}}));
+
+    const Fixed<int, 2> seeds{{-3, 8}};
+    const auto empty = md::ones<int>(md::dims<2>{2, 0});
+    EXPECT_MD_EQ(md::sum(empty, last, std::nullopt, seeds), seeds);
+    EXPECT_MD_EQ(md::sum(pairs, last, std::nullopt, seeds, false), seeds);
+}
+
+TEST(SumRows, BackendsPreserveModularArithmetic) {
+    // Enough work for AUTO on a four-worker OpenMP build. The first
+    // addition wraps at INT32_MAX, including when the output is wider.
+    constexpr auto hi = std::numeric_limits<std::int32_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int32_t>::min();
+    constexpr std::size_t rows = 512, cols = 257;
+    auto values = md::ones<std::int32_t>(md::dims<2>{rows, cols});
+    for (std::size_t i = 0; i < rows; ++i) {
+        values(i, 0) += static_cast<std::int32_t>(i);
+    }
+    const auto check = [&]<md::Backend backend>() {
+        auto out = md::ones<std::int64_t>(md::dims<1>{rows});
+        static_cast<void>(md::sum<std::int32_t, false, backend>(
+            values, last, out, hi));
+        for (std::size_t i = 0; i < rows; ++i) {
+            EXPECT_EQ(out(i), lo + static_cast<std::int32_t>(cols + i - 1));
+        }
+    };
+    check.template operator()<md::Backend::NATIVE>();
+    check.template operator()<md::Backend::SIMD>();
+    check.template operator()<md::Backend::AUTO>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+#endif
 }
 } // namespace

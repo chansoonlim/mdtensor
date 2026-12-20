@@ -138,8 +138,9 @@ template <Backend backend, std::size_t brank, bool has_escape = false,
         to_mdspan(std::forward<decltype(ios)>(ios))...);
 }
 
-// Used only by stateless built-in element-wise kernels after alias staging.
-// User callbacks, random engines and reductions keep their ordered execution.
+// For built-in kernels with independent output elements or rows. Callers
+// handle aliasing before dispatch and preserve the order within each reduction.
+// Do not parallelize stateful callbacks or random engines with this selector.
 [[nodiscard]] inline Backend select_elementwise_backend(
     Backend requested, std::size_t outer, std::size_t inner, std::size_t count) {
     if (requested != Backend::AUTO) {
