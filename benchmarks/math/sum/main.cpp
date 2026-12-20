@@ -14,10 +14,11 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-template <bool Singleton> struct Target {
+template <std::size_t Rank> struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::rows;
 
-    static constexpr auto suffix = Singleton ? "/singleton" : "";
+    static constexpr auto suffix =
+        Rank == 4 ? "/batch_2x4" : Rank == 3 ? "/singleton" : "";
 
     template <typename dtype, md::Backend>
     static consteval bool supports() {
@@ -29,8 +30,13 @@ template <bool Singleton> struct Target {
         const auto len = static_cast<std::size_t>(state.range(0));
 
         const auto shape = [&] {
-            if constexpr (Singleton) return md::dims<3>{1, len, len};
-            else return md::dims<2>{len, len};
+            if constexpr (Rank == 4) {
+                return md::dims<4>{2, 4, len, len};
+            } else if constexpr (Rank == 3) {
+                return md::dims<3>{1, len, len};
+            } else {
+                return md::dims<2>{len, len};
+            }
         }();
         constexpr auto brank = decltype(shape)::rank() - 1;
         const auto in = md::ones<dtype>(shape);
@@ -71,6 +77,6 @@ int main(int argc, char **argv) {
     settings.defaults.range_step = 2;
     settings.defaults.range_end = 2048;
 
-    return benchmarking::run<Target<false>, Target<true>>(
+    return benchmarking::run<Target<2>, Target<3>, Target<4>>(
         argc, argv, std::move(settings));
 }

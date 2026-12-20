@@ -295,38 +295,46 @@ struct small_float_system {
             }, 0.);
     }
 
+    static constexpr bool round_ratio(double num, double d, double &value,
+                                      const auto &difference) {
+        constexpr double top = std::numeric_limits<float>::max();
+        // An order-four ratio can exceed even the binary64 range.
+        if (magnitude(num) > 0x1p128 * magnitude(d)) return false;
+        const auto q = num / d;
+        // Comparing the rounded quotient alone misses a true excess
+        // smaller than a binary64 ulp. Test the signed difference.
+        const auto mag = magnitude(q);
+        if (mag >= top * (1 - 0x1p-50)) {
+            const auto diff = difference(q < 0 ? -top : top);
+            if (diff != 0 && (diff < 0) == (num < 0)) return false;
+            value = q < 0 ? -top : top;
+            return true;
+        }
+        // Two rounded determinants and the division can obscure a
+        // binary32 midpoint as well. At most 25 significant bits
+        // are needed for a midpoint, so the same comparison works.
+        float rounded = static_cast<float>(mag);
+        if (mag != rounded && !same_float_rounding(mag, mag * 0x1p-50)) {
+            const auto bits = std::bit_cast<std::uint32_t>(rounded);
+            const bool up = mag > rounded;
+            const auto next = std::bit_cast<float>(up ? bits + 1 : bits - 1);
+            const double mid = (double(rounded) + next) / 2;
+            const auto diff = difference(q < 0 ? -mid : mid);
+            const bool above = (diff < 0) == (num < 0);
+            if (diff == 0 ? (bits & 1) != 0 : above == up) rounded = next;
+        }
+        value = q < 0 ? -rounded : rounded;
+        return true;
+    }
+
     constexpr bool solve(int n, double (&x)[capacity]) const {
         const auto d = determinant(n, 0, 0);
         if (d == 0) return false;
-        constexpr double top = std::numeric_limits<float>::max();
         for (int j = 0; j < n; ++j) {
-            const auto num = determinant(n, j, capacity);
-            // An order-four ratio can exceed even the binary64 range.
-            if (magnitude(num) > 0x1p128 * magnitude(d)) return false;
-            const auto q = num / d;
-            // Comparing the rounded quotient alone misses a true excess
-            // smaller than a binary64 ulp. Test the signed difference.
-            const auto mag = magnitude(q);
-            if (mag >= top * (1 - 0x1p-50)) {
-                const auto diff = determinant(n, j, capacity, q < 0 ? -top : top);
-                if (diff != 0 && (diff < 0) == (num < 0)) return false;
-                x[j] = q < 0 ? -top : top;
-                continue;
-            }
-            // Two rounded determinants and the division can obscure a
-            // binary32 midpoint as well. At most 25 significant bits
-            // are needed for a midpoint, so the same comparison works.
-            float rounded = static_cast<float>(mag);
-            if (mag != rounded && !same_float_rounding(mag, mag * 0x1p-50)) {
-                const auto bits = std::bit_cast<std::uint32_t>(rounded);
-                const bool up = mag > rounded;
-                const auto next = std::bit_cast<float>(up ? bits + 1 : bits - 1);
-                const double mid = (double(rounded) + next) / 2;
-                const auto diff = determinant(n, j, capacity, q < 0 ? -mid : mid);
-                const bool above = (diff < 0) == (num < 0);
-                if (diff == 0 ? (bits & 1) != 0 : above == up) rounded = next;
-            }
-            x[j] = q < 0 ? -rounded : rounded;
+            const auto diff = [&](double limit) {
+                return determinant(n, j, capacity, limit);
+            };
+            if (!round_ratio(determinant(n, j, capacity), d, x[j], diff)) return false;
         }
         return true;
     }
@@ -656,19 +664,122 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         if constexpr (std::same_as<Calc, float>) return rows(i).weight < 0;
         return false;
     };
+    // A small coupled core can feed arbitrarily many singleton equations.
+    // Carry all values over the same denominator, rather than feeding a
+    // rounded quotient back into the next equation. The two numerator parts
+    // reuse the correction buffer. Accept this representation only if every
+    // original row holds exactly, including the core equations.
+    // The maximum double is outside the admissible numerator range. It
+    // marks rows outside this component without a separate membership array.
+    constexpr double inactive = std::numeric_limits<double>::max();
+    const auto scaled_chain = [&](col_t col, auto &trial) -> std::optional<bool> {
+        constexpr int cap = small_float_system::capacity;
+        index_t ids[cap]{};
+        int size = 0;
+        double scale = 1;
+        for (index_t i = 0; i < n; ++i) {
+            if (trial(i).value == inactive) continue;
+            if (i >= singletons) {
+                if (size == cap) return std::nullopt;
+                ids[size++] = i;
+            } else {
+                // Include non-binary pivot factors in the common denominator.
+                // A power-of-two rescaling keeps this multiplier in [1, 2).
+                const double v = magnitude(static_cast<Calc>(a(rows(i).source, variable(i))));
+                if (v == 0) return std::nullopt;
+                scale *= v / row_scale(v);
+                if (scale >= 2) scale *= .5;
+            }
+        }
+        small_float_system core_block{};
+        core_block.a[1][1] = core_block.a[2][2] = 1;
+        for (int i = 0; i < size; ++i) {
+            const auto src = rows(ids[i]).source;
+            core_block.a[i][cap] = static_cast<Calc>(rhs(src, col));
+            for (int j = 0; j < size; ++j) {
+                core_block.a[i][j] = static_cast<Calc>(a(src, variable(ids[j])));
+            }
+        }
+        const double d = size ? scale * core_block.determinant(size, 0, 0) : scale;
+        if (d == 0) return std::nullopt;
+        for (int j = 0; j < size; ++j) {
+            trial(ids[j]) = {scale * core_block.determinant(size, j, cap), 0};
+        }
+        // These bounds keep products with any float and their least
+        // significant bits normal in double, even after cancellation.
+        const auto safe = [](double v) {
+            return v == 0 || (magnitude(v) >= 0x1p-800 && magnitude(v) <= 0x1p660);
+        };
+        for (index_t k = n; k > 0; --k) {
+            const index_t i = k - 1, first = std::min(i, singletons);
+            if (trial(i).value == inactive) continue;
+            const auto src = rows(i).source;
+            for (index_t j = 0; j < first; ++j) {
+                if (coefficient(i, j) != 0) return std::nullopt;
+            }
+            const auto count = 2 * static_cast<std::size_t>(n - first);
+            const auto residual = [&] {
+                return retry_product<double>(count + 1,
+                    [&](auto j) {
+                        return j == count ? static_cast<Calc>(rhs(src, col))
+                            : -static_cast<Calc>(a(src, variable(first + j / 2)));
+                    },
+                    [&](auto j) {
+                        if (j == count) return d;
+                        const auto &x = trial(first + j / 2);
+                        if (x.value == inactive) return 0.;
+                        return static_cast<double>(j % 2 ? x.bound : x.value);
+                    }, std::numeric_limits<double>::quiet_NaN());
+            };
+            if (i < singletons) {
+                const double pivot = static_cast<Calc>(a(src, variable(i)));
+                if (pivot == 0) return std::nullopt;
+                auto &v = trial(i);
+                v = {};
+                const double hi = residual() / pivot;
+                if (!safe(hi)) return std::nullopt;
+                v.value = hi;
+                const double r = residual();
+                if (r == 0) continue;
+                v.bound = r / pivot;
+                if (!safe(v.bound)) return std::nullopt;
+                if (residual() == 0) continue;
+                // The true numerator may require a third part. The
+                // endpoint times d needs only two. Since all earlier
+                // dependencies are exact, test the range directly there.
+                constexpr double top = std::numeric_limits<float>::max();
+                const double limit = (hi < 0) != (d < 0) ? -top : top;
+                const double head = d * limit;
+                const auto tail = retry_product<double>(2,
+                    [&](int j) { return j ? -head : d; },
+                    [&](int j) { return j ? 1. : limit; }, 0.);
+                v = {head, tail};
+                const double e = residual();
+                if (e != 0 && ((e < 0) != (pivot < 0)) == (hi < 0)) return false;
+                return std::nullopt;
+            }
+            if (residual() != 0) return std::nullopt;
+        }
+        for (index_t i = 0; i < n; ++i) {
+            if (trial(i).value == inactive) continue;
+            const double hi = trial(i).value, lo = trial(i).bound;
+            const auto diff = [&](double limit) {
+                return retry_product<double>(3,
+                    [&](int j) { return j == 0 ? hi : j == 1 ? lo : -limit; },
+                    [&](int j) { return j == 2 ? d : 1.; }, 0.);
+            };
+            double value{};
+            if (!small_float_system::round_ratio(hi + lo, d, value, diff)) return false;
+            rows(i).value = value;
+        }
+        return true;
+    };
     const auto small_blocks = [&](col_t col) -> std::optional<bool> {
         constexpr int cap = small_float_system::capacity;
         const auto block = [&](int size, const index_t *ids, bool has_tail = false) {
             small_float_system system{};
             system.a[1][1] = system.a[2][2] = 1;
             for (int i = 0; i < size; ++i) {
-                // A core behind singleton pivots must be closed even after
-                // any complete pivoting. Otherwise defer to refinement.
-                if (has_tail) {
-                    for (index_t t = 0; t < singletons; ++t) {
-                        if (coefficient(ids[i], t) != 0) return true;
-                    }
-                }
                 const auto r = rows(ids[i]).source;
                 system.a[i][cap] = static_cast<Calc>(rhs(r, col));
                 for (int j = 0; j < size; ++j) {
@@ -677,12 +788,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             }
             double values[cap]{};
             if (!system.solve(size, values)) return false;
-            // Only fix a core whose outgoing values are exact. A rounded
-            // quotient used in a tail equation may hide another cancellation.
+            // Always check the range, even if an outgoing value needs
+            // rounding. In that case leave the dependent equations to
+            // refinement until a larger closed subsystem covers them.
             if (has_tail) {
                 for (int k = 0; k < size; ++k) {
-                    for (index_t t = 0; t < singletons; ++t) {
-                        if (coefficient(t, ids[k]) == 0) continue;
+                    for (index_t t = 0; t < n; ++t) {
+                        if (coefficient(t, ids[k]) == 0 ||
+                            std::find(ids, ids + size, t) != ids + size) continue;
                         if (system.determinant(size, k, cap, values[k]) != 0) {
                             return true;
                         }
@@ -693,7 +806,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             for (int k = 0; k < size; ++k) {
                 auto &r = rows(ids[k]);
                 r.value = values[k];
-                if (n > cap) r.weight = -r.weight;
+                if (n > cap) r.weight = -magnitude(r.weight);
             }
             return true;
         };
@@ -705,23 +818,19 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         bool complete = true;
         // 0 unseen, 1 pending, 2 visited. Visit every block even if an
         // earlier one is too large: a small block can still prove overflow.
-        for (index_t i = 0; i < n; ++i) trial(i).bound = 0;
+        for (index_t i = 0; i < n; ++i) trial(i) = {inactive, 0};
         for (index_t i = 0; i < n; ++i) {
             if (trial(i).bound != 0) continue;
-            index_t ids[cap]{}, inner[cap]{};
-            int size = 0, core_size = 0;
+            index_t ids[cap]{};
+            int size = 0;
             trial(i).bound = 1;
             for (;;) {
                 index_t u = 0;
                 while (u < n && trial(u).bound != 1) ++u;
                 if (u == n) break;
-                trial(u).bound = 2;
+                trial(u) = {0, 2};
                 if (size < cap) ids[size++] = u;
                 else size = cap + 1;
-                if (u >= singletons && core_size <= cap) {
-                    if (core_size < cap) inner[core_size] = u;
-                    ++core_size;
-                }
                 for (index_t j = 0; j < n; ++j) {
                     if (trial(j).bound == 0 &&
                         (coefficient(u, j) != 0 || coefficient(j, u) != 0)) {
@@ -729,17 +838,47 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     }
                 }
             }
-            if (size > cap) {
-                // Singleton columns are eliminated first, so the remaining
-                // equations can still form a small independent subsystem.
-                if (core_size > 0 && core_size <= cap &&
-                    !block(core_size, inner, true)) return false;
-                complete = false;
+            if (size <= cap) {
+                if (!block(size, ids)) return false;
+                for (int j = 0; j < size; ++j) trial(ids[j]).value = inactive;
                 continue;
             }
-            if (!block(size, ids)) return false;
+            const auto ok = scaled_chain(col, trial);
+            if (ok && !*ok) return false;
+            if (!ok) complete = false;
+            for (index_t j = 0; j < n; ++j) {
+                if (trial(j).value == inactive) continue;
+                if (ok) rows(j).weight = -magnitude(rows(j).weight);
+                trial(j) = {inactive, 2};
+            }
         }
-        if (!complete) return std::nullopt;
+        if (complete) return true;
+
+        // A large connected block can contain small closed subsystems.
+        // Follow each pivot row's dependencies rather than every edge in
+        // both directions. The paired rows/variables form a square system,
+        // uniquely determined since the full matrix has passed rank checks.
+        // Stop at the first excess variable, keeping the search quadratic.
+        for (index_t i = 0; i < n; ++i) {
+            if (certified(i)) continue;
+            index_t ids[cap]{i};
+            int size = 1;
+            for (int k = 0; k < size && size <= cap; ++k) {
+                for (index_t j = 0; j < n; ++j) {
+                    if (coefficient(ids[k], j) == 0 ||
+                        std::find(ids, ids + size, j) != ids + size) continue;
+                    if (size == cap) {
+                        ++size;
+                        break;
+                    }
+                    ids[size++] = j;
+                }
+            }
+            if (size <= cap && !block(size, ids, true)) return false;
+        }
+        for (index_t i = 0; i < n; ++i) {
+            if (!certified(i)) return std::nullopt;
+        }
         return true;
     };
     const auto exact_residual = [&](index_t i, col_t col, const auto &value) {
@@ -1251,14 +1390,23 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                     lost = largest != 0 && smallest <= float_roundoff * largest;
                     constexpr auto top = std::numeric_limits<Calc>::max();
                     if (lost && proportional_rhs(col)) return true;
-                    // A uniform RHS can also leave tiny nonzero noise in
-                    // a cancelled component. Exact structural zeros alone
-                    // do not warrant the determinant fallback.
+                    // A uniform RHS can leave tiny noise or cancel a true
+                    // component to zero. Skip the zeros only when their
+                    // paired pivot rows form a closed homogeneous subsystem.
                     const auto tiny_component = [&] {
                         if (smallest != 0) return true;
-                        for (index_t j = 0; j < n; ++j) {
-                            const auto v = magnitude(rows(j).value);
-                            if (v != 0 && v <= float_roundoff * largest) return true;
+                        for (index_t i = 0; i < n; ++i) {
+                            const auto v = magnitude(rows(i).value);
+                            if (v != 0) {
+                                if (v <= float_roundoff * largest) return true;
+                                continue;
+                            }
+                            if (static_cast<Calc>(rhs(rows(i).source, col)) != 0)
+                                return true;
+                            for (index_t j = 0; j < n; ++j) {
+                                if (rows(j).value != 0 && coefficient(i, j) != 0)
+                                    return true;
+                            }
                         }
                         return false;
                     };

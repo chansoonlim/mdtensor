@@ -320,14 +320,21 @@ template <bool scalar_mask, core::integral_c Calc>
 
 template <core::Backend backend, std::size_t brank>
 [[nodiscard]] inline bool parallel_sum_rows(const auto &src) {
-    const auto axis = core::detail::split_axis<brank>(src.extents());
-    if (axis == brank || src.extent(axis) < 2 || src.empty()) return false;
+    if (src.empty()) return false;
+    const auto count = core::extents_size(src.extents());
+    const auto cols = std::size_t(src.extent(brank));
+    if (count <= cols) return false;
     if constexpr (backend == core::Backend::OPENMP) {
         return !omp_in_parallel() && omp_get_max_threads() > 1;
     } else {
+        // For small sums, waking extra workers can cost more than the
+        // reduction. Keep the original first non-singleton axis in AUTO
+        // until there is enough work to justify splitting more axes.
+        const auto rows = brank == 1 || count < 1'048'576
+                              ? core::detail::split_count<brank>(src.extents(), 2)
+                              : count / cols;
         return core::detail::select_elementwise_backend(
-                   backend, src.extent(axis), src.extent(brank),
-                   core::extents_size(src.extents())) == core::Backend::OPENMP;
+                   backend, rows, cols, count) == core::Backend::OPENMP;
     }
 }
 
@@ -342,8 +349,9 @@ constexpr void sum_batch(auto &&op, const auto &src, const auto &...rest) {
         if (!std::is_constant_evaluated() &&
             parallel_sum_rows<backend, brank>(src)) {
             return core::detail::split_batch<brank>(
-                [&]<std::size_t Rank>(const auto &...views) {
-                    core::detail::batch_impl_openmp<Rank, false>(op, views...);
+                [&]<std::size_t Rank>(std::size_t begin, std::size_t end,
+                                      const auto &...views) {
+                    core::detail::batch_range<Rank>(op, begin, end, views...);
                 }, src, rest...);
         }
         return core::detail::batch_impl_native<brank, false>(op, src, rest...);
@@ -486,7 +494,9 @@ template <typename dtype = void, bool keepdims = false,
         }
         if (skip) {
             if constexpr (scalar_seed) {
-                fill<backend>(result, seed);
+                // An empty batch has no rows to seed. An empty reduction
+                // axis can still leave a nonempty output.
+                if (!dest.empty()) fill<backend>(result, seed);
             } else {
                 static_cast<void>(full<calc_t, backend, policy>(
                     dest.extents(), seeds, dest));

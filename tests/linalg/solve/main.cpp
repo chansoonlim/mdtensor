@@ -338,6 +338,153 @@ TEST(Solve, FourByFourComparesBeforeRounding) {
     }
 }
 
+TEST(Solve, DependentRowsDoNotChangeFloatRange) {
+    // x0=r/3 and x1=0. With r=1 the third equation gives
+    // x2=top-2*link/3. NumPy 2.3.5 rounds both sides of the boundary
+    // to top. Only the true excess must fail, even with x3,x4 attached.
+    constexpr float top = std::numeric_limits<float>::max(), h = 0x1p90f;
+    std::array<int, 5> rows{0, 1, 2, 3, 4}, cols{4, 3, 2, 1, 0};
+    do {
+        for (float link : {-1.f, 0.f, 1.f, 3.f}) {
+            // With r=h and link=3 the third row cancels exactly, although
+            // x0 cannot be represented. Then x2=0 and x3=x4=1.
+            const bool cancel = link == 3;
+            const float r = cancel ? h : 1, d = cancel ? 1 : .5f;
+            const float a[5][5] = {{3, 4, 0, 0, 0}, {3, -3, 0, 0, 0},
+                                   {link, 0, d, 0, 0}, {0, 0, d, 1, 0},
+                                   {0, 0, 0, d, 1}};
+            const float b[5] = {r, r, cancel ? h : top / 2,
+                                cancel ? 1.f : 0.f, cancel ? 2.f : 0.f};
+            const float ref[5] = {r / 3, 0, cancel ? 0.f : top,
+                                  cancel ? 1.f : -top / 2, cancel ? 1.f : top / 4};
+            Fixed<float, 5, 5> m{};
+            Fixed<float, 5> rhs{};
+            for (int i = 0; i < 5; ++i) {
+                rhs(i) = b[rows[i]];
+                for (int j = 0; j < 5; ++j) m(i, j) = a[rows[i]][cols[j]];
+            }
+            const auto [x, ok] = md::linalg::solve(m, rhs);
+            ASSERT_EQ(bool(ok), link >= 0);
+            if (ok) {
+                for (int j = 0; j < 5; ++j) ASSERT_EQ(x(j), ref[cols[j]]);
+            }
+        }
+        std::rotate(cols.begin(), cols.begin() + 1, cols.end());
+    } while (std::next_permutation(rows.begin(), rows.end()));
+}
+
+TEST(Solve, FloatDependentRowsCarryUnroundedQuotients) {
+    // Two more rows propagate x0 = 1/3 to x3 = 1/12. The last equation
+    // needs x4 = top - link/6, outside the range only for a negative link.
+    constexpr float top = std::numeric_limits<float>::max();
+    for (float link : {-1.f, 0.f, 1.f}) {
+        const Fixed<float, 5, 5> a{{3, 4, 0, 0, 0, 3, -3, 0, 0, 0,
+                                    -.5f, 0, 1, 0, 0, 0, 0, -.5f, 1, 0,
+                                    0, 0, 0, link, .5f}};
+        const Fixed<float, 5> b{{1, 1, 0, 0, top / 2}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_EQ(bool(ok), link >= 0);
+        if (ok) {
+            EXPECT_EQ(x(3), 1.f / 12);
+            EXPECT_EQ(x(4), top);
+        }
+    }
+
+    // Non-binary divisions in the tail and a separate dense component
+    // must not change the range decision for x4 = top - link/(3*p).
+    for (int p : {3, 5}) {
+        for (float link : {-1.f, 1.f}) {
+            std::array<float, 100> matrix{};
+            std::array<float, 10> values{};
+            md::mdspan<float, md::dims<2>> a(matrix.data(), 10, 10);
+            md::mdspan<float, md::dims<1>> b(values.data(), 10);
+            a(0, 0) = a(1, 0) = 3;
+            a(0, 1) = 4;
+            a(1, 1) = -3;
+            b(0) = b(1) = 1;
+            a(2, 0) = -1;
+            a(2, 2) = p;
+            a(3, 2) = -.5f;
+            a(3, 3) = 1;
+            a(4, 3) = link;
+            a(4, 4) = .5f;
+            b(4) = top / 2;
+            for (int i = 5; i < 10; ++i) {
+                for (int j = 5; j < 10; ++j) a(i, j) = 1 + (i == j);
+            }
+            const auto [x, valid] = md::linalg::solve(a, b);
+            ASSERT_EQ(bool(valid), link > 0);
+            if (valid) {
+                EXPECT_EQ(x(4), top);
+                EXPECT_EQ(x(3), 1.f / (6 * p));
+            }
+        }
+    }
+
+    // The common denominator contains 11^8. Its product with top
+    // already needs two binary64 terms before adding the small excess.
+    for (float link : {-1.f, 1.f}) {
+        std::array<float, 121> matrix{};
+        std::array<float, 11> values{};
+        md::mdspan<float, md::dims<2>> a(matrix.data(), 11, 11);
+        md::mdspan<float, md::dims<1>> b(values.data(), 11);
+        a(0, 0) = a(1, 0) = 3;
+        a(0, 1) = 4;
+        a(1, 1) = -3;
+        b(0) = b(1) = 1;
+        for (int i = 2; i < 10; ++i) {
+            a(i, i) = 11;
+            a(i, i == 2 ? 0 : i - 1) = -1;
+        }
+        a(10, 9) = link;
+        a(10, 10) = .5f;
+        b(10) = top / 2;
+        const auto [x, valid] = md::linalg::solve(a, b);
+        ASSERT_EQ(bool(valid), link > 0);
+        if (valid) {
+            EXPECT_EQ(x(10), top);
+        }
+    }
+
+    // Two independent consumers of x0 both cancel before their sum is
+    // used. Verify the same property for opposite, overlapping RHS columns.
+    constexpr float h = 0x1p90f;
+    const Fixed<float, 5, 5> a{{3, 4, 0, 0, 0, 3, -3, 0, 0, 0,
+                                3, 0, 1, 0, 0, 3, 0, 0, 1, 0,
+                                0, 0, 1, 1, 1}};
+    Fixed<float, 5, 2> b{{h, -h, h, -h, h, -h, h, -h, 1, -1}};
+    const auto [out, ok] = md::linalg::solve(a, b, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(out.data_handle(), b.data());
+    EXPECT_MD_EQ(b, (Fixed<float, 5, 2>{{h / 3, -h / 3, 0, 0, 0, 0, 0, 0, 1, -1}}));
+}
+
+TEST(Solve, CancellationToZeroStillChecksSmallFloatSystem) {
+    // x0 = H*(1-c)^3 = -1 for all these binary32 inputs. A double LU
+    // can return zero, and NumPy 2.3.5 also depends on the ordering.
+    for (int k : {17, 18, 20, 23}) {
+        const float c = 1 + std::ldexp(1.f, -k), h = std::ldexp(1.f, 3 * k);
+        const Fixed<float, 4, 4> a{{1, c, 0, 0, 0, 1, c, 0,
+                                    0, 0, 1, c, 0, 0, 0, 1}};
+        const Fixed<float, 4> b{{h, 3 * h, 3 * h, h}};
+        std::array<int, 4> p{0, 1, 2, 3}, q = p;
+        do {
+            do {
+                Fixed<float, 4, 4> m{};
+                Fixed<float, 4> rhs{};
+                for (int i = 0; i < 4; ++i) {
+                    rhs(i) = b(p[i]);
+                    for (int j = 0; j < 4; ++j) m(i, j) = a(p[i], q[j]);
+                }
+                const auto [x, ok] = md::linalg::solve(m, rhs);
+                ASSERT_TRUE(ok);
+                const auto zero = std::find(q.begin(), q.end(), 0);
+                ASSERT_EQ(x(zero - q.begin()), -1);
+            } while (std::next_permutation(q.begin(), q.end()));
+        } while (std::next_permutation(p.begin(), p.end()));
+    }
+}
+
 TEST(Solve, FloatEndpointIsIndependentOfEquationAndVariableOrder) {
     // Eliminating x1 - x2 from the first two rows gives x0 = top.
     // A rounded c/3 cannot certify all rows exactly. The range decision

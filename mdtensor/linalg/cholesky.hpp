@@ -322,6 +322,69 @@ struct cholesky_pair {
         }
     };
 
+    // Try x = B[:,r] a + B[:,s] b before the bordered minor. Even
+    // a small minor can exhaust its expansion budget on scaled input.
+    // Project away r before proposing s. The scores are only a heuristic.
+    // Check the identity on every remaining row before using it, in
+    // linear time and with the same bounded expansions as the minor.
+    template <class Index>
+    static constexpr std::optional<cholesky_pair> two_column_update(
+        Index x, Index y, Index order, Index r, const auto &at) {
+        const auto d = at(r, r), u = at(x, r);
+        Index s = r;
+        cholesky_pair best{};
+        for (Index k = 0; k < order; ++k) {
+            if (k == r) continue;
+            const auto h = at(r, k);
+            const auto v = at(x, k) - update(u, h, d);
+            if (v.hi == 0) continue;
+            const auto diag = at(k, k) - update(h, h, d);
+            if (!(diag.hi > 0)) continue;
+            const auto score = update(v, v, diag);
+            if (best.hi == 0 || score.blocks > best.blocks ||
+                (score.blocks == best.blocks && score.hi > best.hi)) {
+                s = k;
+                best = score;
+            }
+        }
+        if (s == r) return {};
+
+        // Cramer's rule gives a = nr / den, b = ns / den. Each 2x2
+        // determinant has at most four parts. Defer division until
+        // after cancellation, including for the final Schur entry.
+        const auto det = [](cholesky_pair a, cholesky_pair b,
+                            cholesky_pair c, cholesky_pair d) {
+            static_assert(expansion::capacity >= 4);
+            expansion result{};
+            const auto p = product(a, b), q = product(c, d);
+            result.append(p.hi, a.blocks + b.blocks);
+            result.append(p.lo, a.blocks + b.blocks);
+            result.append(-q.hi, c.blocks + d.blocks);
+            result.append(-q.lo, c.blocks + d.blocks);
+            return result;
+        };
+        const auto h = at(r, s), g = at(s, s), v = at(x, s);
+        const auto den = det(d, g, h, h);
+        const auto nr = det(u, g, v, h);
+        const auto ns = det(d, v, h, u);
+        const auto divisor = den.value();
+        if (!(divisor.hi > 0)) return {};
+        const auto residual = [&](Index k, expansion &sum) {
+            const auto t = at(x, k), a = at(r, k), b = at(s, k);
+            return sum.accumulate(den, t.hi, t.blocks) &&
+                   sum.accumulate(nr, -a.hi, a.blocks) &&
+                   sum.accumulate(ns, -b.hi, b.blocks);
+        };
+        for (Index k = 0; k < order; ++k) {
+            if (k == r || k == s) continue;
+            expansion check{};
+            if (!residual(k, check) || check.used != 0) return {};
+        }
+        expansion num{};
+        if (!residual(y, num)) return {};
+        return update(num.value(), {1}, divisor);
+    }
+
     // If x = c B[:,r] for the positive definite leading block B, then
     // y^T inv(B) x = c y_r. Cauchy-Schwarz puts the maximum of x_k^2/B_kk
     // at r. A rounded score only proposes a column. Verify each quotient
@@ -350,7 +413,9 @@ struct cholesky_pair {
             if (k == r) continue;
             const auto q = update(u, at(r, k), d);
             const auto v = at(x, k);
-            if (!q.exact || q.hi != v.hi || q.blocks != v.blocks) return {};
+            if (!q.exact || q.hi != v.hi || q.blocks != v.blocks) {
+                return two_column_update(x, y, order, r, at);
+            }
         }
         fraction result(at(x, y));
         if (!result.subtract(u, at(y, r), d)) return {};
@@ -638,8 +703,12 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
     for (index_t j = 0; j < n; ++j) {
         const T root = sqrt(ld(j, j).hi);
         const int shift = ld(j, j).blocks;
-        entry(dst, j, j) =
+        // An exact positive pivot can still yield a zero diagonal in
+        // the requested calculation dtype, even with a wider output.
+        const auto diagonal =
             static_cast<calc_t>(pair::restore(root * scale(j), shift));
+        if (!(diagonal > 0 && core::is_finite_value(diagonal))) return false;
+        entry(dst, j, j) = diagonal;
         for (index_t i = j + 1; i < n; ++i) {
             const auto &x = ld(i, j);
             const T value = pair::restore(x.hi / root, 2 * x.blocks - shift);
@@ -950,7 +1019,9 @@ template <bool upper, core::floating_c calc_t>
         for (index_t j = 0; j < n; ++j) {
             if constexpr (widen) {
                 const auto scale = sqrt(static_cast<work_t>(work(j, j)));
-                entry(dst, j, j) = static_cast<calc_t>(scale);
+                const auto diagonal = static_cast<calc_t>(scale);
+                if (!(diagonal > 0 && core::is_finite_value(diagonal))) return false;
+                entry(dst, j, j) = diagonal;
                 for (index_t i = j + 1; i < n; ++i) {
                     const work_t value = static_cast<work_t>(work(i, j)) / scale;
                     entry(dst, i, j) = static_cast<calc_t>(value);

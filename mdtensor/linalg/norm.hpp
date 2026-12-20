@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 
 #include "../math/detail/pairwise_sum.hpp"
@@ -19,6 +21,30 @@
 
 namespace mdtensor::linalg {
 namespace detail {
+
+// Validate the source before instantiating the eager view conversion.
+template <typename T>
+concept norm_view_source_c =
+    (core::mdspan_c<T> &&
+     std::constructible_from<std::remove_cvref_t<T>, T &>) ||
+    requires(T &x) { { x.to_mdspan() } -> core::mdspan_c; };
+
+// Check the original destination's lifetime before inspecting its view.
+// This preserves lvalue adapters with a to_mdspan() member. Unknown
+// lengths are checked at runtime by resolve_broadcasted_output.
+template <typename D, typename View, typename Out>
+concept norm_inputs_c =
+    (std::same_as<D, void> || core::arithmetic_c<D>) &&
+    core::arithmetic_md_c<View> && (View::rank() >= 1) &&
+    (core::nullopt_t_c<Out> ||
+     (core::detail::borrowed_source<Out &&> &&
+      (core::arithmetic_c<Out> || norm_view_source_c<Out>) &&
+      core::ufunc_assignable_c<core::output_view_t<Out>,
+                               factorization_type_t<D, View>> &&
+      !core::is_always_different_extents<
+          typename core::output_view_t<Out>::extents_type,
+          core::slice_extents_from_left_t<View::rank() - 1,
+                                          typename View::extents_type>>()));
 
 // Square on access, preserving the view's mapping and accessor. Convert
 // before the product so integral inputs never square in the integer type.
@@ -59,7 +85,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto norm(auto &&in,
                                   out_t &&out = out_t{std::nullopt})
-    requires(decltype(core::to_mdspan(in))::rank() >= 1)
+    requires detail::norm_view_source_c<decltype(in)> &&
+             detail::norm_inputs_c<dtype, decltype(core::to_mdspan(in)), out_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 

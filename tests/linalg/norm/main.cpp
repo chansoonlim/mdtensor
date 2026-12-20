@@ -14,7 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
@@ -98,7 +100,75 @@ TEST(Norm, PromoteIntegersBeforeSquaring) {
 namespace {
 template <typename T>
 concept has_norm = requires(const T &x) { md::linalg::norm(x); };
+
+template <typename In, typename Out, typename D = void>
+concept norm_into = requires(const In &x, Out &&out) {
+    md::linalg::norm<D>(x, std::forward<Out>(out));
+};
 } // namespace
+
+TEST(Norm, CheckOutputConstraints) {
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 3>>;
+    using Vector = md::tensor<double, md::extents<std::size_t, 2>>;
+    using View = md::mdspan<double, md::dims<1>>;
+    using Narrow = md::mdspan<float, md::dims<1>>;
+    using WrongSize = md::mdspan<double, md::extents<std::size_t, 3>>;
+
+    struct Adapter {
+        View view;
+        constexpr View to_mdspan() const { return view; }
+    };
+    struct InvalidAdapter {
+        int to_mdspan() const;
+    };
+    static_assert(!norm_into<Matrix, InvalidAdapter &>);
+    static_assert(!has_norm<InvalidAdapter>);
+    static_assert(!norm_into<Matrix, volatile View &>);
+    static_assert(norm_into<Matrix, Adapter &>);
+    static_assert(!norm_into<Matrix, Adapter>);
+    static_assert(norm_into<Matrix, Vector &>);
+    static_assert(norm_into<Matrix, View> && norm_into<Matrix, const View &>);
+    static_assert(norm_into<Matrix, decltype(md::always_copy(View{}))>);
+    static_assert(!norm_into<Matrix, Vector>);
+    static_assert(!norm_into<Matrix, const Vector &>);
+    static_assert(!norm_into<Matrix, md::mdspan<const double, md::dims<1>>>);
+    static_assert(!norm_into<Matrix, md::mdspan<double, md::dims<2>>>);
+    static_assert(!norm_into<Matrix, WrongSize &>);
+    using Tagged = decltype(md::noalias(std::declval<WrongSize>()));
+    static_assert(!norm_into<Matrix, Tagged>);
+
+    // An explicit integral dtype still computes the norm in double.
+    static_assert(!norm_into<Matrix, Narrow> && !norm_into<Matrix, Narrow, int>);
+    static_assert(norm_into<Matrix, Narrow, float>);
+    static_assert(norm_into<Matrix, Narrow, const float &>);
+    static_assert(norm_into<Matrix, View, float>);
+    static_assert(norm_into<Vector, double &>);
+    static_assert(!norm_into<Vector, const double &>);
+    static_assert(!norm_into<Vector, double>);
+    static_assert([] {
+        const Vector x{{3, 4}};
+        double out{};
+        const auto result = md::linalg::norm(x, md::noalias(out));
+        static_assert(decltype(result)::rank() == 0);
+        return result.data_handle() == &out && out == 5.;
+    }());
+}
+
+TEST(Norm, ValidateDynamicOutputBeforeWriting) {
+    const md::tensor<double, md::dims<2>> x{{3, 4, 5, 12}, 2, 2};
+    using View = md::mdspan<double, md::dims<1>>;
+    std::array<double, 3> out{-1., -2., -3.};
+    const auto before = out;
+    EXPECT_THROW(static_cast<void>(md::linalg::norm(x, View(out.data(), 3))),
+                 std::invalid_argument);
+    EXPECT_EQ(out, before);
+    const auto result = md::linalg::norm(x, md::noalias(View(out.data(), 2)));
+    static_assert(std::is_same_v<decltype(result), const View>);
+    EXPECT_EQ(result.data_handle(), out.data());
+    EXPECT_EQ(out[0], 5.);
+    EXPECT_EQ(out[1], 13.);
+    EXPECT_EQ(out[2], -3.);
+}
 
 TEST(Norm, RequireLastAxis) {
     // NumPy 2.3.5, axis=-1 requires a vector axis, even if it is empty.

@@ -419,6 +419,17 @@ TEST(SumRows, StridedInputAndEmptyReduction) {
     const Fixed<int, 2> seeds{{-3, 8}};
     const auto empty = md::ones<int>(md::dims<2>{2, 0});
     EXPECT_MD_EQ(md::sum(empty, last, std::nullopt, seeds), seeds);
+#ifdef MDTENSOR_USE_OPENMP
+    // Reducing an empty axis still initializes every existing output.
+    const auto fill = md::sum<int, false, md::Backend::OPENMP>(
+        empty, last, std::nullopt, 7);
+    EXPECT_EQ(fill(0), 7);
+    EXPECT_EQ(fill(1), 7);
+    const auto none = md::ones<int>(md::dims<2>{0, 4});
+    const auto empty_rows = md::sum<int, false, md::Backend::OPENMP>(
+        none, last, std::nullopt, 7);
+    EXPECT_EQ(empty_rows.size(), 0u);
+#endif
     EXPECT_MD_EQ(md::sum(pairs, last, std::nullopt, seeds, false), seeds);
 }
 
@@ -471,5 +482,43 @@ TEST(SumRows, SkipLeadingSingletonsBeforeSplitting) {
     const auto one = md::ones<int>(md::dims<3>{1, 1, 256});
     EXPECT_FALSE((md::detail::parallel_sum_rows<md::Backend::OPENMP, 2>(
         md::core::to_mdspan(one))));
+#endif
+}
+
+TEST(SumRows, ShortPrefixKeepsBroadcastSeedsAndMasks) {
+    using Shape = md::extents<std::size_t, 2, 4, md::core::dyn, 256>;
+    auto src = md::ones<int>(Shape{64});
+    auto where = md::ones<bool>(md::extents<std::size_t, 256>{});
+    where(1) = false;
+    auto seed = md::ones<int>(md::extents<std::size_t, 64>{});
+    for (int k = 0; k < 64; ++k) seed(k) = k;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 4; ++j) src(i, j, 63, 0) += 4 * i + j;
+    }
+    const auto check = [&]<md::Backend backend>() {
+        const auto out = md::sum<void, false, backend>(
+            src, md::axes<-1>{}, std::nullopt, seed, where);
+        static_assert(decltype(out)::static_extent(1) == 4);
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                EXPECT_EQ(out(i, j, 0), 255);
+                EXPECT_EQ(out(i, j, 63), 255 + 63 + 4 * i + j);
+            }
+        }
+    };
+    check.template operator()<md::Backend::AUTO>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+    const auto workers = omp_get_max_threads();
+    const auto eligible = [&](const auto &input) {
+        return md::detail::parallel_sum_rows<md::Backend::AUTO, 3>(
+            md::core::to_mdspan(input));
+    };
+    // Small sums can still use the original first axis with two workers.
+    EXPECT_EQ(eligible(src), !omp_in_parallel() && workers == 2);
+    EXPECT_EQ(eligible(md::ones<int>(Shape{511})),
+              !omp_in_parallel() && workers == 2);
+    EXPECT_EQ(eligible(md::ones<int>(Shape{512})),
+              !omp_in_parallel() && workers > 1 && workers <= 32);
 #endif
 }

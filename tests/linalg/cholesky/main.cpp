@@ -1287,6 +1287,94 @@ TEST(Cholesky, ProportionalColumnPreservesSchurEntry) {
     }
 }
 
+TEST(Cholesky, RoundedDiagonalMustStayPositive) {
+    // U = I + 2048 S for the upper shift S. U U^T is SPD with det = 1.
+    // Its last factor diagonal is 1/sqrt(sum(2048^(2i), i=0..n-1)).
+    // It rounds to zero at n=15 in float. A wider out does not change
+    // the calculation dtype. An explicit double calculation can succeed.
+    md::tensor<float, md::dims<3>> a(3, 15, 15);
+    md::tensor<double, md::dims<3>> wider(3, 15, 15);
+    for (int b = 0; b < 3; ++b) {
+        const int n = b == 0 ? 15 : b == 1 ? 14 : 1;
+        for (int i = 0; i < 15; ++i) {
+            for (int j = 0; j < 15; ++j) {
+                const bool adjacent = i < n && j < n && (i == j + 1 || j == i + 1);
+                a(b, i, j) = i == j ? (i + 1 < n ? 4194305.f : 1.f)
+                                     : (adjacent ? 2048.f : 0.f);
+            }
+        }
+    }
+    double d = 1;
+    for (int i = 1; i < 15; ++i) d = 4194304. * d + 1;
+    for (bool upper : {false, true}) {
+        const auto [f, ok] = md::linalg::cholesky(a, upper);
+        const auto [w, ok_w] = md::linalg::cholesky(a, upper, wider);
+        const auto [g, ok_d] = md::linalg::cholesky<double>(a, upper);
+        EXPECT_FALSE(ok(0));
+        EXPECT_FALSE(ok_w(0));
+        ASSERT_TRUE(ok_d(0));
+        EXPECT_DOUBLE_EQ(g(0, 14, 14), 1 / std::sqrt(d));
+        const volatile float tiny = 0x1p-143f;
+        if (tiny != 0) {
+            ASSERT_TRUE(ok(1));
+            ASSERT_TRUE(ok_w(1));
+            EXPECT_EQ(f(1, 13, 13), tiny);
+            EXPECT_EQ(w(1, 13, 13), tiny);
+        }
+        ASSERT_TRUE(ok(2));
+        EXPECT_EQ(f(2, 14, 14), 1.f);
+    }
+}
+
+TEST(Cholesky, TwoColumnSchurUpdate) {
+    // NumPy float64 can lose the final off-diagonal. For B=I+11^T and
+    // x=B(e_r+b e_c)/16, y^T inv(B) x = (y_r+b y_c)/16 vanishes.
+    // Congruence scaling preserves this cancellation but can exhaust
+    // the minor's expansion budget even at k=16.
+    constexpr double s = 0x1p256, t = 0x1p128;
+    for (int k : {16, 17, 23}) {
+        md::tensor<double, md::dims<2>> a(k + 2, k + 2);
+        a(k, k) = a(k + 1, k + 1) = s;
+        for (bool scaled : {false, true}) {
+            const int r = scaled ? k / 2 : k - 2, c = r + 1;
+            const double b = scaled ? -2. : 1.;
+            const auto d = [scaled](int i) {
+                return scaled ? std::ldexp(i % 3 ? 1. : -1., i * 7 % 41 - 20) : 1.;
+            };
+            for (int i = 0; i < k; ++i) {
+                for (int j = 0; j < k; ++j) {
+                    a(i, j) = s * d(i) * d(j) * (1 + (i == j));
+                }
+            }
+            for (int offset : {0, 1}) {
+                const int x = k + offset, y = k + 1 - offset;
+                double norm = 0, sum = 0;
+                for (int i = 0; i < k; ++i) {
+                    double v = scaled && i % 2 == 0 ? -1. : 1.;
+                    if (i == r) v = scaled ? b : 0.;
+                    if (i == c) v = scaled ? -1. : 0.;
+                    norm += v * v;
+                    sum += v;
+                    const double z = (1 + (i == r)) + b * (1 + (i == c));
+                    a(x, i) = a(i, x) = s * d(i) * z / 16;
+                    a(y, i) = a(i, y) = s * d(i) * v / 16;
+                }
+                const double update = x == k ? (1 + b + b * b) / 128
+                                             : (norm - sum * sum / (k + 1)) / 256;
+                for (double cross : {-t, 0., t}) {
+                    a(x, y) = a(y, x) = cross;
+                    for (bool upper : {false, true}) {
+                        const auto [g, ok] = md::linalg::cholesky(a, upper);
+                        ASSERT_TRUE(ok);
+                        EXPECT_DOUBLE_EQ(upper ? g(k, k + 1) : g(k + 1, k),
+                                         cross / std::sqrt(s * (1 - update)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
     using Small = md::mdspan<float, md::extents<std::size_t, 16, 16>>;
     using Large = md::mdspan<float, md::extents<std::size_t, 1024, 1024>>;

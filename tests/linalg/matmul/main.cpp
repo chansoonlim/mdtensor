@@ -353,6 +353,34 @@ TEST(Matmul, LeadingSingletonKeepsIndependentBatches) {
     EXPECT_EQ(md::linalg::detail::parallel_matmul<md::Backend::AUTO>(
                   64, md::core::to_mdspan(c)),
               !omp_in_parallel() && omp_get_max_threads() > 1 &&
-                  omp_get_max_threads() <= 4);
+                  omp_get_max_threads() <= 32);
+#endif
+}
+
+TEST(Matmul, ShortBatchPrefixCanIncludeRows) {
+    // One right operand per inner batch, reused across outer batches.
+    // Independent rows can complete a short prefix on a larger team.
+    auto a = md::ones<int>(md::dims<4>{2, 1, 64, 64});
+    auto b = md::ones<int>(md::dims<3>{4, 64, 64});
+    a(1, 0, 63, 0) = 2;
+    for (int j = 0; j < 4; ++j) b(j, 0, 0) = j;
+    const auto check = [&]<md::Backend backend>() {
+        const auto result = md::linalg::matmul<void, backend>(a, b);
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                EXPECT_EQ(result(i, j, 0, 0), 63 + j);
+                EXPECT_EQ(result(i, j, 63, 0), 63 + (i + 1) * j);
+                EXPECT_EQ(result(i, j, 63, 63), 64 + i);
+            }
+        }
+    };
+    check.template operator()<md::Backend::AUTO>();
+#ifdef MDTENSOR_USE_OPENMP
+    check.template operator()<md::Backend::OPENMP>();
+    const auto out = md::ones<int>(md::dims<4>{2, 4, 64, 64});
+    EXPECT_EQ(md::linalg::detail::parallel_matmul<md::Backend::AUTO>(
+                  64, md::core::to_mdspan(out)),
+              !omp_in_parallel() && omp_get_max_threads() > 1 &&
+                  omp_get_max_threads() <= 64);
 #endif
 }

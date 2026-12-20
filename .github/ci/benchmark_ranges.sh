@@ -49,6 +49,8 @@ for n in 31 32 33 101 102 128; do
     grep -Fq "matmul/ps/openmp/$n/" <<< "$cases"
 done
 grep -Fq 'matmul/ps/openmp/singleton/128/' <<< "$cases"
+grep -Fq 'matmul/ps/openmp/batch_2x4/128/' <<< "$cases"
 cases=$(list_cases "$sum" --dtype=i32)
 grep -Fq 'sum_rows/i32/openmp/1024/' <<< "$cases"
 grep -Fq 'sum_rows/i32/openmp/singleton/1024/' <<< "$cases"
+grep -Fq 'sum_rows/i32/openmp/batch_2x4/1024/' <<< "$cases"

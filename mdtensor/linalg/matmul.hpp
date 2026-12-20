@@ -52,15 +52,16 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
 
 #ifdef MDTENSOR_USE_OPENMP
 
-// Split the outer batch axis when present and independent rows otherwise.
+// Batches and rows are independent. Keep each inner product ordered.
 // Estimate work in scalar products, saturating before multiplication.
 template <core::Backend backend, class C>
 [[nodiscard]] bool parallel_matmul(std::size_t n, const C &out) {
-    constexpr auto rows = C::rank() - 2;
-    const auto axis = core::detail::split_axis<rows>(out.extents());
-    const std::size_t outer = out.extent(axis);
-    if (outer < 2 || !n || out.empty() || !out.is_unique()) return false;
+    if (!n || out.empty() || !out.is_unique()) return false;
     const auto count = core::extents_size(out.extents());
+    const auto cols = static_cast<std::size_t>(out.extent(C::rank() - 1));
+    if (count <= cols) return false;
+    const auto rows = C::rank() == 2 ? static_cast<std::size_t>(out.extent(0))
+                                     : count / cols;
     constexpr auto max = std::numeric_limits<std::size_t>::max();
     const auto work = count > max / n ? max : count * n;
     if constexpr (backend == core::Backend::AUTO) {
@@ -68,10 +69,11 @@ template <core::Backend backend, class C>
         // minimum here before the common per-worker and nesting checks.
         return work >= 1048576 &&
                core::detail::select_elementwise_backend(
-                   backend, outer, n, work) == core::Backend::OPENMP;
+                   backend, rows, n, work) == core::Backend::OPENMP;
     } else {
         // Keep the existing explicit batch path for small matrices.
-        return (axis < rows || work >= 32768) && !omp_in_parallel() &&
+        const bool batches = rows > std::size_t(out.extent(C::rank() - 2));
+        return (batches || work >= 32768) && !omp_in_parallel() &&
                omp_get_max_threads() > 1;
     }
 }
@@ -164,17 +166,16 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                 detail::parallel_matmul<backend>(uin1_exts.extent(1),
                                                   core::to_mdspan(out_md))) {
                 // Use the full output rank before reference capture. Stage
-                // aliases before removing any singleton broadcast axes.
+                // aliases before partitioning independent batches and rows.
                 using result_type = std::remove_cvref_t<decltype(out_md)>;
-                const auto split = [&]<std::size_t Rank>(
-                    const auto &a, const auto &b, const auto &dst) {
-                    if constexpr (Rank > 0) {
-                        core::detail::batch_impl_openmp<Rank, false>(
-                            product, a, b, dst);
+                const auto split = [&]<std::size_t Axes>(
+                    std::size_t begin, std::size_t end, const auto &a,
+                    const auto &b, const auto &dst) {
+                    if constexpr (Axes > 1) {
+                        core::detail::batch_range<Axes - 1>(
+                            product, begin, end, a, b, dst);
                     } else {
-#pragma omp parallel for schedule(static)
-                        for (std::size_t i = 0; i < std::size_t(dst.extent(0));
-                             ++i) {
+                        for (auto i = begin; i < end; ++i) {
                             detail::matmul_row<calc_t>(a, b, dst, i);
                         }
                     }
@@ -182,7 +183,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                 const auto staged = [&](auto &&...args) {
                     const auto views = core::broadcast(ranks, flags, args...);
                     const auto &items = std::get<0>(views);
-                    core::detail::split_batch<result_type::rank() - 2>(
+                    core::detail::split_batch<result_type::rank() - 1>(
                         split, std::get<0>(items), std::get<1>(items),
                         std::get<2>(items));
                 };
