@@ -997,8 +997,20 @@ template <bool upper, core::floating_c calc_t>
                     // start at column zero to keep a fixed loop origin.
                     if (first < j) {
                         for (index_t k = 0; k < j; ++k) {
-                            sum += static_cast<work_t>(work(i, k)) *
-                                   static_cast<work_t>(work(j, k));
+                            // GCC can contract only the strided triangle
+                            // when the contiguous dot product vectorizes.
+                            // Keep the same rounding for L and transposed U.
+                            const work_t product =
+                                static_cast<work_t>(work(i, k)) *
+                                static_cast<work_t>(work(j, k));
+#if defined(REAL_GCC) && REAL_GCC >= 12
+                            sum += __builtin_assoc_barrier(product);
+#if defined(__ASSOCIATIVE_MATH__)
+                            sum = __builtin_assoc_barrier(sum);
+#endif
+#else
+                            sum += product;
+#endif
                         }
                     }
                     if (i != j) {

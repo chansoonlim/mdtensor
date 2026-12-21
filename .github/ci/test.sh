@@ -62,6 +62,20 @@ parallel=(
     --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE
 )
 
+# Limit code generation flags to these tests so dependency caches stay shared.
+# On GCC, contraction can differ between contiguous and strided triangles.
+test_fma() {
+    if ! grep -qw fma /proc/cpuinfo; then
+        return 0
+    fi
+    local sources=$1 contract
+    shift
+    for contract in fast off; do
+        bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" \
+            "--per_file_copt=${sources}@-O3,-mfma,-ffp-contract=$contract" "$@"
+    done
+}
+
 # On stabilization pushes, use the same toolchain and cache keys as main.
 # Static assertions compile at the normal GCC constexpr limit.
 if [[ ${CI_SUITE:-full} == stabilize ]]; then
@@ -79,6 +93,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
         "${parallel[@]}" //tests/creation/linspace:main \
         //tests/math/{denormal,reduction_contract}:main
+    test_fma 'tests/linalg/(cholesky|lu)/main[.]cpp$' //tests/linalg/{cholesky,lu}:main
     paths=(math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
            linalg/solve linalg/lu linalg/norm)
     targets=()
@@ -158,14 +173,7 @@ EOF
     )
 fi
 
-# Exercise the same floating-point regressions with and without FMA.
-# Limit code generation flags to the tests so dependency caches stay shared.
-if [[ $CI_MODE == opt && $CI_HEADERS == modular ]] &&
-    grep -qw fma /proc/cpuinfo; then
-    sources='tests/(creation/(arange|linspace)|linalg/(cholesky|contracts|solve|lu|norm)|math/denormal)/main[.]cpp$'
-    for contract in fast off; do
-        bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" \
-            "--per_file_copt=${sources}@-O3,-mfma,-ffp-contract=$contract" \
-            //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,contracts,solve,lu,norm}:main //tests/math/denormal:main
-    done
+if [[ $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    test_fma 'tests/(creation/(arange|linspace)|linalg/(cholesky|contracts|solve|lu|norm)|math/denormal)/main[.]cpp$' \
+        //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,contracts,solve,lu,norm}:main //tests/math/denormal:main
 fi
