@@ -97,8 +97,10 @@ template <std::size_t N> struct sum_plan {
                     pos = j - 1;
                 }
             }
-            for (auto j = length; j > pos; --j) {
-                order[j] = order[j - 1];
+            if constexpr (rank > 1) {
+                for (auto j = length; j > pos; --j) {
+                    order[j] = order[j - 1];
+                }
             }
             order[pos] = d;
             ++length;
@@ -143,16 +145,18 @@ template <std::size_t N> struct sum_plan {
                     if (!closed && !group && !convert && data_gap && mask_gap) {
                         const auto total = core::extents_size(input.extents());
                         auto rows = std::min(capacity, total) / run;
-                        // A kept axis starts a different output. Pack
-                        // complete slices when one fits, excluding any
-                        // partial slice left at the end of the buffer.
-                        if (i + 1 < length &&
-                            std::find(reduced.begin(), reduced.end(),
-                                      order[i + 1]) == reduced.end()) {
-                            const auto height =
-                                static_cast<std::size_t>(input.extent(d));
-                            if (height <= rows) {
-                                rows -= rows % height;
+                        // A gap needs two reduced axes. Only a partial
+                        // reduction can have a kept axis after that gap.
+                        if constexpr (N > 1 && N < rank) {
+                            if (i + 1 < length &&
+                                std::find(reduced.begin(), reduced.end(),
+                                          order[i + 1]) == reduced.end()) {
+                                // Pack complete slices when one fits.
+                                const auto height =
+                                    static_cast<std::size_t>(input.extent(d));
+                                if (height <= rows) {
+                                    rows -= rows % height;
+                                }
                             }
                         }
                         closed = rows == 2;

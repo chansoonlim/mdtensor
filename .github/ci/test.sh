@@ -108,7 +108,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     # OpenMP team too. Each test executable has its own Bazel process.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
         "${parallel[@]}" //tests/contracts:main //tests/creation/linspace:main \
-        //tests/math/{denormal,reduction_contract}:main
+        //tests/math/{bool_count,denormal,reduction_contract}:main
     test_fma 'tests/(creation/(arange|linspace)|linalg/(cholesky|lu))/main[.]cpp$' \
         //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,lu}:main
     paths=(creation/arange creation/linspace math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
@@ -152,7 +152,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/logic/boolean_reduction:regions \
         //tests/math/reduction_contract:regions \
         //tests/creation/linspace:main \
-        //tests/math/{denormal,reduce_alias,reduction_contract,sum}:main
+        //tests/math/{bool_count,denormal,reduce_alias,reduction_contract,sum}:main
 
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath "${parallel[@]}" "${numeric[@]}" \

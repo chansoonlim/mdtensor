@@ -83,6 +83,31 @@ TEST(BoolCount, ExplicitDtypeOverridesIntegerPromotion) {
     EXPECT_EQ(md::sum<std::int8_t>(bytes), -128);
 }
 
+TEST(BoolCount, FloatingSumOfVectorAndSingletonRow) {
+    // Exercise the floating traversal plan even for boolean inputs.
+    // The singleton row axis cannot change grouping or mask alignment.
+    for (std::size_t n : {0, 1, 2, 7, 257}) {
+        auto x = md::zeros<bool>(n);
+        auto where = md::zeros<bool>(n);
+        double expected = .25;
+        for (std::size_t i = 0; i < n; ++i) {
+            x(i) = i % 2 == 0;
+            where(i) = i % 3 != 1;
+            expected += x(i) && where(i);
+        }
+        const md::mdspan<const bool, md::dims<2>> row(x.data(), 1, n);
+        const auto check = [&](auto p) {
+            EXPECT_EQ(md::sum<double>(p, x, .25, where), expected);
+            const auto y =
+                md::sum<double>(p, row, axis, std::nullopt, .25, where);
+            EXPECT_EQ(y(0), expected);
+        };
+        check(md::exec::fast);
+        check(md::exec::balanced);
+        check(md::exec::accurate);
+    }
+}
+
 TEST(BoolCount, InitialUsesAccumulatorTypeBeforeWidening) {
     const auto x = md::ones<bool>(md::dims<2>{2, 2});
     const md::tensor<bool, md::dims<2>> where{
