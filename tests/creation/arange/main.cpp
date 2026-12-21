@@ -8,6 +8,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include <bit>
 #include "tests/common/property.hpp"
 
 #include <cmath>
@@ -595,5 +596,33 @@ TEST(ArangeValues, RoundsTheIntegerSeedOnce) {
         const auto bottom = std::numeric_limits<std::int64_t>::min();
         const auto pair = md::arange<2, double>(base + residual, bottom);
         EXPECT_EQ(pair(1), residual);
+    });
+}
+
+TEST(ArangeLength, TinyDistanceAndStride) {
+    // NumPy 2.3.5. Adjacent normal endpoints can have a subnormal distance.
+    const auto check = []<class T>() {
+        using U =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+        constexpr T t = std::numeric_limits<T>::min();
+        constexpr T u = std::numeric_limits<T>::denorm_min();
+        const volatile T a = t, b = t + u, step = u;
+        const auto one = md::arange(T(a), T(b), T(a));
+        ASSERT_EQ(one.size(), 1u);
+        EXPECT_EQ(one(0), t);
+        EXPECT_EQ(md::arange(T(b), T(a), T(a)).size(), 0u);
+        EXPECT_EQ(md::arange(T(b), T(a), -a).size(), 1u);
+        const auto x = md::arange(-step, T(b), T(a));
+        ASSERT_EQ(x.size(), 2u);
+        EXPECT_EQ(std::bit_cast<U>(x(0)), std::bit_cast<U>(-u));
+        EXPECT_EQ(std::bit_cast<U>(x(1)), std::bit_cast<U>(t - u));
+        const auto y = md::arange(T{}, T(4 * u), T(step));
+        ASSERT_EQ(y.size(), 4u);
+        for (U i = 0; i < 4; ++i)
+            EXPECT_EQ(std::bit_cast<U>(y(i)), i);
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
     });
 }

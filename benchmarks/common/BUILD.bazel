@@ -2,7 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(
     name = "benchmarking",
-    hdrs = ["benchmarking.hpp"],
+    hdrs = ["benchmarking.hpp", "comparison.hpp"],
     visibility = [
         "//visibility:public"
     ],

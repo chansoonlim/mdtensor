@@ -2216,6 +2216,32 @@ TEST(Solve, PreserveCancellationAndTinyProductsInSubstitution) {
     }
 }
 
+TEST(Solve, TinyProductContributesToNormalComponent) {
+    // NumPy 2.3.5, float64. The exact term 3t/4 is subnormal, but
+    // every nonzero input and result is normal. Test both signs and
+    // a second column where the small factor comes from the RHS.
+    md_test::for_each_denormal_mode([] {
+        volatile double tiny = std::numeric_limits<double>::min();
+        const double t = tiny;
+        for (double sign : {-1., 1.}) {
+            const Fixed<double, 2, 2> a{{1, sign * (3 * t), 0, 1}};
+            const Fixed<double, 2> b{{2 * t, .25}};
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(x(0), (2 - sign * .75) * t);
+            EXPECT_EQ(x(1), .25);
+        }
+        const Fixed<double, 2, 2> a{{1, .25, 0, 1}};
+        const Fixed<double, 2, 2> b{{2 * t, 2, 3 * t, 3}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0, 0), 1.25 * t);
+        EXPECT_EQ(x(0, 1), 1.25);
+        EXPECT_EQ(x(1, 0), 3 * t);
+        EXPECT_EQ(x(1, 1), 3);
+    });
+}
+
 TEST(Solve, PreserveTinyColumnBeforeSubstitution) {
     // Each equilibrated right-hand side is half a subnormal unit.
     // Subtraction recovers one full unit, even with binary64 long double.

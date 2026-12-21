@@ -36,7 +36,7 @@ negative_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         out = static_cast<calc_t>(-static_cast<unsigned_t>(value));
 
     } else {
-        out = -value;
+        core::detail::store_result(out, -value);
     }
 }
 

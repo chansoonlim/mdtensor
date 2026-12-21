@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -18,7 +19,8 @@
 
 namespace mdtensor::core::detail {
 
-[[nodiscard]] constexpr bool where_enabled(const auto &mask) noexcept {
+[[nodiscard]] constexpr bool where_enabled(const auto &mask)
+    noexcept(arithmetic_or_nullopt_t_c<decltype(mask)>) {
     if constexpr (nullopt_t_c<decltype(mask)>) {
         return true;
     } else {
@@ -30,17 +32,25 @@ namespace mdtensor::core::detail {
 // Normalize built-in inputs lazily, at the selected read. User callbacks
 // and writable references keep their original accessor semantics.
 [[nodiscard]] constexpr auto kernel_input(auto &arg) {
-    const auto view = core::to_const_mdspan(arg);
-    using V = decltype(view);
-    using value_t = typename V::value_type;
-    if constexpr (std::same_as<std::remove_cvref_t<typename V::reference>,
-                               value_t>) {
-        return view;
+    return core::to_const_mdspan(arg);
+}
+
+// Only floating operands can use ordinary promoted comparisons. In
+// particular, signed/unsigned integer pairs must keep std::cmp_* semantics.
+// run_builtin selects the loop once per worker, including reused teams.
+template <class A, class B>
+[[nodiscard]] constexpr auto comparison_kernel(auto guarded, auto compare) {
+    using T = common_value_type_t<A, B>;
+    if constexpr (binary_float<T> &&
+                  (floating_tensor_c<A> || floating_tensor_c<B>)) {
+        const auto native = [compare](const auto &x, const auto &y, auto &out,
+                                      const auto &mask) {
+            if (where_enabled(mask))
+                out = compare(static_cast<T>(x), static_cast<T>(y));
+        };
+        return fp_kernel{guarded, native};
     } else {
-        using reader = read_only_accessor<typename V::accessor_type>;
-        return mdspan<const value_t, typename V::extents_type,
-                      typename V::layout_type, reader>{
-            view.data_handle(), view.mapping(), reader{view.accessor()}};
+        return guarded;
     }
 }
 
@@ -95,7 +105,9 @@ template <typename Result, Backend backend, AliasMode mode, typename Kernel,
 
         using roles = std::integer_sequence<
             bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-        builtin_elementwise_batch<backend, policy>(
+        constexpr auto stage = checked_input_policy<
+            policy, nullopt_t_c<Out>, decltype(xs)..., decltype(use)>;
+        builtin_elementwise_batch<backend, stage>(
             kernel, roles{}, snapshot(xs)..., result, use);
         return result;
     };

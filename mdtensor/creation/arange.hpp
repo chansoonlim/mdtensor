@@ -123,14 +123,16 @@ template <typename T, typename A, typename B>
         // NumPy subtracts the typed endpoints before it divides by step.
         // A wider step must not change the rounding of a float32 difference.
         using delta_t = core::promote_type_t<A, B>;
-        return static_cast<delta_t>(stop) - static_cast<delta_t>(start);
+        const auto a = core::detail::fp_cast<delta_t>(start);
+        const auto b = core::detail::fp_cast<delta_t>(stop);
+        return core::detail::fp_cast<T>(core::detail::fp_sum(b, -a));
     }
 }
 
 // Count the half-open progression before applying the destination dtype.
 template <typename A, typename B, typename S>
 [[nodiscard]] constexpr std::size_t arange_length(A start, B stop, S step) {
-    if (step == 0) {
+    if (!core::detail::truth(step)) {
         throw std::invalid_argument("arange step must be nonzero");
     }
 
@@ -169,20 +171,38 @@ template <typename A, typename B, typename S>
         constexpr auto lower = static_cast<T>(index_limits::min());
         constexpr auto upper = static_cast<T>(index_limits::max());
 
-        if (!core::is_finite_value(static_cast<T>(step))) {
+        const T stride = core::detail::fp_cast<T>(step);
+        if (!core::is_finite_value(stride)) {
             throw std::invalid_argument("arange step must be finite");
         }
 
-        const T delta = arange_delta<T>(start, stop);
+        T delta = arange_delta<T>(start, stop);
+        T divisor = stride;
+        if constexpr (core::detail::binary_float<T>) {
+            // A tiny distance can still select the first sample. Compare
+            // stored magnitudes before dividing in a DAZ environment.
+            using namespace core::detail;
+            if (fp_magnitude(delta) <= fp_magnitude(stride))
+                return truth(delta) &&
+                       fp_negative(delta) == fp_negative(stride);
+            if (subnormal(stride)) {
+                // A larger numerator would exceed the signed length limit.
+                constexpr T limit = std::numeric_limits<T>::min() * T{0x1p64};
+                if (fp_magnitude(delta) >= fp_magnitude(limit))
+                    throw std::invalid_argument("invalid arange length");
+                delta = scale_up_64(delta);
+                divisor = scale_up_64(stride);
+            }
+        }
         // Keep a long double quotient through the ceiling. Narrowing to
         // binary64 as in NumPy 2.3.5 can discard a final in-range sample.
         // A rounded reciprocal can also change the ceiling by one.
         const T n = [&] {
             if (std::is_constant_evaluated()) {
-                return delta / static_cast<T>(step);
+                return delta / divisor;
             }
-            const volatile T divisor = static_cast<T>(step);
-            return delta / divisor;
+            const volatile T rounded = divisor;
+            return delta / rounded;
         }();
 
         // Check ceil(n) before conversion. The cast of max() may round up
@@ -194,8 +214,9 @@ template <typename A, typename B, typename S>
 
         if (n <= 0) {
             // A positive nonzero quotient may have underflowed to zero.
-            const bool forward = (delta < 0) == core::cmp_less(step, 0);
-            return n == 0 && delta != 0 && forward ? 1 : 0;
+            const bool forward = core::cmp_less(delta, T{0}) ==
+                                 core::cmp_less(step, 0);
+            return n == 0 && core::detail::truth(delta) && forward ? 1 : 0;
         }
 
         const auto whole = static_cast<std::size_t>(n);
@@ -259,11 +280,13 @@ template <typename dtype = void, core::extents_c exts_t,
             // Match the numeric path's input promotion before testing zero.
             using work_t = core::calc_type_t<void, start_t, step_t>;
 
-            const auto first = static_cast<work_t>(start);
-            const auto stride = static_cast<work_t>(step);
+            const auto first = core::detail::fp_cast<work_t>(start);
+            const auto stride = core::detail::fp_cast<work_t>(step);
 
             for (index_t i = 0; i < out_md.extent(0); i++) {
-                out_md(i) = first != -(i * stride);
+                const auto offset =
+                    core::detail::fp_product(static_cast<work_t>(i), stride);
+                out_md(i) = !core::cmp_equal(first, -offset);
             }
         }
 
@@ -282,12 +305,13 @@ template <typename dtype = void, core::extents_c exts_t,
                           core::floating_c<decltype(value)>) {
                 return core::checked_integer_cast<calc_t>(value);
             } else {
-                return static_cast<calc_t>(value);
+                return core::detail::fp_cast<calc_t>(value);
             }
         };
+        using dst_t = typename decltype(out_md)::value_type;
         const auto first = convert(start);
         if (out_md.extent(0) == 1) {
-            out_md(0) = first;
+            out_md(0) = core::detail::fp_cast<dst_t>(first);
             return out_md;
         }
 
@@ -298,8 +322,9 @@ template <typename dtype = void, core::extents_c exts_t,
                 return detail::arange_integer_sum<calc_t>(start, step);
             } else {
                 using add_t = core::calc_type_t<void, start_t, step_t>;
-                return convert(static_cast<add_t>(start) +
-                               static_cast<add_t>(step));
+                const auto a = core::detail::fp_cast<add_t>(start);
+                const auto b = core::detail::fp_cast<add_t>(step);
+                return convert(core::detail::fp_sum(a, b));
             }
         }();
 
@@ -320,9 +345,29 @@ template <typename dtype = void, core::extents_c exts_t,
             return value;
         };
         const auto base = static_cast<work_t>(first);
-        const auto stride = rounded(static_cast<work_t>(second)) - base;
-        out_md(0) = first;
-        out_md(1) = second;
+        const auto next = rounded(static_cast<work_t>(second));
+        out_md(0) = core::detail::fp_cast<dst_t>(first);
+        out_md(1) = core::detail::fp_cast<dst_t>(second);
+        if constexpr (core::detail::binary_float<work_t>) {
+            // Only tiny seeds can lose a stride or sample to underflow.
+            // Keep the ordinary index loop free of per-element checks.
+            constexpr work_t low =
+                std::numeric_limits<work_t>::min() * work_t{0x1p64};
+            using core::detail::fp_magnitude;
+            if (!std::is_constant_evaluated() &&
+                fp_magnitude(base) < fp_magnitude(low) &&
+                fp_magnitude(next) < fp_magnitude(low)) {
+                const auto stride = core::detail::fp_sum(next, -base);
+                for (index_t i = 2; i < out_md.extent(0); ++i) {
+                    const auto offset = rounded(core::detail::fp_product(
+                        static_cast<work_t>(i), stride));
+                    out_md(i) = core::detail::fp_cast<dst_t>(
+                        core::detail::fp_sum(base, offset));
+                }
+                return out_md;
+            }
+        }
+        const auto stride = next - base;
         for (index_t i = 2; i < out_md.extent(0); i++) {
             const auto offset = rounded(static_cast<work_t>(i) * stride);
             out_md(i) = static_cast<calc_t>(base + offset);

@@ -114,7 +114,7 @@ to_mdspan(core::detail::borrowed_source auto &&io) {
 
 [[nodiscard]] constexpr auto
 to_const_mdspan(core::detail::borrowed_source auto &&in) {
-    return core::to_const_mdspan(std::forward<decltype(in)>(in));
+    return core::detail::const_view(std::forward<decltype(in)>(in));
 }
 
 [[nodiscard]] constexpr auto

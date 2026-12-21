@@ -7,27 +7,14 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "benchmarks/common/benchmarking.hpp"
+#include "benchmarks/common/comparison.hpp"
 
-struct Target {
-    static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
+struct Operation {
+    static constexpr std::less<> reference{};
 
-    template <typename dtype, md::Backend backend>
-    static inline void run(benchmark::State &state) {
-        const auto len = static_cast<std::size_t>(state.range(0));
-
-        const auto in1 = benchmarking::input<dtype>(len);
-
-        const auto in2 = benchmarking::input<dtype>(len, 2);
-
-        auto out = md::empty<bool>(len);
-
-        benchmark::ClobberMemory();
-
-        for (auto _ : state) {
-            static_cast<void>(md::less<backend>(in1, in2, out));
-            benchmark::ClobberMemory();
-        }
+    template <md::Backend backend>
+    static void apply(const auto &a, const auto &b, auto &out) {
+        static_cast<void>(md::less<backend>(a, b, out));
     }
 };
 
@@ -39,5 +26,7 @@ int main(int argc, char **argv) {
     settings.defaults.backend = "all";
     settings.defaults.range_end = 10'000'000;
 
-    return benchmarking::run<Target>(argc, argv, std::move(settings));
+    return benchmarking::run<benchmarking::Comparison<Operation, false>,
+                             benchmarking::Comparison<Operation, true>>(
+        argc, argv, std::move(settings));
 }

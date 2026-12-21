@@ -215,6 +215,11 @@ TEST(BoolRandint, BroadcastBounds) {
 }
 
 TEST(BoolRandint, RejectedBounds) {
+    md_test::for_each_denormal_mode([] {
+        const volatile double x = std::numeric_limits<double>::denorm_min();
+        EXPECT_THROW(static_cast<void>(md::random::randint<bool>(4, x, 1)),
+                     std::invalid_argument);
+    });
     const std::pair<int, int> invalid[] = {{-1, 1}, {0, 3}, {1, 1}, {1, 0}};
     for (const auto &[low, high] : invalid) {
         EXPECT_THROW(static_cast<void>(md::random::randint<bool>(4, low, high)),

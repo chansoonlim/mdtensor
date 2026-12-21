@@ -62,8 +62,16 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    // Compare before conversion so an integral result retains fractional signs.
-    out = static_cast<calc_t>(core::cmp_greater(in, 0) - core::cmp_less(in, 0));
+    // Read the bits once. Both signs of zero compare equal, even though
+    // the sign of any nonzero subnormal must survive DAZ.
+    if constexpr (core::detail::binary_float<std::remove_cvref_t<decltype(in)>>) {
+        const int magnitude = core::detail::fp_magnitude(in) != 0;
+        out = static_cast<calc_t>(core::detail::fp_negative(in) ? -magnitude
+                                                              : magnitude);
+    } else {
+        out = static_cast<calc_t>(core::cmp_greater(in, 0) -
+                                  core::cmp_less(in, 0));
+    }
 }
 
 } // namespace ufunc

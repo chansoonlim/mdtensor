@@ -119,7 +119,7 @@ template <mdspan_c View, typename Mapping>
 
 [[nodiscard]] constexpr auto broadcast_to(detail::borrowed_source auto &&in,
                                           auto &&shape) {
-    const auto in_mds = to_const_mdspan(std::forward<decltype(in)>(in));
+    const auto in_mds = detail::const_view(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 
     using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;

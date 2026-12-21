@@ -90,3 +90,25 @@ TEST(FillDtype, RejectUnrepresentableFloatsBeforeWriting) {
     md::fill(u, -0.5);
     EXPECT_EQ(u, 0u);
 }
+
+TEST(FillDtype, RejectUnrepresentableIntegersBeforeWriting) {
+    // NumPy 2.3.5 ndarray.fill rejects out-of-range integer scalars.
+    using E = md::extents<std::size_t, 2>;
+    md::tensor<std::int8_t, E> dst{{7, 8}};
+    EXPECT_THROW(md::fill(dst, 200), std::invalid_argument);
+    EXPECT_THROW(md::fill(dst, std::int16_t{-129}), std::invalid_argument);
+    EXPECT_THROW(md::fill(dst, std::numeric_limits<std::uint64_t>::max()),
+                 std::invalid_argument);
+    EXPECT_EQ(dst(0), 7);
+    EXPECT_EQ(dst(1), 8);
+    md::fill(dst, 127u);
+    EXPECT_MD_EQ(dst, 127);
+    std::uint8_t u = 9;
+    EXPECT_THROW(md::fill(u, -1), std::invalid_argument);
+    EXPECT_EQ(u, 9);
+    md::fill(u, 255);
+    EXPECT_EQ(u, 255);
+    bool b = false;
+    md::fill(b, -1);
+    EXPECT_TRUE(b);
+}

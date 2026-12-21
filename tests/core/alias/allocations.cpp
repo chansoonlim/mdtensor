@@ -8,6 +8,7 @@
 #include "tests/common/gtest.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -57,6 +58,26 @@ extern "C" void *__wrap__Znwm(std::size_t n) {
 extern "C" void *__wrap__Znam(std::size_t n) {
     record(n);
     return __real__Znam(n);
+}
+
+TEST(AliasCost, DirectTaggedConversionNeedsNoScratch) {
+    md::tensor<double, md::dims<1>> source(4096);
+    md::tensor<std::int8_t, md::dims<1>> out(4096);
+    for (std::size_t i = 0; i < source.size(); ++i)
+        source(i) = i + 0.75;
+
+    const auto direct = measure([&] { md::noalias(out) = source; });
+    EXPECT_EQ(out(4095), -1);
+    EXPECT_EQ(direct.calls, 0u);
+    const auto automatic = measure([&] {
+        md::with_alias_mode<md::AliasMode::AUTO>(out) = source;
+    });
+    EXPECT_EQ(out(4095), -1);
+    EXPECT_EQ(automatic.calls, 0u);
+
+    const auto forced = measure([&] { md::always_copy(out) = source; });
+    EXPECT_EQ(out(4095), -1);
+    EXPECT_GE(forced.bytes, source.size() * sizeof(double));
 }
 
 TEST(AliasCost, RepeatedScalarUsesOneLocalValue) {

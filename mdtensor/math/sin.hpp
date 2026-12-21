@@ -29,7 +29,7 @@ sin_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
     const auto x = core::detail::fp_cast<calc_t>(in);
     // For a subnormal argument the cubic correction is below half an ulp.
-    out = core::detail::subnormal(x) ? x : std::sin(x);
+    core::detail::store_result(out, core::detail::subnormal(x) ? x : std::sin(x));
 }
 
 } // namespace ufunc

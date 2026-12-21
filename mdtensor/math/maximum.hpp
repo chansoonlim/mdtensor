@@ -43,9 +43,10 @@ maximum_ufunc(const core::arithmetic_c auto &in1,
             return;
         }
     }
-    out = core::cmp_greater(in1_casted, in2_casted)
-              ? in1_casted
-              : in2_casted;
+    const auto selected = core::cmp_greater(in1_casted, in2_casted)
+                              ? in1_casted
+                              : in2_casted;
+    core::detail::store_result(out, selected);
 }
 
 } // namespace ufunc

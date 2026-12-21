@@ -907,6 +907,190 @@ TEST(ReductionContract, NanExtremaConvertProxyBeforeCheckingNan) {
     EXPECT_MD_EQ(out, (Fixed<int, 2>{{2, 3}}));
 }
 
+template <typename T> struct SingleRead {
+    using offset_policy = SingleRead;
+    using element_type = const T;
+    using reference = T;
+    using data_handle_type = const T *;
+    int *reads;
+    T access(const T *p, std::size_t i) const {
+        if (++*reads != 1)
+            throw std::runtime_error("access repeated");
+        return p[i];
+    }
+    auto offset(const T *p, std::size_t i) const { return p + i; }
+};
+
+template <class T, class E>
+auto once(const T *p, E e, int &count) {
+    using V = md::mdspan<const T, E, md::core::stdex::layout_right,
+                         SingleRead<T>>;
+    return V(p, typename V::mapping_type(e), SingleRead<T>{&count});
+}
+
+TEST(ReductionContract, ValidateAndConsumeSameSelectedValue) {
+    constexpr md::extents<std::size_t, 1, 1> shape;
+    const double x = 2.5;
+    const bool use = true;
+    int reads = 0, masks = 0, seeds = 0;
+    const auto input = once(&x, shape, reads);
+    const auto mask = once(&use, shape, masks);
+    const auto seed = once(&x, md::dims<0>{}, seeds);
+    Fixed<int, 1> out{{99}};
+    static_cast<void>(md::sum<int>(input, last, md::noalias(out), seed, mask));
+    EXPECT_EQ(out(0), 4);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(seeds, 1);
+    EXPECT_EQ(masks, 1);
+    reads = masks = 0;
+    static_cast<void>(md::nanmax<int>(input, last, out, std::nullopt, mask));
+    EXPECT_EQ(out(0), 2);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(masks, 1);
+    masks = 0;
+    Fixed<double, 1> hi{{99.}};
+    static_cast<void>(md::max(Fixed<double, 1, 1>{{x}}, last,
+                              md::always_copy(hi), std::nullopt, mask));
+    EXPECT_EQ(hi(0), x);
+    EXPECT_EQ(masks, 1);
+    reads = seeds = 0;
+    EXPECT_EQ(md::max<int>(input, seed), 2);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(seeds, 1);
+}
+
+TEST(ReductionContract, ValidateShapeBeforeReadingInputsAndSeeds) {
+    const double data[]{1., 2.};
+    int reads = 0;
+    const auto input = once(data, md::dims<2>{2, 1}, reads);
+    const auto seed = once(data, md::dims<0>{}, reads);
+    const md::tensor<double, md::dims<2>> batch(md::dims<2>{0, 1});
+    md::tensor<int, md::dims<1>> wrong(1);
+    EXPECT_THROW(static_cast<void>(md::sum<int>(input, last, wrong)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::max<int>(input, last, wrong)),
+                 std::invalid_argument);
+    EXPECT_EQ(md::sum<int>(batch, last, std::nullopt, seed).size(), 0u);
+    EXPECT_EQ(md::max<int>(batch, last, std::nullopt, seed).size(), 0u);
+    EXPECT_EQ(reads, 0);
+}
+
+template <typename T> struct WideRead {
+    using element_type = const T;
+    using reference = double;
+    using data_handle_type = const double *;
+    using offset_policy = WideRead;
+    double access(data_handle_type p, std::size_t i) const { return p[i]; }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+
+TEST(ReductionContract, DeclaredDtypePrecedesSeedAndMaskPromotion) {
+    // The public float view rounds 2^24 + 1 down and 1e-50 to zero.
+    using View = md::mdspan<const float, md::extents<std::size_t, 1>,
+                            md::core::stdex::layout_right, WideRead<float>>;
+    using Scalar = md::mdspan<const float, md::dims<0>,
+                              md::core::stdex::layout_right, WideRead<float>>;
+    const double init = 16777217., tiny = 1e-50;
+    const Fixed<float, 1, 2> values{{1.f, 1.f}};
+    Fixed<double, 1> out{};
+    EXPECT_EQ(md::sum<double>(values, Scalar(&init)), 16777218.);
+    EXPECT_EQ(md::sum<double>(values, 0., Scalar(&tiny)), 0.);
+    EXPECT_EQ(md::sum<double>(values, last, std::nullopt, View(&init))(0),
+              16777218.);
+    static_cast<void>(md::sum<double>(values, last, md::always_copy(out),
+                                      View(&init)));
+    EXPECT_EQ(out(0), 16777218.);
+}
+
+TEST(ReductionContract, CheckedReadsPrecedeNoAliasInitialization) {
+    using Shape = md::extents<std::size_t, 2, 1>;
+    using View = md::mdspan<const int, Shape, md::core::stdex::layout_right,
+                            WideRead<int>>;
+    const double data[]{1., 0x1p40};
+    const View x(data);
+    Fixed<int, 2> result{{7, 8}};
+    Fixed<bool, 2> flags{{true, false}};
+    EXPECT_THROW(static_cast<void>(md::sum<int>(x, last, md::noalias(result))),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(result, (Fixed<int, 2>{{7, 8}}));
+    EXPECT_THROW(static_cast<void>(md::max(x, last, md::noalias(result))),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(result, (Fixed<int, 2>{{7, 8}}));
+    EXPECT_THROW(static_cast<void>(md::any(x, last, md::noalias(flags))),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(flags, (Fixed<bool, 2>{{true, false}}));
+    EXPECT_THROW(static_cast<void>(md::all(x, last, md::noalias(flags))),
+                 std::invalid_argument);
+    EXPECT_MD_EQ(flags, (Fixed<bool, 2>{{true, false}}));
+    const Fixed<bool, 2, 1> mask{{true, false}};
+    static_cast<void>(md::sum<int>(x, last, md::noalias(result), 0, mask));
+    EXPECT_MD_EQ(result, (Fixed<int, 2>{{1, 0}}));
+}
+
+struct MaskProxy {
+    operator bool() const { throw std::runtime_error("mask conversion"); }
+};
+
+struct MaskReader {
+    using element_type = const bool;
+    using reference = MaskProxy;
+    using data_handle_type = const bool *;
+    using offset_policy = MaskReader;
+    reference access(data_handle_type, std::size_t) const { return {}; }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+
+TEST(ReductionContract, ThrowingScalarMaskReturnsToCaller) {
+    const bool selected = true;
+    const md::mdspan<const bool, md::dims<0>, md::core::stdex::layout_right,
+                     MaskReader> mask(&selected);
+    Fixed<float, 2, 2> x{{1.f, 2.f, 3.f, 4.f}};
+    Fixed<float, 2> out{{7.f, 9.f}};
+    EXPECT_THROW(static_cast<void>(md::sum(x, 0, mask)), std::runtime_error);
+#ifdef MDTENSOR_USE_OPENMP
+    EXPECT_THROW(static_cast<void>((md::sum<void, false, md::Backend::OPENMP>(
+                     x, last, out, 0, mask))), std::runtime_error);
+#endif
+    EXPECT_MD_EQ(out, (Fixed<float, 2>{{7.f, 9.f}}));
+}
+
+template <class T> void tiny_reductions() {
+    // NumPy 2.3.5, float32 and float64. All three inputs and the final
+    // result are normal. Only the partial sum is subnormal.
+    using U = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    constexpr T t = std::numeric_limits<T>::min();
+    volatile T a = 1.5 * t, b = -t, c = t / 2;
+    const Fixed<T, 3> short_row{{a, b, a}};
+    EXPECT_EQ(md::sum(short_row), 2 * t);
+    const Fixed<T, 2, 2> columns{{a, c, b, c}};
+    const auto sums = md::sum(columns, md::axes<0>{});
+    EXPECT_EQ(std::bit_cast<U>(sums(0)), std::bit_cast<U>(t / 2));
+    EXPECT_EQ(sums(1), t);
+    const Fixed<T, 2> positive{{0, c}}, negative{{0, -c}};
+    EXPECT_EQ(std::bit_cast<U>(md::nanmax(positive)), std::bit_cast<U>(t / 2));
+    EXPECT_EQ(std::bit_cast<U>(md::nanmin(negative)), std::bit_cast<U>(-t / 2));
+    EXPECT_TRUE(md::sum<bool>(positive));
+    EXPECT_TRUE(md::max<bool>(positive));
+    auto long_row = md::full<T>(257, c);
+    EXPECT_EQ(md::sum(long_row), T{128.5} * t);
+}
+
+TEST(ReductionContract, TinyPartialSumsAndExtrema) {
+    md_test::for_each_denormal_mode([] {
+        tiny_reductions<float>();
+        tiny_reductions<double>();
+        volatile float half = std::numeric_limits<float>::min() / 2;
+        const Fixed<float, 1, 2> x{{0, half}};
+        Fixed<double, 1> out{};
+        constexpr double expected = 0x1p-127;
+        EXPECT_EQ(md::sum<double>(x), expected);
+        static_cast<void>(md::sum(x, last, out));
+        EXPECT_EQ(out(0), expected);
+        static_cast<void>(md::max(x, last, out));
+        EXPECT_EQ(out(0), expected);
+    });
+}
+
 TEST(ReductionContract, NegativeZeroInitialSurvivesEmptyAndNegativeZeros) {
     // NumPy 2.3.5. Constant evaluation preserves IEEE signed zeros even when
     // the runtime optimizer is allowed to ignore the sign of zero.

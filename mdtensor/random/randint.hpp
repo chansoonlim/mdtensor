@@ -50,7 +50,7 @@ template <std::integral T, bool upper>
             }
         }
         if (!core::integer_castable<T>(x) ||
-            (core::bool_c<T> && x != 0 && x != 1)) {
+            (core::bool_c<T> && core::detail::truth(x) && x != 1)) {
             throw std::invalid_argument("Invalid floating randint bound");
         }
     }
@@ -182,40 +182,43 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         if constexpr (!core::nullopt_t_c<out_t>)
             core::assert_same_extents(core::to_mdspan(out).extents(), result);
 
-        // Validate the broadcast interval grid once before writing any output.
-        if constexpr (bounded) {
-            const auto valid = [](const auto &lo, const auto &hi) {
-                const auto [first, last] =
-                    detail::randint_interval<value_t>(lo, hi);
-                return first <= last;
-            };
-            if (!core::batch_while(valid, low_mds, high_mds)) {
-                throw std::invalid_argument("randint requires low < high");
+        const auto generate = [&](const auto &lo_view, const auto &hi_view) {
+            // Validate the broadcast grid before writing any output.
+            if constexpr (bounded) {
+                const auto valid = [](const auto &lo, const auto &hi) {
+                    const auto [first, last] =
+                        detail::randint_interval<value_t>(lo, hi);
+                    return first <= last;
+                };
+                if (!core::batch_while(valid, lo_view, hi_view)) {
+                    throw std::invalid_argument("randint requires low < high");
+                }
             }
-        }
 
-        auto out_md = core::resolve_output<value_t>(
-            core::forward_output<out_t>(out), result);
-        auto engine = generator::EngineWrapper<EngineType>{seed.value};
-        const auto draw = [&](auto &&...elems) {
-            ufunc::randint_ufunc<value_t>(
-                std::forward<decltype(elems)>(elems)..., engine);
-        };
-        constexpr auto mode = core::alias_mode_v<out_t>;
-        if constexpr (!core::is_always_different_extents<decltype(result),
-                                                         decltype(grid)>()) {
-            if (core::is_same_extents(result, grid)) {
-                core::elementwise_batch<core::Backend::NATIVE, mode>(
-                    draw, std::integer_sequence<bool, false, true, true>{},
-                    out_md, low_mds, high_mds);
-                return out_md;
+            auto out_md = core::resolve_output<value_t>(
+                core::forward_output<out_t>(out), result);
+            auto engine = generator::EngineWrapper<EngineType>{seed.value};
+            const auto draw = [&](auto &&...elems) {
+                ufunc::randint_ufunc<value_t>(
+                    std::forward<decltype(elems)>(elems)..., engine);
+            };
+            constexpr auto mode = core::alias_mode_v<out_t>;
+            if constexpr (!core::is_always_different_extents<
+                              decltype(result), decltype(grid)>()) {
+                if (core::is_same_extents(result, grid)) {
+                    core::elementwise_batch<core::Backend::NATIVE, mode>(
+                        draw, std::integer_sequence<bool, false, true, true>{},
+                        out_md, lo_view, hi_view);
+                    return out_md;
+                }
             }
-        }
-        if constexpr (!infer && (L::rank() != 0 || H::rank() != 0)) {
-            detail::randint_prefix<mode>(draw, grid, core::to_mdspan(out_md),
-                                         low_mds, high_mds);
-        }
-        return out_md;
+            if constexpr (!infer && (L::rank() != 0 || H::rank() != 0)) {
+                detail::randint_prefix<mode>(
+                    draw, grid, core::to_mdspan(out_md), lo_view, hi_view);
+            }
+            return out_md;
+        };
+        return core::detail::with_stable_inputs(low_mds, high_mds, generate);
     }
 }
 

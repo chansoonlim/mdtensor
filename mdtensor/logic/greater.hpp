@@ -42,7 +42,9 @@ template <core::Backend backend = core::Backend::AUTO,
     requires core::ufunc_output_c<out_t, bool>
 {
     return core::detail::apply_elementwise<bool, backend, mode>(
-        [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
+        core::detail::comparison_kernel<decltype(in1), decltype(in2)>(
+            [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
+            std::greater<>{}),
         std::forward<out_t>(out), where, in1, in2);
 }
 

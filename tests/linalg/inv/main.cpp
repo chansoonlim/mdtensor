@@ -151,6 +151,20 @@ TEST(Inverse, PreserveSmallEquilibratedResiduals) {
     }
 }
 
+TEST(Inverse, TinyProductContributesToNormalComponent) {
+    // A = I + N with N^3 = 0. The top right entry of I - N + N^2
+    // includes 3t/4 even though the identity RHS has no tiny entries.
+    md_test::for_each_denormal_mode([] {
+        volatile double tiny = std::numeric_limits<double>::min();
+        const double t = tiny;
+        using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+        const M a{{1, 3 * t, 2 * t, 0, 1, .25, 0, 0, 1}};
+        const auto [x, ok] = md::linalg::inv(a);
+        ASSERT_TRUE(ok);
+        EXPECT_MD_EQ(x, (M{{1, -3 * t, -1.25 * t, 0, 1, -.25, 0, 0, 1}}));
+    });
+}
+
 TEST(Inverse, ExtremeFloatScalesAgreeWithSolvingForIdentity) {
     // NumPy 2.3.5. Both matrices have condition number one. Subnormals
     // require gradual underflow, which some fast-math environments disable.

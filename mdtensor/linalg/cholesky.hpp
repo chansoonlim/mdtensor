@@ -24,6 +24,23 @@
 namespace mdtensor::linalg {
 namespace detail {
 
+// Round to the requested calculation dtype before widening to the LDL
+// workspace or to a supplied output. Either conversion can involve a
+// representable subnormal, even when the original input is normal.
+template <class Calc, class To>
+constexpr To cholesky_value(auto x) {
+    return core::detail::fp_cast<To>(core::detail::fp_cast<Calc>(x));
+}
+
+template <class T> constexpr bool usable_diagonal(T x) {
+    if constexpr (core::detail::binary_float<T>) {
+        return !core::detail::fp_negative(x) && core::detail::truth(x) &&
+               core::is_finite_value(x);
+    } else {
+        return x > 0 && core::is_finite_value(x);
+    }
+}
+
 // A small leading minor can corrupt every later column. Recompute the
 // selected triangle in two-component arithmetic, including on platforms
 // where long double is binary64. Rounding barriers preserve the residuals
@@ -49,7 +66,16 @@ template <class T> struct cholesky_pair {
     // Work precision is at least binary64. The usual scale needs no shifts.
     constexpr cholesky_pair normalized() const {
         auto x = *this;
-        if (hi == 0 || !core::is_finite_value(hi)) {
+        // Lift a stored subnormal before the first comparison, which
+        // otherwise treats it as zero when DAZ is active.
+        if constexpr (core::detail::binary_float<T>) {
+            if (!std::is_constant_evaluated() && core::detail::subnormal(hi)) {
+                x.hi = core::detail::scale_up_64(hi) * T{0x1p192};
+                x.lo = core::detail::scale_up_64(lo) * T{0x1p192};
+                --x.blocks;
+            }
+        }
+        if (x.hi == 0 || !core::is_finite_value(x.hi)) {
             return x;
         }
         while (magnitude(x.hi) < 0x1p-128) {
@@ -76,7 +102,7 @@ template <class T> struct cholesky_pair {
         for (; halves > 0; --halves)
             value = rounded(value * 0x1p128);
         for (; halves < 0; ++halves)
-            value = rounded(value * 0x1p-128);
+            value = rounded(core::detail::fp_product(value, T{0x1p-128}));
         return value;
     }
 
@@ -293,15 +319,14 @@ template <class T> struct cholesky_pair {
     // y^T*inv(B)*x = 0. If Aij is also zero, (x,0) remains an
     // eigenvector of the next leading block. Reuse that proof across
     // this row. Any inexact operation falls back to the general minor.
-    template <class Index> struct eigen_prefix {
+    template <class Index, bool float_inputs> struct eigen_prefix {
         Index row{}, order{};
 
         constexpr bool orthogonal(Index i, Index j, const auto &element) {
             const auto dot = [&](Index r) {
                 cholesky_pair result{};
                 for (Index k = 0; k < j && result.exact; ++k) {
-                    if constexpr (std::same_as<decltype(element(i, k)),
-                                               float>) {
+                    if constexpr (float_inputs) {
                         // Every float32 product fits exactly in double.
                         const T x = element(i, k), y = element(r, k);
                         result = sum(result.hi, -x * y);
@@ -462,13 +487,13 @@ template <class T> struct cholesky_pair {
     // without intermediate division. Limit the order of this O(m^4)
     // correction to 17 (16 predecessors) and the expansions to eight
     // parts. If either budget runs out, use the scaled LDL estimate.
-    template <class Index>
+    template <class Index, bool float_inputs>
     static constexpr std::optional<cholesky_pair>
     bordered(Index i, Index j, const auto &ld, const auto &element,
-             eigen_prefix<Index> &prefix) {
+             eigen_prefix<Index, float_inputs> &prefix) {
         if (i != j && prefix.orthogonal(i, j, element)) {
             const T a = element(i, j);
-            if (a == 0) {
+            if (!core::detail::truth(a)) {
                 prefix.row = i;
                 prefix.order = j + 1;
             }
@@ -511,7 +536,7 @@ template <class T> struct cholesky_pair {
         auto *next = buffer[1];
         coeff[0].append(1, 0);
         const auto add_product = [](expansion &out, const expansion &x, T a) {
-            if (a == 0)
+            if (!core::detail::truth(a))
                 return true;
             const auto f = cholesky_pair{a}.normalized();
             return out.accumulate(x, f.hi, f.blocks);
@@ -612,15 +637,24 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         return tmp(cholesky_offset(i) + j);
     };
 
-    typename pair::template eigen_prefix<index_t> prefix{};
+    typename pair::template eigen_prefix<index_t, std::same_as<calc_t, float>>
+        prefix{};
+    const auto read = [&](index_t i, index_t j) {
+        return cholesky_value<calc_t, T>(entry(src, i, j));
+    };
     // Equilibrate by exact powers of two before splitting products.
     // Normalized diagonals are in [1,4), even for very different scales.
     for (index_t i = 0; i < n; ++i) {
-        T d = static_cast<calc_t>(entry(src, i, i));
-        if (!(d > 0 && core::is_finite_value(d))) {
+        T d = read(i, i);
+        if (!usable_diagonal(d))
             return false;
-        }
         scale(i) = 1;
+        if constexpr (core::detail::binary_float<T>) {
+            if (core::detail::subnormal(d)) {
+                d = core::detail::scale_up_64(d);
+                scale(i) = T{0x1p-32};
+            }
+        }
         while (d >= 4) {
             d *= T{0.25};
             scale(i) *= 2;
@@ -634,7 +668,7 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         // exact even when 3072 / 9 is inexact. Keeping row i in its own
         // units avoids losing small, representable off-diagonal factors.
         for (index_t j = 0; j <= i; ++j) {
-            const T a = i == j ? d : static_cast<calc_t>(entry(src, i, j));
+            const T a = i == j ? d : read(i, j);
             if (!core::is_finite_value(a))
                 return false;
             const pair initial =
@@ -700,9 +734,8 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                     if (auto rem = pair::bordered(
                             i, j, ld,
                             [&](index_t row, index_t col) {
-                                return static_cast<calc_t>(
-                                    entry(src, std::max(row, col),
-                                          std::min(row, col)));
+                                return read(std::max(row, col),
+                                            std::min(row, col));
                             },
                             prefix)) {
                         r = rem->scaled(scale(j));
@@ -759,15 +792,16 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         const int shift = ld(j, j).blocks;
         // An exact positive pivot can still yield a zero diagonal in
         // the requested calculation dtype, even with a wider output.
-        const auto diagonal =
-            static_cast<calc_t>(pair::restore(root * scale(j), shift));
-        if (!(diagonal > 0 && core::is_finite_value(diagonal)))
+        using output_t = typename std::remove_cvref_t<decltype(dst)>::value_type;
+        const auto diagonal = cholesky_value<calc_t, output_t>(
+            pair::restore(root * scale(j), shift));
+        if (!usable_diagonal(diagonal))
             return false;
         entry(dst, j, j) = diagonal;
         for (index_t i = j + 1; i < n; ++i) {
             const auto &x = ld(i, j);
             const T value = pair::restore(x.hi / root, 2 * x.blocks - shift);
-            entry(dst, i, j) = static_cast<calc_t>(value);
+            entry(dst, i, j) = cholesky_value<calc_t, output_t>(value);
             entry(dst, j, i) = 0;
         }
     }
@@ -797,6 +831,10 @@ template <bool upper, core::floating_c calc_t>
         return upper ? matrix(j, i) : matrix(i, j);
     };
 
+    const auto read = [&](index_t i, index_t j) {
+        return detail::cholesky_value<calc_t, work_t>(entry(src, i, j));
+    };
+
     const auto factor = [&](const auto &work) {
 #if defined(__clang__) && __clang_major__ >= 12
     // Keep reductions and divisions consistent for either triangle.
@@ -808,7 +846,7 @@ template <bool upper, core::floating_c calc_t>
                 return first_diagonal;
             if (k + 1 == n - 1)
                 return last_diagonal;
-            return entry(dst, k, k + 1);
+            return core::detail::fp_cast<work_t>(entry(dst, k, k + 1));
         };
         // A common column with no prior dependencies contributes
         // Aik*Ajk/Akk. Recompute just this entry from those columns
@@ -832,9 +870,7 @@ template <bool upper, core::floating_c calc_t>
                 const work_t d = diagonal(k);
                 const auto original = [&](index_t row) {
                     const work_t x =
-                        !widen && d == 1
-                            ? work(row, k)
-                            : static_cast<calc_t>(entry(src, row, k));
+                        !widen && d == 1 ? work(row, k) : read(row, k);
                     return pair{x}.normalized();
                 };
                 if (!exact.subtract(original(i), original(j),
@@ -843,7 +879,7 @@ template <bool upper, core::floating_c calc_t>
             }
             return exact.value();
         };
-        typename pair::template eigen_prefix<index_t> prefix{};
+        typename pair::template eigen_prefix<index_t, widen> prefix{};
         const auto corrected = [&](index_t i, index_t j,
                                    work_t aij) -> std::optional<work_t> {
             auto rem = independent(i, j, aij);
@@ -854,8 +890,7 @@ template <bool upper, core::floating_c calc_t>
                         return pair{static_cast<work_t>(work(row, k))};
                     },
                     [&](index_t row, index_t k) {
-                        return static_cast<calc_t>(
-                            entry(src, std::max(row, k), std::min(row, k)));
+                        return read(std::max(row, k), std::min(row, k));
                     },
                     prefix);
                 if (!rem)
@@ -869,10 +904,9 @@ template <bool upper, core::floating_c calc_t>
             return value;
         };
         for (index_t i = 0; i < n; ++i) {
-            const work_t aii = static_cast<calc_t>(entry(src, i, i));
-            if (!(aii > 0 && aii <= std::numeric_limits<calc_t>::max())) {
+            const work_t aii = read(i, i);
+            if (!detail::usable_diagonal(aii))
                 return false;
-            }
             // A tiny diagonal may lose an entire sum of squares before
             // the pivot or its local tolerance can be evaluated.
             if (aii < std::numeric_limits<work_t>::min()) {
@@ -885,7 +919,7 @@ template <bool upper, core::floating_c calc_t>
             else if (i + 1 == n - 1)
                 last_diagonal = aii;
             else if (i + 1 < n - 1)
-                entry(dst, i, i + 1) = aii;
+                entry(dst, i, i + 1) = core::detail::fp_cast<output_t>(aii);
             index_t first = 0;
             work_t pivot = aii;
             if constexpr (widen) {
@@ -895,7 +929,7 @@ template <bool upper, core::floating_c calc_t>
                 // 2x2 minor of float32 data are exact in double. Rounding
                 // L(i,k) first can flip the sign of a later pivot.
                 for (index_t j = 0; j < i; ++j) {
-                    work(i, j) = static_cast<calc_t>(entry(src, i, j));
+                    work(i, j) = read(i, j);
                 }
                 work(i, i) = aii;
                 // A small off-diagonal can be lost when two large
@@ -918,8 +952,7 @@ template <bool upper, core::floating_c calc_t>
                         }
                         if (weight > 0 &&
                             detail::magnitude(x) <= rel * weight) {
-                            const auto rem = corrected(
-                                i, k, static_cast<calc_t>(entry(src, i, k)));
+                            const auto rem = corrected(i, k, read(i, k));
                             if (!rem) {
                                 return detail::cholesky_retry<calc_t, work_t>(
                                     src, dst, entry);
@@ -969,8 +1002,11 @@ template <bool upper, core::floating_c calc_t>
                         }
                     }
                     if (i != j) {
-                        const work_t aij =
-                            static_cast<calc_t>(entry(src, i, j));
+                        const work_t aij = read(i, j);
+                        if (core::detail::subnormal(aij)) {
+                            return detail::cholesky_retry<calc_t, work_t>(
+                                src, dst, entry);
+                        }
                         const work_t root = work(j, j);
                         // Keep the subtraction in range for constant
                         // evaluation.
@@ -1099,14 +1135,16 @@ template <bool upper, core::floating_c calc_t>
         for (index_t j = 0; j < n; ++j) {
             if constexpr (widen) {
                 const auto scale = sqrt(static_cast<work_t>(work(j, j)));
-                const auto diagonal = static_cast<calc_t>(scale);
-                if (!(diagonal > 0 && core::is_finite_value(diagonal)))
+                const auto diagonal =
+                    detail::cholesky_value<calc_t, output_t>(scale);
+                if (!detail::usable_diagonal(diagonal))
                     return false;
                 entry(dst, j, j) = diagonal;
                 for (index_t i = j + 1; i < n; ++i) {
                     const work_t value =
                         static_cast<work_t>(work(i, j)) / scale;
-                    entry(dst, i, j) = static_cast<calc_t>(value);
+                    entry(dst, i, j) =
+                        detail::cholesky_value<calc_t, output_t>(value);
                 }
             }
             for (index_t i = j + 1; i < n; ++i) {

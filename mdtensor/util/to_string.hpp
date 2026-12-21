@@ -48,7 +48,7 @@ template <std::floating_point value_t>
      * scientific notation even when an individual value would not.
      */
     const bool use_scientific =
-        magnitude != value_t{0} &&
+        core::detail::truth(magnitude) &&
         (magnitude < value_t{1e-4} || magnitude >= value_t{1e8});
 
     const std::chars_format format = use_scientific
@@ -58,8 +58,35 @@ template <std::floating_point value_t>
     std::array<char, 128> buffer{};
 
     // First obtain the shortest round-trippable representation.
-    auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(),
-                                   value, format);
+    auto *const begin = buffer.data();
+    auto *const end = begin + buffer.size();
+    auto [ptr, ec] = std::to_chars(begin, end, value, format);
+
+    // Some standard libraries format a subnormal as zero under DAZ.
+    // Where a wider exponent range is available, find the shortest
+    // decimal that rounds back to the stored value, up to our digit cap.
+    if constexpr (core::detail::binary_float<value_t> &&
+                  std::numeric_limits<long double>::min_exponent <
+                      std::numeric_limits<value_t>::min_exponent -
+                          std::numeric_limits<value_t>::digits) {
+        if (core::detail::subnormal(value) && ec == std::errc{} &&
+            begin[core::detail::fp_negative(value)] == '0') {
+            const auto wide = core::detail::fp_cast<long double>(value);
+            for (int digits = 0; digits <= numpy_default_precision; ++digits) {
+                const auto r = std::to_chars(begin, end, wide, format, digits);
+                ptr = r.ptr;
+                ec = r.ec;
+                if (ec != std::errc{} || digits == numpy_default_precision)
+                    break;
+                long double parsed{};
+                const auto read = std::from_chars(begin, ptr, parsed, format);
+                if (read.ec == std::errc{} &&
+                    core::cmp_equal(core::detail::fp_cast<value_t>(parsed),
+                                    value))
+                    break;
+            }
+        }
+    }
 
     if (ec != std::errc{}) {
         throw std::runtime_error(

@@ -583,3 +583,31 @@ TEST(SumRows, ReadRunTerminatorOnce) {
     EXPECT_EQ(md::sum(x, 0.f, mask), 9.f);
     EXPECT_EQ(reads, 5);
 }
+
+TEST(SumAxes, CheckEveryOutputOfPaddedMaskedSlices) {
+    // NumPy 2.3.5, float32. Gaps separate the rows and outer planes.
+    // np.sum(x, axis=axes, where=mask) with mask = (arange(51) % 5 != 0)
+    // reshaped to (1,3,1,17). Cancellation makes slice order observable.
+    using E = md::extents<std::size_t, 2, 3, 4, 17>;
+    using V = md::mdspan<const float, E, md::core::stdex::layout_stride>;
+    const V::mapping_type map(E{}, std::array<std::size_t, 4>{229, 76, 19, 1});
+    std::array<float, 457> data{};
+    constexpr float values[]{0x1p24f, 1, 1, -0x1p24f, -1, 3, 0};
+    for (std::size_t i = 0; i < data.size(); ++i)
+        data[i] = values[i % 7];
+    const V x(data.data(), map);
+    md::tensor<bool, md::extents<std::size_t, 1, 3, 1, 17>> mask{};
+    for (std::size_t i = 0; i < mask.size(); ++i)
+        mask.data()[i] = i % 5 != 0;
+    const auto verify = [&](auto axes, const auto &expected) {
+        const auto y = md::sum(x, axes, std::nullopt, std::nullopt, mask);
+        static_assert(decltype(y)::rank() == 1);
+        ASSERT_EQ(y.size(), expected.size());
+        for (std::size_t i = 0; i < y.size(); ++i)
+            EXPECT_EQ(y(i), expected[i]) << i;
+    };
+    verify(md::axes<0, 2, 3>{}, std::array{50331700.f, 83886112.f, -50331612.f});
+    verify(md::axes<1, 2, 3>{}, std::array{33554488.f, 50331724.f});
+    verify(md::axes<0, 1, 3>{},
+           std::array{16777256.f, -16777184.f, 16777248.f, 67108896.f});
+}

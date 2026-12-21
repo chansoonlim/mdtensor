@@ -39,7 +39,8 @@ divide_ufunc(const core::arithmetic_c auto &in1,
     if constexpr (protect && core::detail::binary_float<calc_t>) {
         if (!std::is_constant_evaluated()) {
             if (core::detail::tiny_ratio_possible(x, y)) {
-                out = core::detail::tiny_ratio(x, y);
+                core::detail::store_result(
+                    out, core::detail::tiny_ratio(x, y));
                 return;
             }
             if (core::detail::subnormal(y)) {

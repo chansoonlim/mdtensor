@@ -44,7 +44,7 @@ clip_ufunc(const core::arithmetic_c auto &in,
     } else if constexpr (upper) {
         minimum_ufunc<calc_t>(value, max, value, std::nullopt);
     }
-    out = value;
+    core::detail::store_result(out, value);
 }
 
 } // namespace ufunc

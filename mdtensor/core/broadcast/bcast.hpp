@@ -143,7 +143,7 @@ template <std::size_t... uranks, bool... bcast>
 
                 } else if constexpr (bexts_t::rank() == 0) {
                     // change to const mdspan without broadcasting
-                    return to_const_mdspan(std::get<I>(ios_mds));
+                    return detail::const_view(std::get<I>(ios_mds));
 
                 } else {
                     // broadcast to const mdspan

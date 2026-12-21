@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -116,7 +117,9 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
                 (core::detail::subnormal(in1_casted) ||
                  core::detail::fp_magnitude(in2_casted) <
                      core::detail::fp_magnitude(low))) {
-                out = mdtensor::detail::small_remainder(in1_casted, in2_casted);
+                core::detail::store_result(
+                    out, mdtensor::detail::small_remainder(in1_casted,
+                                                           in2_casted));
                 return;
             }
         }
@@ -124,7 +127,14 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
                      ? mdtensor::detail::constexpr_fmod(in1_casted, in2_casted)
                      : std::fmod(in1_casted, in2_casted);
         if (result == 0) {
-            out = in2_casted < 0 ? -calc_t{0} : calc_t{0};
+            // A conditional on +/-0 can fold away under -fno-signed-zeros.
+            if constexpr (core::detail::binary_float<calc_t>) {
+                using U = core::detail::fp_uint<calc_t>;
+                constexpr U sign = U{1} << (std::numeric_limits<U>::digits - 1);
+                out = std::bit_cast<calc_t>(std::bit_cast<U>(in2_casted) & sign);
+            } else {
+                out = std::copysign(calc_t{0}, in2_casted);
+            }
             return;
         }
     }
@@ -135,7 +145,7 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
             result = static_cast<calc_t>(result + in2_casted);
         }
     }
-    out = result;
+    core::detail::store_result(out, result);
 }
 
 } // namespace ufunc

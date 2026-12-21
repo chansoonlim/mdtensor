@@ -409,7 +409,9 @@ constexpr void snapshot_selected(const In &in, const Tmp &tmp, const Mask &mask)
     const auto copy = [&](auto &self, std::size_t axis) -> void {
         if (axis == In::rank()) {
             if (selected(selected, expanded)) {
-                std::apply([&](auto... i) { tmp(i...) = in(i...); }, index);
+                std::apply(
+                    [&](auto... i) { snapshot_element(in(i...), tmp(i...)); },
+                    index);
             }
             return;
         }
@@ -427,8 +429,7 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     if constexpr (direct_view<In> &&
                   std::same_as<typename In::layout_type,
                                typename Tmp::layout_type> &&
-                  std::is_trivially_copyable_v<typename In::value_type> &&
-                  !std::is_volatile_v<typename In::element_type>) {
+                  std::is_trivially_copyable_v<typename In::value_type>) {
         if (!std::is_constant_evaluated()) {
             const auto n = extents_size(tmp.extents());
             if (n != 0) {
@@ -452,6 +453,43 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
     batch_impl_native<In::rank(), false>(
         [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in,
         tmp);
+}
+
+// A selected proxy read can throw even if the operation itself is total.
+// For caller storage, reuse AUTO's mask-first staging when the accessor
+// must check a floating-to-integer conversion. Direct views stay unchanged.
+template <AliasMode Mode, bool Fresh, class... Args>
+inline constexpr auto checked_input_policy =
+    !Fresh && Mode == AliasMode::NO_ALIAS &&
+            (checked_integer_input<std::remove_cvref_t<Args>> || ...)
+        ? AliasMode::AUTO
+        : Mode;
+
+// Validation and execution must observe the same values. NO_ALIAS alone
+// does not make a volatile view or a custom accessor repeatable. Stage only
+// the original shape and only selected coordinates. The optional mask must
+// itself be stable. A returned value may not borrow the temporary.
+template <mdspan_c In, typename Mask = std::nullopt_t>
+constexpr auto with_stable_input(const In &in, auto &&run,
+                                 const Mask &mask = std::nullopt) {
+    if constexpr (direct_view<In>) {
+        return run(in);
+    } else {
+        using T = typename In::value_type;
+        using E = typename In::extents_type;
+        constexpr bool masked = arithmetic_md_c<Mask>;
+        return with_snapshot_storage<T, masked>(in.extents(), [&](T *data) {
+            const mdspan<T, E> tmp(data, in.extents());
+            snapshot_input<masked, false>(in, tmp, mask);
+            return run(to_const_mdspan(tmp));
+        });
+    }
+}
+
+constexpr auto with_stable_inputs(const auto &a, const auto &b, auto &&run) {
+    return with_stable_input(a, [&](const auto &x) {
+        return with_stable_input(b, [&](const auto &y) { return run(x, y); });
+    });
 }
 
 template <auto Inputs, bool Elementwise, AliasMode Mode, bool Masked,
@@ -511,7 +549,6 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             // needs only one saved value. Preserve the zero-stride mapping.
             if constexpr (Elementwise && Mode == AliasMode::AUTO &&
                           direct_view<in_t> &&
-                          !std::is_volatile_v<typename in_t::element_type> &&
                           std::same_as<typename in_t::layout_type,
                                        layout_broadcast>) {
                 if (in.mapping().required_span_size() == 1) {
@@ -721,9 +758,40 @@ constexpr View alias_output<Mode, View>::operator=(const Src &src) const {
         view.extents(),
         get_broadcast_extents(std::index_sequence<0, 0>{}, view, in));
 
-    elementwise_batch<Backend::NATIVE, Mode>(
-        [](auto &dst, const auto &value) { dst = value; },
-        std::integer_sequence<bool, false, true>{}, view, in);
+    if (view.empty())
+        return view;
+
+    // A tagged assignment follows the explicit copy conversion policy.
+    // Validate each original source value, not each broadcast use. A custom
+    // integer reader can itself throw while narrowing to its declared dtype.
+    using T = typename View::value_type;
+    constexpr bool convert = integral_c<T> && !bool_c<T> &&
+                             floating_md_c<decltype(in)>;
+    constexpr bool stage = !detail::direct_view<decltype(in)> &&
+                           (convert ||
+                            detail::checked_integer_input<decltype(in)>);
+    const auto assign = [&](const auto &values) {
+        if constexpr (convert) {
+            if (!detail::batch_impl_native<decltype(in)::rank(), true>(
+                    [](auto v) { return is_finite_value(v); }, values))
+                throw std::invalid_argument("Nonfinite integer conversion");
+        }
+        constexpr auto policy = stage ? AliasMode::NO_ALIAS : Mode;
+        elementwise_batch<Backend::NATIVE, policy>(
+            [&](auto &dst, const auto &value) {
+                if constexpr (bool_c<T>)
+                    dst = detail::truth(value);
+                else if constexpr (convert)
+                    dst = modular_integer_cast<T>(value);
+                else
+                    dst = detail::fp_cast<T>(value);
+            },
+            std::integer_sequence<bool, false, true>{}, view, values);
+    };
+    if constexpr (stage)
+        detail::with_stable_input(in, assign);
+    else
+        assign(in);
 
     return view;
 }

@@ -128,21 +128,26 @@ TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
     constexpr int rows = 128;
     auto x = md::ones<float>(md::dims<3>{1, rows, 128});
     auto owner = md::ones<int>(md::dims<2>{1, rows});
-    int team = 1;
-    md::detail::sum_batch<backend, 2, false>(
-        [&](const auto &, auto &out) {
-            out = omp_get_thread_num();
-            if (out == 0)
-                team = omp_get_num_threads();
-        },
-        md::core::to_const_mdspan(x), md::core::to_mdspan(owner));
-    // A contiguous block of outputs belongs to each active worker.
-    EXPECT_EQ(owner(0, 0), 0);
-    for (int i = 1; i < rows; ++i) {
-        const int step = owner(0, i) - owner(0, i - 1);
-        EXPECT_TRUE(step == 0 || step == 1);
-    }
-    EXPECT_EQ(owner(0, rows - 1), std::min(team, rows) - 1);
+    md_test::for_each_denormal_mode([&] {
+        int team = 1;
+        md::detail::sum_batch<float, backend, 2, false>(
+            [&]<bool protect>(const auto &, auto &out) {
+                // Workers may retain their own mode from an earlier team.
+                out = protect == md::core::detail::protect_subnormals()
+                          ? omp_get_thread_num()
+                          : -1;
+                if (out == 0)
+                    team = omp_get_num_threads();
+            },
+            md::core::to_const_mdspan(x), md::core::to_mdspan(owner));
+        // A contiguous block of outputs belongs to each active worker.
+        EXPECT_EQ(owner(0, 0), 0);
+        for (int i = 1; i < rows; ++i) {
+            const int step = owner(0, i) - owner(0, i - 1);
+            EXPECT_TRUE(step == 0 || step == 1);
+        }
+        EXPECT_EQ(owner(0, rows - 1), std::min(team, rows) - 1);
+    });
 
     regions = 0;
     const auto sums = md::sum<float, false, backend>(x, md::axes<2>{});

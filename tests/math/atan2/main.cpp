@@ -9,7 +9,9 @@
 
 #include "tests/common/cmath.hpp"
 
+#include <cfenv>
 #include <concepts>
+#include <numbers>
 #include <cstdint>
 #include <limits>
 
@@ -137,4 +139,25 @@ TEST(Atan2, FloatingLoopUsesOriginalWidths) {
     float out = 0.f;
     static_cast<void>(md::atan2(y, x, out));
     EXPECT_NEAR(out, 0.46364763f, 1e-7f);
+}
+
+TEST(Atan2, ExtremeExponentGapPreservesConstantEvaluation) {
+    const auto check = []<typename T>() {
+        using L = std::numeric_limits<T>;
+        md_test::check_cmath(
+            [] { return std::atan2(L::max(), L::denorm_min()); },
+            [] {
+                return md::atan2(L::max(), L::denorm_min()) ==
+                       std::numbers::pi_v<T> / 2;
+            });
+        volatile T large = L::max(), tiny = L::denorm_min();
+        std::feclearexcept(FE_OVERFLOW);
+        const auto angle = md::atan2(T(large), T(tiny));
+        const auto negative = md::atan2(-T(tiny), -T(large));
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW), 0);
+        EXPECT_EQ(angle, std::numbers::pi_v<T> / 2);
+        EXPECT_EQ(negative, -std::numbers::pi_v<T>);
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
 }

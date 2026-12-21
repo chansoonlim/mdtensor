@@ -45,7 +45,7 @@ absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         out = value == 0 ? calc_t{0} : (value < 0 ? -value : value);
 
     } else {
-        out = std::abs(value);
+        core::detail::store_result(out, std::abs(value));
     }
 }
 

@@ -59,6 +59,37 @@ TEST(FactorizationShape, StaticExtents) {
     static_assert(has_inv<Square> && has_cholesky<Square>);
 }
 
+struct WideFloatReader {
+    using element_type = const float;
+    using reference = double;
+    using data_handle_type = const double *;
+    using offset_policy = WideFloatReader;
+
+    double access(const double *p, std::size_t i) const { return p[i]; }
+    const double *offset(const double *p, std::size_t i) const { return p + i; }
+};
+
+TEST(FactorizationShape, DeclaredDtypePrecedesPromotionAndAliasing) {
+    // NumPy 2.3.5 sees identical rows after conversion to float32.
+    using E = md::extents<std::size_t, 2, 2>;
+    using V = md::mdspan<const float, E, md::core::stdex::layout_right,
+                         WideFloatReader>;
+    const double data[]{1., 1., 1., 1. + 0x1p-25};
+    const V a(data, V::mapping_type{}, WideFloatReader{});
+    const Fixed<double, 2> b{{0., 1.}};
+    Fixed<double, 2> x{};
+    Fixed<double, 2, 2> inverse{};
+    EXPECT_FALSE(la::solve<double>(a, b).second);
+    EXPECT_FALSE(la::inv<double>(a).second);
+    const auto check = [&]<md::AliasMode mode>() {
+        EXPECT_FALSE(la::solve<double>(a, b, md::with_alias_mode<mode>(x)).second);
+        EXPECT_FALSE(la::inv<double>(a, md::with_alias_mode<mode>(inverse)).second);
+    };
+    check.template operator()<md::AliasMode::AUTO>();
+    check.template operator()<md::AliasMode::NO_ALIAS>();
+    check.template operator()<md::AliasMode::ALWAYS_COPY>();
+}
+
 TEST(FactorizationShape, RejectBeforeWriting) {
     // NumPy 2.3.5 requires square A and matching RHS rows. Shape errors
     // are separate from the per-matrix numerical validity flag.

@@ -37,7 +37,9 @@ fi
 # Keep the arithmetic probes isolated from third-party code and enable
 # float-cast checks explicitly (GCC's undefined group does not include them).
 casts=(
-    //tests/creation/{copy,full,full_like}:main
+    //tests/core/{alias,elementwise}:main //tests/linalg/dot:main
+    //tests/math/reduction_contract:main
+    //tests/creation/{copy,full,full_like,linspace}:main
     //tests/manipulation/{copyto,concatenate}:main //tests/util/fill:main
 )
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
@@ -50,8 +52,10 @@ fi
 # Compare the same numerical cases with and without relaxed arithmetic.
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
-    //tests/linalg/{contracts,inv,solve,lu,norm}:main //tests/linalg/solve:retries
-    //tests/math/{denormal,divide,reduction_contract}:main
+    //tests/creation/{arange,linspace}:main //tests/random/uniform:main
+    //tests/linalg/{cholesky,contracts,inv,solve,lu,norm}:main
+    //tests/linalg/solve:retries //tests/util/to_string:main
+    //tests/math/{atan2,denormal,divide,reduction_contract,sign}:main
 )
 parallel=(
     --cxxopt=-fopenmp --linkopt=-fopenmp
@@ -64,13 +68,19 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
         "${numeric[@]}" //tests/core/{elementwise,masked_alias}:main \
         //tests/logic/{array_equiv,array_equal,isclose,allclose}:main \
-        //tests/random/{randint,uniform}:main //tests/math/sum:main \
+        //tests/random/randint:main //tests/math/sum:main \
         --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
         //tests/math/reduction_contract:regions //tests/core/alias:allocations
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath "${parallel[@]}" "${numeric[@]}" \
         //tests/core/{elementwise,masked_alias}:main //tests/math/sum:main
-    paths=(math/add math/add/raw/none math/add/raw/cpump linalg/solve linalg/lu linalg/norm)
+    # Run the exception paths with ordinary FP semantics and an actual
+    # OpenMP team too. Each test executable has its own Bazel process.
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
+        "${parallel[@]}" //tests/creation/linspace:main \
+        //tests/math/{denormal,reduction_contract}:main
+    paths=(math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
+           linalg/solve linalg/lu linalg/norm)
     targets=()
     for path in "${paths[@]}"; do targets+=("//benchmarks/$path:main"); done
     bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" "${targets[@]}"
@@ -88,8 +98,9 @@ fi
 # examples with only the exported root header on its include path.
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == single ]]; then
     bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" \
-        --config=single-header //benchmarks/math/{sin,sum}:main
-    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks math/sin math/sum
+        --config=single-header //benchmarks/math/{sin,sum}:main \
+        //benchmarks/logic/{less,equal,isclose}:main
+    bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks math/sin math/sum logic/less logic/equal logic/isclose
 fi
 
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
@@ -107,13 +118,13 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         //tests/logic/{all,any,boolean_reduction}:main \
         //tests/logic/boolean_reduction:regions \
         //tests/math/reduction_contract:regions \
-        //tests/math/{reduce_alias,sum}:main
+        //tests/creation/linspace:main \
+        //tests/math/{denormal,reduce_alias,reduction_contract,sum}:main
 
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath "${parallel[@]}" "${numeric[@]}" \
         //tests/common:main //tests/core/shape_range:main \
-        //tests/creation/{arange,eye,linspace}:main \
-        //tests/linalg/cholesky:main //tests/math/sum:main //tests/core/masked_alias:main
+        //tests/creation/eye:main //tests/math/sum:main //tests/core/masked_alias:main
 fi
 
 # Build from a separate module so the library cannot rely on its dev deps.
@@ -151,10 +162,10 @@ fi
 # Limit code generation flags to the tests so dependency caches stay shared.
 if [[ $CI_MODE == opt && $CI_HEADERS == modular ]] &&
     grep -qw fma /proc/cpuinfo; then
-    sources='tests/(creation/(arange|linspace)|linalg/(contracts|solve|lu|norm)|math/denormal)/main[.]cpp$'
+    sources='tests/(creation/(arange|linspace)|linalg/(cholesky|contracts|solve|lu|norm)|math/denormal)/main[.]cpp$'
     for contract in fast off; do
         bazelisk --output_user_root=/ci/bazel-root test -c opt "${args[@]}" \
             "--per_file_copt=${sources}@-O3,-mfma,-ffp-contract=$contract" \
-            //tests/creation/{arange,linspace}:main //tests/linalg/{contracts,solve,lu,norm}:main //tests/math/denormal:main
+            //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,contracts,solve,lu,norm}:main //tests/math/denormal:main
     done
 fi

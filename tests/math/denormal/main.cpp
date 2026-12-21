@@ -120,6 +120,111 @@ template <typename T> void check_math() {
 
 } // namespace
 
+TEST(Denormal, WidenOnlyAfterCalculation) {
+    md_test::for_each_denormal_mode([] {
+        volatile float base = 0x1p-126f, next = 0x1.000002p-126f;
+        const float x = base, y = next;
+        double dst = 0;
+        (void)md::subtract(y, x, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::add(y, -x, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::multiply(x, 0.5f, dst);
+        EXPECT_EQ(dst, 0x1p-127);
+        (void)md::divide(x, 2.f, dst);
+        EXPECT_EQ(dst, 0x1p-127);
+        (void)md::remainder(y, x, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::atan2(x, 2.f, dst);
+        EXPECT_EQ(dst, 0x1p-127);
+
+        volatile float small = 0x1p-149f;
+        const float t = small;
+        (void)md::positive(t, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::negative(t, dst);
+        EXPECT_EQ(dst, -0x1p-149);
+        (void)md::absolute(-t, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::maximum(t, 0.f, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::minimum(-t, 0.f, dst);
+        EXPECT_EQ(dst, -0x1p-149);
+        (void)md::clip(t, 0.f, 1.f, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::sin(t, dst);
+        EXPECT_EQ(dst, 0x1p-149);
+        (void)md::tan(-t, dst);
+        EXPECT_EQ(dst, -0x1p-149);
+    });
+}
+
+TEST(Denormal, ExtremeAnglesRetainTheirQuadrant) {
+    md_test::for_each_denormal_mode([] {
+        const auto check = []<class T>() {
+            volatile T tiny = std::numeric_limits<T>::denorm_min();
+            volatile T large = std::numeric_limits<T>::max();
+            constexpr auto pi = std::numbers::pi_v<T>;
+            EXPECT_EQ(md::atan2(T(tiny), -T(large)), pi);
+            EXPECT_EQ(md::atan2(-T(tiny), -T(large)), -pi);
+            EXPECT_EQ(md::atan2(-T(large), T(tiny)), -pi / 2);
+            EXPECT_EQ(md::atan2(T(large), -T(tiny)), pi / 2);
+        };
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
+}
+
+TEST(Denormal, RemainderZeroTakesDivisorSign) {
+    // NumPy 2.3.5. Compare the stored sign even under relaxed math.
+    const auto check = []<typename T>() {
+        volatile T a = 2, b = -1;
+        EXPECT_EQ(bits(md::remainder(T(a), T(b))), bits(-T{0}));
+        EXPECT_EQ(bits(md::remainder(-T(a), -T(b))), bits(T{0}));
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
+}
+
+template <md::Backend backend> void check_compare_loop() {
+    using E = md::extents<std::size_t, 37>;
+    constexpr auto tiny = std::numeric_limits<float>::denorm_min();
+    volatile float sub = tiny, nan = std::numeric_limits<float>::quiet_NaN();
+    const float cases[]{-sub, -0.f, 0.f, sub, nan};
+    md::tensor<float, E> a{}, b{};
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a(i) = cases[i % 5];
+    const auto lt = md::less<backend>(a, b);
+    const auto le = md::less_equal<backend>(a, b);
+    const auto gt = md::greater<backend>(a, b);
+    const auto ge = md::greater_equal<backend>(a, b);
+    const auto eq = md::equal<backend>(a, b);
+    const auto ne = md::not_equal<backend>(a, b);
+    const auto close = md::isclose<backend>(a, b, 0.f, 0.f);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const auto k = i % 5;
+        EXPECT_EQ(lt(i), k == 0);
+        EXPECT_EQ(le(i), k <= 2);
+        EXPECT_EQ(gt(i), k == 3);
+        EXPECT_EQ(ge(i), k >= 1 && k <= 3);
+        EXPECT_EQ(eq(i), k == 1 || k == 2);
+        EXPECT_EQ(ne(i), !eq(i));
+        EXPECT_EQ(close(i), eq(i));
+    }
+}
+
+TEST(Denormal, ComparisonDispatchPreservesUnorderedValuesAndTails) {
+    md_test::for_each_denormal_mode([] {
+        check_compare_loop<md::Backend::AUTO>();
+        check_compare_loop<md::Backend::SIMD>();
+#ifdef MDTENSOR_USE_OPENMP
+        check_compare_loop<md::Backend::OPENMP>();
+#endif
+    });
+}
+
 TEST(Denormal, NormalDistancesAndFloorRemainder) {
     md_test::for_each_denormal_mode([] {
         check_distance<float>();

@@ -41,7 +41,8 @@ subtract_ufunc(const core::arithmetic_c auto &in1,
     } else if constexpr (!protect) {
         out = in1_casted - in2_casted;
     } else {
-        out = core::detail::fp_sum(in1_casted, -in2_casted);
+        core::detail::store_result(
+            out, core::detail::fp_sum(in1_casted, -in2_casted));
     }
 }
 

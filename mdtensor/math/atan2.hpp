@@ -9,9 +9,13 @@
 
 #pragma once
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "../core/core.hpp"
@@ -34,19 +38,40 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
     if constexpr (core::detail::binary_float<calc_t>) {
         if (!std::is_constant_evaluated() && !core::detail::fp_negative(x) &&
             core::detail::tiny_ratio_possible(y, x)) {
-            out = core::detail::tiny_ratio(y, x);
+            core::detail::store_result(
+                out, core::detail::tiny_ratio(y, x));
             return;
         }
-        // atan2 is invariant under a common positive scale. When the
-        // larger argument overflows after scaling, the angle already
-        // rounds to an axis.
+        // Only apply a common shift when it fits. At a larger exponent
+        // gap the direction rounds to an axis. Take the quadrant from
+        // the bits, since even libm can lose the sign of y under DAZ.
         if (core::detail::subnormal(y) || core::detail::subnormal(x)) {
-            out = std::atan2(core::detail::scale_up_64(y),
-                             core::detail::scale_up_64(x));
-            return;
+            constexpr auto upper =
+                std::numeric_limits<calc_t>::max() * calc_t{0x1p-64};
+            const auto ax = core::detail::fp_magnitude(x);
+            const auto ay = core::detail::fp_magnitude(y);
+            const auto limit = core::detail::fp_magnitude(upper);
+            const auto inf = core::detail::fp_magnitude(
+                std::numeric_limits<calc_t>::infinity());
+            if (ax <= limit && ay <= limit) {
+                core::detail::store_result(
+                    out, std::atan2(core::detail::scale_up_64(y),
+                                    core::detail::scale_up_64(x)));
+                return;
+            }
+            if (ax <= inf && ay <= inf) {
+                constexpr auto pi = std::numbers::pi_v<calc_t>;
+                const calc_t angle = ay > limit ? pi / 2
+                                     : core::detail::fp_negative(x) ? pi
+                                                                   : calc_t{};
+                using U = core::detail::fp_uint<calc_t>;
+                const U sign = std::bit_cast<U>(y) ^ ay;
+                out = std::bit_cast<calc_t>(std::bit_cast<U>(angle) | sign);
+                return;
+            }
         }
     }
-    out = std::atan2(y, x);
+    core::detail::store_result(out, std::atan2(y, x));
 }
 
 } // namespace ufunc

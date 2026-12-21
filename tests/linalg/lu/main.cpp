@@ -160,3 +160,69 @@ TEST(LU, TinyPivotCanBecomeAnOrdinaryMultiplier) {
         check(y);
     });
 }
+
+TEST(LU, SubnormalMultiplierRoundsOnlyOnce) {
+    // The exact quotient is slightly above a subnormal midpoint. Rounding
+    // a scaled quotient first erases the guard bits and makes U11 zero.
+    constexpr auto check = [](float a, float c) {
+        using M = md::tensor<float, md::extents<std::size_t, 2, 2>>;
+        const M matrix{{a, 0x1p126f, c, 0x1.56e18p-2f}};
+        const auto [pl, u] = md::linalg::lu<true>(matrix);
+        return std::bit_cast<std::uint32_t>(pl(1, 0)) ==
+                   std::bit_cast<std::uint32_t>(0x1.56e188p-128f) &&
+               u(1, 1) == -0x1p-23f;
+    };
+    static_assert(check(0x1.d280c8p+1f, 0x1.38698p-126f));
+    md_test::for_each_denormal_mode([&] {
+        volatile float a = 0x1.d280c8p+1f, c = 0x1.38698p-126f;
+        EXPECT_TRUE(check(a, c));
+    });
+}
+
+TEST(LU, DetectTinyMultipliersAfterElimination) {
+    // All nonzero inputs are normal. The first update creates a new
+    // scale, and the next two multipliers have a 2:1 ratio. Their
+    // products with h are normal, so the last pivot must be 1/2.
+    constexpr auto check = []<class T>(T h, T t, T d) {
+        using M = md::tensor<T, md::extents<std::size_t, 4, 4>>;
+        const M a{{h, t, 0, 0, 0, d, h, 0, t, 0, 0, 1, t / 2, 0, 0, 1}};
+        const auto [pl, u] = md::linalg::lu<true>(a);
+        return u(2, 2) == t * t / d && pl(3, 2) == T{0.5} &&
+               u(3, 3) == T{0.5};
+    };
+    static_assert(check(0x1p40f, 0x1p-40f, 0x1p10f));
+    static_assert(check(0x1p330, 0x1p-330, 0x1p48));
+    md_test::for_each_denormal_mode([&] {
+        volatile float x = 0x1p-40f;
+        volatile double y = 0x1p-330;
+        EXPECT_TRUE(check(0x1p40f, x, 0x1p10f));
+        EXPECT_TRUE(check(0x1p330, y, 0x1p48));
+    });
+}
+
+TEST(LU, FusedResidualSurvivesFlushToZero) {
+    // (1+eps)(1-eps)*c = c - eps^2*c. With contraction the residual
+    // is exactly representable and subnormal. Separate rounding gives
+    // zero. Preserve the result of the same build with DAZ/FTZ disabled.
+    const auto check = []<class T>(T a, T b, T c, T residual) {
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                     std::uint64_t>;
+        U expected{};
+        bool first = true;
+        md_test::for_each_denormal_mode([&] {
+            volatile T x = a, y = b, z = c;
+            const M matrix{{1, y, x, z}};
+            const auto [pl, u] = md::linalg::lu<true>(matrix);
+            const U bits = std::bit_cast<U>(u(1, 1));
+            if (first) {
+                EXPECT_TRUE(bits == 0 || bits == std::bit_cast<U>(residual));
+                expected = bits;
+                first = false;
+            }
+            EXPECT_EQ(bits, expected);
+        });
+    };
+    check(0x1.000002p-1f, 0x1.fffffcp-92f, 0x1p-92f, 0x1p-138f);
+    check(0x1.0000000000001p-1, 0x1.ffffffffffffep-940, 0x1p-940, 0x1p-1044);
+}

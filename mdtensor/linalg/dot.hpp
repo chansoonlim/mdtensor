@@ -24,17 +24,35 @@ namespace mdtensor::linalg {
 namespace detail {
 
 template <typename Calc, typename View>
-constexpr void check_dot_operand(const View &v) {
+constexpr void with_dot_operand(const View &v, auto &&run) {
     if constexpr (core::integral_c<Calc> && !core::bool_c<Calc> &&
                   core::floating_md_c<View>) {
-        if (!core::batch_while(
-                [](typename View::value_type x) {
-                    return core::integer_castable<Calc>(x);
-                },
-                v)) {
-            throw std::invalid_argument("dot operand outside integer range");
-        }
+        // Conversion is checked before the first write. Only custom or
+        // volatile reads need storage to guarantee the same values are used.
+        core::detail::with_stable_input(v, [&](const auto &values) {
+            if (!core::batch_while(
+                    [](typename View::value_type x) {
+                        return core::integer_castable<Calc>(x);
+                    },
+                    values)) {
+                throw std::invalid_argument("dot operand outside integer range");
+            }
+            run(values);
+        });
+    } else if constexpr (core::detail::checked_integer_input<View>) {
+        // A floating proxy can also require a check at the declared
+        // integer dtype, before promotion to the dot calculation type.
+        core::detail::with_stable_input(v, run);
+    } else {
+        run(v);
     }
+}
+
+template <typename Calc>
+constexpr void with_dot_operands(const auto &a, const auto &b, auto &&run) {
+    with_dot_operand<Calc>(a, [&](const auto &x) {
+        with_dot_operand<Calc>(b, [&](const auto &y) { run(x, y); });
+    });
 }
 
 template <std::size_t extra, core::mdspan_c View>
@@ -100,8 +118,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr auto policy = core::alias_mode_v<out_t, mode>;
 
     using calc_t = core::calc_type_t<dtype, decltype(a), decltype(b)>;
-    detail::check_dot_operand<calc_t>(a);
-    detail::check_dot_operand<calc_t>(b);
 
     if constexpr (ra == 0 || rb == 0) {
         const auto shape = [&] {
@@ -115,6 +131,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         auto result = core::resolve_output<calc_t>(
             core::forward_output<out_t>(out), shape);
+
+        if (core::extents_size(shape) == 0)
+            return result;
 
         // Snapshot rank-zero values before alias handling can try to copy a
         // proxy. The accessor's reference itself need not be arithmetic.
@@ -154,9 +173,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             }
             mdtensor::ufunc::multiply_ufunc<calc_t>(x, y, dst, where);
         };
-        static_cast<void>(
-            core::detail::apply_elementwise<calc_t, backend, policy>(
-                multiply, result, std::nullopt, operand(a), operand(b)));
+        detail::with_dot_operands<calc_t>(a, b, [&](const auto &x, const auto &y) {
+            static_cast<void>(
+                core::detail::apply_elementwise<calc_t, backend, policy>(
+                    multiply, result, std::nullopt, operand(x), operand(y)));
+        });
 
         return result;
 
@@ -191,14 +212,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         using storage_t =
             typename decltype(core::to_mdspan(result))::value_type;
-        core::batch<backend, staging>(
-            [](const auto &x, const auto &y, auto &&dst) {
-                dst = detail::product_result<storage_t>(
-                    ufunc::dot_ufunc<calc_t>(x, y));
-            },
-            std::index_sequence<1, 1, 0>{},
-            std::integer_sequence<bool, true, true, false>{},
-            detail::dot_rows<rb - 1>(a), columns, result);
+        detail::with_dot_operands<calc_t>(
+            a, columns, [&](const auto &rows, const auto &cols) {
+                core::batch<backend, staging>(
+                    [](const auto &x, const auto &y, auto &&dst) {
+                        dst = detail::product_result<storage_t>(
+                            ufunc::dot_ufunc<calc_t>(x, y));
+                    },
+                    std::index_sequence<1, 1, 0>{},
+                    std::integer_sequence<bool, true, true, false>{},
+                    detail::dot_rows<rb - 1>(rows), cols, result);
+            });
 
         return result;
     }

@@ -12,6 +12,7 @@
 
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -602,10 +603,6 @@ TEST(Cholesky, ScaleBeforeSummingSubnormalSquares) {
     static_assert(!md::linalg::cholesky(matrix(3, 0.625)).second);
     constexpr auto pos = md::linalg::cholesky(matrix(3, 0.5));
     static_assert(pos.second && pos.first(4, 4) == s / 2);
-    const volatile double tiny = s * s;
-    if (tiny == 0.) {
-        return; // Some fast-math environments flush subnormals.
-    }
     for (bool upper : {false, true}) {
         EXPECT_FALSE(md::linalg::cholesky(matrix(4, 0.5), upper).second);
         EXPECT_FALSE(md::linalg::cholesky(matrix(3, 0.625), upper).second);
@@ -705,10 +702,9 @@ TEST(Cholesky, ScalingPreservesSubnormalIntermediates) {
             const auto [l, ok] = md::linalg::cholesky(a, upper, a);
             ASSERT_TRUE(ok);
             EXPECT_EQ(upper ? l(3, 4) : l(4, 3), -sign * 0.5);
-            const volatile double tiny = 0x1p-1049;
-            if (tiny != 0.) {
-                EXPECT_EQ(upper ? l(2, 3) : l(3, 2), sign * tiny);
-            }
+            const double tiny = sign > 0 ? 0x1p-1049 : -0x1p-1049;
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(upper ? l(2, 3) : l(3, 2)),
+                      std::bit_cast<std::uint64_t>(tiny));
             // The same exponent gap can occur in a Schur update.
             const double cross = sign * 0x1p-575;
             const md::tensor<double, md::extents<std::size_t, 3, 3>> b{
@@ -1340,13 +1336,11 @@ TEST(Cholesky, RoundedDiagonalMustStayPositive) {
         EXPECT_FALSE(ok_w(0));
         ASSERT_TRUE(ok_d(0));
         EXPECT_DOUBLE_EQ(g(0, 14, 14), 1 / std::sqrt(d));
-        const volatile float tiny = 0x1p-143f;
-        if (tiny != 0) {
-            ASSERT_TRUE(ok(1));
-            ASSERT_TRUE(ok_w(1));
-            EXPECT_EQ(f(1, 13, 13), tiny);
-            EXPECT_EQ(w(1, 13, 13), tiny);
-        }
+        ASSERT_TRUE(ok(1));
+        ASSERT_TRUE(ok_w(1));
+        EXPECT_EQ(std::bit_cast<std::uint32_t>(f(1, 13, 13)),
+                  std::bit_cast<std::uint32_t>(0x1p-143f));
+        EXPECT_EQ(w(1, 13, 13), 0x1p-143);
         ASSERT_TRUE(ok(2));
         EXPECT_EQ(f(2, 14, 14), 1.f);
     }
@@ -1416,4 +1410,62 @@ TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
     using Result =
         decltype(md::linalg::cholesky(std::declval<const Large &>()));
     static_assert(Result::first_type::static_extent(0) == 1024);
+}
+
+TEST(Cholesky, TinyEntriesPreserveDefiniteness) {
+    // NumPy 2.3.5 rejects this symmetric matrix. The all-ones vector
+    // has eigenvalue -t/2, even though the first two minors are positive.
+    constexpr auto check = []<class T>(T t, T half, T off, bool upper) {
+        using A = md::tensor<T, md::extents<std::size_t, 3, 3>>;
+        using B = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        const A a{{t, off, off, off, t, off, off, off, t}};
+        const B b{{t, half, half, t}};
+        const auto [l, ok] = md::linalg::cholesky(b, upper);
+        const T cross = upper ? l(0, 1) : l(1, 0);
+        return !md::linalg::cholesky(a, upper).second && ok &&
+               cross == l(0, 0) / 2 && l(0, 0) * l(0, 0) == t &&
+               l(1, 1) / l(0, 0) > T{0.86} &&
+               l(1, 1) / l(0, 0) < T{0.87};
+    };
+    static_assert(check(0x1p-126f, 0x1p-127f, -0x1.8p-127f, false));
+    static_assert(check(0x1p-1022, 0x1p-1023, -0x1.8p-1023, true));
+    md_test::for_each_denormal_mode([&] {
+        volatile float t = 0x1p-126f, half = 0x1p-127f, off = -0x1.8p-127f;
+        volatile double d = 0x1p-1022, h = 0x1p-1023, x = -0x1.8p-1023;
+        for (bool upper : {false, true}) {
+            EXPECT_TRUE(check(t, half, off, upper));
+            EXPECT_TRUE(check(d, h, x, upper));
+            // All double source entries are normal. Only conversion
+            // to the requested float calculation type needs protection.
+            using M = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+            const double u = t, v = -0.75 * u;
+            const M a{{u, v, v, v, u, v, v, v, u}};
+            EXPECT_FALSE(md::linalg::cholesky<float>(a, upper).second);
+        }
+    });
+}
+
+TEST(Cholesky, TinyDiagonalAndCrossTermSurviveRetry) {
+    // A positive subnormal diagonal forces a scaled retry in binary64.
+    // The independent leading block must retain its exact cross term.
+    md_test::for_each_denormal_mode([] {
+        const auto check = []<class T>(T tiny) {
+            using M = md::tensor<T, md::extents<std::size_t, 3, 3>>;
+            const M a{{1, tiny, 0, tiny, 1, 0, 0, 0, tiny}};
+            const auto [l, ok] = md::linalg::cholesky(a);
+            ASSERT_TRUE(ok);
+            using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                         std::uint64_t>;
+            EXPECT_EQ(std::bit_cast<U>(l(1, 0)), std::bit_cast<U>(tiny));
+            if constexpr (std::is_same_v<T, float>) {
+                EXPECT_EQ(l(2, 2), 0x1p-64f);
+            } else {
+                EXPECT_EQ(l(2, 2), 0x1p-512);
+            }
+        };
+        volatile float x = 0x1p-128f;
+        volatile double y = 0x1p-1024;
+        check(x);
+        check(y);
+    });
 }

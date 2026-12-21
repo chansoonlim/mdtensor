@@ -23,7 +23,13 @@ constexpr void fill_ufunc(core::arithmetic_c auto &out,
         out = core::detail::truth(val);
     else if constexpr (core::integral_c<T> && core::floating_c<decltype(val)>)
         out = core::checked_integer_cast<T>(val);
-    else
+    else if constexpr (core::integral_c<T>) {
+        using limits = std::numeric_limits<T>;
+        if (core::cmp_less(val, limits::lowest()) ||
+            core::cmp_greater(val, limits::max()))
+            throw std::invalid_argument("Integer fill value out of range");
+        out = static_cast<T>(val);
+    } else
         out = core::detail::fp_cast<T>(val);
 }
 

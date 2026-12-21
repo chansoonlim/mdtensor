@@ -7,30 +7,37 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "benchmarks/common/benchmarking.hpp"
+#include <cmath>
 
-struct Target {
-    static constexpr auto dispatch = benchmarking::Dispatch::batch;
+#include "benchmarks/common/comparison.hpp"
 
-    template <typename dtype, md::Backend backend>
-    static inline void run(benchmark::State &state) {
-        const auto len = static_cast<std::size_t>(state.range(0));
+template <bool Tiny> struct Operation {
+    // At ordinary tolerances every pair of subnormals would be close.
+    static constexpr double relative = Tiny ? 0. : 1e-5;
+    static constexpr double absolute = Tiny ? 0. : 1e-8;
 
-        const auto in1 = benchmarking::input<dtype>(len);
+    template <md::Backend backend>
+    static void apply(const auto &a, const auto &b, auto &out) {
+        static_cast<void>(md::isclose<backend>(a, b, relative, absolute, out));
+    }
 
-        const auto in2 = benchmarking::input<dtype>(len, 2);
-
-        auto out = md::empty<bool>(len);
-
-        benchmark::ClobberMemory();
-
-        for (auto _ : state) {
-            static_cast<void>(
-                md::isclose<backend>(in1, in2, 1e-05, 1e-08, out));
-            benchmark::ClobberMemory();
+    template <typename T> static bool reference(T a, T b) {
+        if constexpr (Tiny) {
+            return a == b; // Integer ordering keys supplied by Comparison.
+        } else {
+            // Keep the difference in the input dtype for floating arrays.
+            // Force a separate product rounding even when FMA is available.
+            using F = std::conditional_t<std::integral<T>, double, T>;
+            const auto x = static_cast<F>(a);
+            const auto y = static_cast<F>(b);
+            const volatile auto scale = relative * std::abs(y);
+            return std::abs(x - y) <= absolute + scale;
         }
     }
 };
+
+template <bool tiny>
+using Target = benchmarking::Comparison<Operation<tiny>, tiny>;
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
@@ -40,5 +47,6 @@ int main(int argc, char **argv) {
     settings.defaults.backend = "all";
     settings.defaults.range_end = 10'000'000;
 
-    return benchmarking::run<Target>(argc, argv, std::move(settings));
+    return benchmarking::run<Target<false>, Target<true>>(
+        argc, argv, std::move(settings));
 }

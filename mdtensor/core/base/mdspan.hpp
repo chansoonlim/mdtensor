@@ -74,6 +74,42 @@ constexpr auto detail::to_mdspan_fn::operator()(auto &&io) const {
 
 namespace detail {
 
+// Identify a proxy's implicit arithmetic conversion without evaluating it,
+// invoking an overloaded unary + or rounding integral proxies through double.
+// Narrow integral types take the usual integral promotions.
+struct proxy_result {
+    static int type(int);
+    static unsigned type(unsigned);
+    static long type(long);
+    static unsigned long type(unsigned long);
+    static long long type(long long);
+    static unsigned long long type(unsigned long long);
+    static float type(float);
+    static double type(double);
+    static long double type(long double);
+};
+
+// A declared integer element must already be representable. Explicit copy
+// conversions to a different destination dtype have a separate modulo policy.
+template <typename T, typename Ref>
+[[nodiscard]] constexpr T declared_value(Ref &&x) {
+    if constexpr (!arithmetic_c<Ref> && arithmetic_c<T> &&
+                  requires { proxy_result::type(std::forward<Ref>(x)); }) {
+        using source = decltype(proxy_result::type(std::forward<Ref>(x)));
+        const source value = std::forward<Ref>(x);
+        return declared_value<T>(value);
+    } else if constexpr (floating_c<Ref> && arithmetic_c<T>) {
+        if constexpr (bool_c<T>)
+            return truth(x);
+        else if constexpr (integral_c<T>)
+            return checked_integer_cast<T>(x);
+        else
+            return fp_cast<T>(x);
+    } else {
+        return std::forward<Ref>(x);
+    }
+}
+
 // Accessors need not provide a const rebind. Delegate indexing and handle
 // offsets to the original policy, including its state on sliced views.
 template <typename Accessor> struct read_only_accessor {
@@ -86,6 +122,13 @@ template <typename Accessor> struct read_only_accessor {
                                         typename Accessor::element_type &>,
                            element_type &, std::remove_cv_t<element_type>>;
 
+    static constexpr bool checks_integer =
+        integral_c<element_type> && !bool_c<element_type> &&
+        requires {
+            { proxy_result::type(std::declval<typename Accessor::reference>()) }
+                -> std::floating_point;
+        };
+
     [[no_unique_address]] Accessor base;
 
     constexpr explicit read_only_accessor(const Accessor &a) : base(a) {}
@@ -96,23 +139,10 @@ template <typename Accessor> struct read_only_accessor {
         : base(a.base) {}
 
     constexpr reference access(data_handle_type p, std::size_t i) const {
-        // A wider arithmetic return type can need narrowing even for a
-        // read. Keep representable tiny values and reject invalid integer
-        // conversions before they reach the kernel or its alias snapshot.
-        using source = std::remove_cvref_t<typename Accessor::reference>;
-        if constexpr (std::floating_point<source> &&
-                      std::is_arithmetic_v<reference> &&
-                      !std::same_as<source, reference>) {
-            const auto value = base.access(p, i);
-            if constexpr (std::same_as<reference, bool>)
-                return truth(value);
-            else if constexpr (std::integral<reference>)
-                return checked_integer_cast<reference>(value);
-            else
-                return fp_cast<reference>(value);
-        } else {
+        if constexpr (std::is_reference_v<reference>)
             return base.access(p, i);
-        }
+        else
+            return declared_value<reference>(base.access(p, i));
     }
 
     constexpr auto offset(data_handle_type p, std::size_t i) const {
@@ -120,15 +150,25 @@ template <typename Accessor> struct read_only_accessor {
     }
 };
 
-} // namespace detail
+template <class V>
+concept checked_integer_input = requires {
+    requires V::accessor_type::checks_integer;
+};
 
-constexpr auto detail::to_const_mdspan_fn::operator()(auto &&in) const {
+// Public borrowed views and arbitrary batch callbacks retain the reference
+// type of an already const view. Built-ins normalize proxies and wider reads
+// before promotion or overlap staging, but only on a selected access.
+template <bool Kernel = false>
+[[nodiscard]] constexpr auto const_view(auto &&in) {
     const auto view = to_mdspan(std::forward<decltype(in)>(in));
     using view_t = std::remove_cvref_t<decltype(view)>;
     using element_t = typename view_t::element_type;
     using accessor_t = typename view_t::accessor_type;
 
-    if constexpr (std::is_const_v<element_t>) {
+    using source_t = std::remove_cvref_t<typename view_t::reference>;
+    if constexpr (std::is_const_v<element_t> &&
+                  (!Kernel || !arithmetic_c<element_t> ||
+                   std::same_as<source_t, typename view_t::value_type>)) {
         return view;
 
     } else {
@@ -142,6 +182,12 @@ constexpr auto detail::to_const_mdspan_fn::operator()(auto &&in) const {
             view.data_handle(), view.mapping(),
             const_accessor_t{view.accessor()}};
     }
+}
+
+} // namespace detail
+
+constexpr auto detail::to_const_mdspan_fn::operator()(auto &&in) const {
+    return detail::const_view<true>(std::forward<decltype(in)>(in));
 }
 
 // Arithmetic kernels write through a real mutable reference. A read-by-value

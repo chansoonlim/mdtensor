@@ -55,7 +55,8 @@ template <binary_float T> constexpr bool fp_negative(T x) noexcept {
 
 // Test the stored magnitude. Hardware comparison to zero can erase the
 // distinction between zero and a nonzero subnormal mask under DAZ.
-template <class T> constexpr bool truth(const T &x) noexcept {
+template <class T>
+constexpr bool truth(const T &x) noexcept(noexcept(static_cast<bool>(x))) {
     if constexpr (binary_float<T>)
         return fp_magnitude(x) != 0;
     else
@@ -94,8 +95,10 @@ constexpr T fp_from_units(F units, bool negative, Residual residual = {}) noexce
 // Widen the significand before converting a tiny input. Conversely, count
 // units in the wider format before narrowing into the subnormal range.
 template <typename To, typename From>
-constexpr To fp_cast(From x) noexcept {
-    if constexpr (std::floating_point<To> && std::floating_point<From>) {
+constexpr To fp_cast(From x) noexcept(noexcept(static_cast<To>(x))) {
+    if constexpr (std::same_as<To, bool>) {
+        return truth(x);
+    } else if constexpr (std::floating_point<To> && std::floating_point<From>) {
         using src = std::numeric_limits<From>;
         using dst = std::numeric_limits<To>;
         if constexpr (binary_float<From> &&
@@ -115,6 +118,13 @@ constexpr To fp_cast(From x) noexcept {
         }
     }
     return static_cast<To>(x);
+}
+
+// A wider destination changes storage only. A plain implicit conversion
+// can discard a correctly rounded subnormal result when DAZ is enabled.
+template <typename To, typename From>
+constexpr void store_result(To &out, From value) noexcept {
+    out = fp_cast<std::remove_cv_t<To>>(value);
 }
 
 // A 64-bit exponent shift makes even the smallest binary64 subnormal

@@ -14,6 +14,7 @@
 
 #include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
+#include "../math/detail/tiny_ratio.hpp"
 
 namespace mdtensor {
 namespace detail {
@@ -23,18 +24,20 @@ namespace detail {
 template <typename Result, std::floating_point F>
 [[nodiscard]] constexpr Result linspace_cast(F x) {
     if constexpr (core::floating_c<Result>) {
-        return x;
+        return core::detail::fp_cast<Result>(x);
     } else if constexpr (core::bool_c<Result>) {
-        return core::checked_integer_cast<bool>(x);
+        if (!core::is_finite_value(x))
+            throw std::invalid_argument("linspace sample outside dtype");
+        return core::detail::truth(x);
     } else {
         if constexpr (std::is_unsigned_v<Result>) {
-            if (x < 0) {
+            if (core::cmp_less(x, F{0})) {
                 // Convert the floored signed integer modulo the output width.
                 return static_cast<Result>(linspace_cast<std::intmax_t>(x));
             }
         }
         auto value = core::checked_integer_cast<Result>(x);
-        if (x < static_cast<F>(value)) {
+        if (core::cmp_less(x, static_cast<F>(value))) {
             if (value == std::numeric_limits<Result>::lowest()) {
                 throw std::invalid_argument("linspace sample outside dtype");
             }
@@ -72,7 +75,7 @@ template <std::floating_point F>
     if (std::is_constant_evaluated() && linspace_delta_overflows(first, last)) {
         return last < first ? -limits::infinity() : limits::infinity();
     }
-    return last - first;
+    return core::detail::fp_sum(last, -first);
 }
 
 // A rounded reciprocal can move a sample across an integer boundary or
@@ -80,6 +83,10 @@ template <std::floating_point F>
 template <std::floating_point F>
 [[nodiscard]] constexpr F linspace_ratio(F value, F divisor) {
     if (!std::is_constant_evaluated()) {
+        if constexpr (core::detail::binary_float<F>) {
+            if (core::detail::tiny_ratio_possible(value, divisor))
+                return core::detail::tiny_ratio(value, divisor);
+        }
         const volatile F denom = divisor;
         const volatile F ratio = value / denom;
         return ratio;
@@ -88,8 +95,8 @@ template <std::floating_point F>
 }
 
 template <typename Result, std::floating_point F, typename Index>
-[[nodiscard]] constexpr auto linspace_samples(F first, F last, Index num,
-                                              bool endpoint, bool scale_index) {
+constexpr void with_linspace_samples(F first, F last, Index num, bool endpoint,
+                                     bool scale_index, auto run) {
     const Index intervals = endpoint ? num - 1 : num;
     // NumPy evaluates start + 0 * step even for a single sample. Preserve
     // its zero sign and handle nonfinite offsets without evaluating 0 * inf.
@@ -98,7 +105,23 @@ template <typename Result, std::floating_point F, typename Index>
     const F divisor = num == 1 ? F{1} : static_cast<F>(intervals);
     const F step = finite ? linspace_ratio(delta, divisor) : F{0};
 
-    return [=](Index i) {
+    // Outside this range cancellation cannot produce a subnormal sum
+    // and the smallest nonzero index fraction is at least 2^-64.
+    const bool protect = [&] {
+        if constexpr (core::detail::binary_float<F>) {
+            constexpr F limit = std::numeric_limits<F>::min() * F{0x1p64};
+            const auto tiny = [](F x) {
+                return core::detail::truth(x) &&
+                       core::detail::fp_magnitude(x) <
+                           core::detail::fp_magnitude(limit);
+            };
+            return tiny(first) || tiny(delta);
+        }
+        return false;
+    }();
+    const bool scaled = scale_index || !core::detail::truth(step);
+
+    const auto sample = [=](Index i, bool preserve) {
         if (i != 0 && i == intervals) {
             return linspace_cast<Result>(last);
         }
@@ -108,12 +131,10 @@ template <typename Result, std::floating_point F, typename Index>
         }
 
         const F index = static_cast<F>(i);
-        const F offset = [&] {
-            if (!scale_index && step != 0) {
-                return index * step;
-            }
-            return linspace_ratio(index, divisor) * delta;
-        }();
+        const F factor = scaled ? linspace_ratio(index, divisor) : index;
+        const F width = scaled ? delta : step;
+        const F offset = preserve ? core::detail::fp_product(factor, width)
+                                  : factor * width;
 
         // Match NumPy's separate multiply and add for every dtype. Fusing
         // them can make a symmetric midpoint nonzero even before flooring.
@@ -121,10 +142,18 @@ template <typename Result, std::floating_point F, typename Index>
             // GCC 14 may still contract a vectorized loop through
             // __builtin_assoc_barrier when targeting native FMA.
             const volatile F rounded = offset;
+            if (preserve)
+                return linspace_cast<Result>(
+                    core::detail::fp_sum(first, static_cast<F>(rounded)));
             return linspace_cast<Result>(first + rounded);
         }
         return linspace_cast<Result>(first + offset);
     };
+    // Select once per line so ordinary samples execute a straight loop.
+    if (protect)
+        run([&](Index i) { return sample(i, true); });
+    else
+        run([&](Index i) { return sample(i, false); });
 }
 
 } // namespace detail
@@ -185,7 +214,9 @@ template <std::int64_t axis = 0, typename dtype = void,
     // Keep ordinary interpolation in the endpoint type, even for wider
     // results. Check the difference before evaluating it in a narrow type
     // so that overflowing finite intervals also work in constant evaluation.
-    const auto with_precision = [](calc_t a, calc_t b, auto run) {
+    const auto with_precision = [](auto start, auto stop, auto run) {
+        const auto a = core::detail::fp_cast<calc_t>(start);
+        const auto b = core::detail::fp_cast<calc_t>(stop);
         if constexpr (std::numeric_limits<result_t>::max_exponent >
                       std::numeric_limits<calc_t>::max_exponent) {
             if (core::is_finite_value(a) && core::is_finite_value(b) &&
@@ -196,60 +227,67 @@ template <std::int64_t axis = 0, typename dtype = void,
         return run(a, b);
     };
 
-    // NumPy scales the index first for the entire broadcast if *any*
-    // step is zero. This changes rounding in other columns too. Inspect
-    // the endpoint pairs without materializing a difference or step array.
-    bool scale_index = false;
-    if constexpr (rank > 0) {
-        const auto intervals = endpoint ? num - 1 : num;
-        if (intervals > 1) {
-            scale_index = !core::batch_while(
-                [=](calc_t a, calc_t b) {
-                    return with_precision(a, b, [=](auto lo, auto hi) {
-                        const auto delta = detail::linspace_delta(lo, hi);
-                        const auto n = static_cast<decltype(lo)>(intervals);
-                        return !core::is_finite_value(delta) ||
-                               detail::linspace_ratio(delta, n) != 0;
+    const auto generate = [&](const auto &first_view, const auto &last_view) {
+        // NumPy scales the index first for the entire broadcast if *any*
+        // step is zero. This changes rounding in other columns too. Inspect
+        // the endpoint pairs without materializing a difference or step array.
+        bool scale_index = false;
+        if constexpr (rank > 0) {
+            const auto intervals = endpoint ? num - 1 : num;
+            if (intervals > 1) {
+                scale_index = !core::batch_while(
+                    [=](auto a, auto b) {
+                        return with_precision(a, b, [=](auto lo, auto hi) {
+                            const auto delta = detail::linspace_delta(lo, hi);
+                            const auto n = static_cast<decltype(lo)>(intervals);
+                            return !core::is_finite_value(delta) ||
+                                   core::detail::truth(
+                                       detail::linspace_ratio(delta, n));
+                        });
+                    },
+                    first_view, last_view);
+            }
+        }
+
+        const auto with_samples = [=](auto a, auto b, auto run) {
+            with_precision(a, b, [&](auto lo, auto hi) {
+                detail::with_linspace_samples<result_t>(
+                    lo, hi, num, endpoint, scale_index, run);
+            });
+        };
+        if constexpr (core::integral_c<result_t>) {
+            // The interpolated sequence is monotone. Check its extremes and any
+            // explicit endpoint before the first write or parallel dispatch.
+            core::batch(
+                [&](auto a, auto b) {
+                    with_samples(a, b, [&](auto sample) {
+                        static_cast<void>(sample(0));
+                        static_cast<void>(sample(num - 1));
+                        if (endpoint && num > 2)
+                            static_cast<void>(sample(num - 2));
                     });
                 },
-                start_mds, stop_mds);
+                std::integer_sequence<bool, true, true>{}, first_view,
+                last_view);
         }
-    }
 
-    const auto samples = [=](auto a, auto b) {
-        return detail::linspace_samples<result_t>(a, b, num, endpoint,
-                                                  scale_index);
-    };
-    if constexpr (core::integral_c<result_t>) {
-        // The interpolated sequence is monotone. Check its extremes and any
-        // explicit endpoint before the first write or parallel dispatch.
-        core::batch(
-            [&](calc_t a, calc_t b) {
-                const auto sample = samples(a, b);
-                static_cast<void>(sample(0));
-                static_cast<void>(sample(num - 1));
-                if (endpoint && num > 2) {
-                    static_cast<void>(sample(num - 2));
-                }
+        constexpr auto policy = core::alias_mode_v<out_t>;
+        core::batch<backend, policy>(
+            [=](auto a, auto b, const auto &line) {
+                with_samples(a, b, [&](auto sample) {
+                    using line_t = std::remove_cvref_t<decltype(line)>;
+                    using index_t = typename line_t::index_type;
+                    using dst_t = typename line_t::value_type;
+                    for (index_t i = 0; i < line.extent(0); ++i) {
+                        line(i) = core::detail::fp_cast<dst_t>(sample(i));
+                    }
+                });
             },
-            std::integer_sequence<bool, true, true>{}, start_mds, stop_mds);
-    }
-
-    constexpr auto policy = core::alias_mode_v<out_t>;
-    core::batch<backend, policy>(
-        [=](calc_t a, calc_t b, const auto &line) {
-            with_precision(a, b, [&](auto lo, auto hi) {
-                const auto sample = samples(lo, hi);
-                using line_t = std::remove_cvref_t<decltype(line)>;
-                using index_t = typename line_t::index_type;
-                for (index_t i = 0; i < line.extent(0); ++i) {
-                    line(i) = sample(i);
-                }
-            });
-        },
-        std::index_sequence<0, 0, 1>{},
-        std::integer_sequence<bool, true, true, false>{}, start_mds, stop_mds,
-        lines);
+            std::index_sequence<0, 0, 1>{},
+            std::integer_sequence<bool, true, true, false>{}, first_view,
+            last_view, lines);
+    };
+    core::detail::with_stable_inputs(start_mds, stop_mds, generate);
 
     return out_md;
 }

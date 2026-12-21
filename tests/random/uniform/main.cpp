@@ -159,3 +159,57 @@ TEST(Uniform, ValidateDestinationBeforeReadingIntervals) {
     EXPECT_MD_EQ(reals, 2.);
     EXPECT_MD_EQ(integers, 0);
 }
+
+TEST(Uniform, PreserveTinyRanges) {
+    const auto check = []<class T>() {
+        using Engine = md::random::generator::SplitMix64;
+        constexpr auto seed = md::random::seed_t{31};
+        constexpr T t = std::numeric_limits<T>::min();
+        const volatile T a = t;
+        const auto regular = md::random::uniform<T, Engine>(
+            16, T{1}, T{2}, std::nullopt, seed);
+        const auto tiny = md::random::uniform<T, Engine>(
+            16, T(a), 2 * a, std::nullopt, seed);
+        for (int i = 0; i < 16; ++i)
+            EXPECT_EQ(tiny(i) / t, regular(i));
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
+}
+
+namespace {
+struct OnceReader {
+    using element_type = const int;
+    using reference = int;
+    using data_handle_type = const int *;
+    using offset_policy = OnceReader;
+    data_handle_type base;
+    int *reads;
+    int access(data_handle_type p, std::size_t i) const {
+        if (++reads[p + i - base] != 1)
+            throw std::runtime_error("Repeated bound read");
+        return p[i];
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(Uniform, ReuseValidatedBounds) {
+    using E = md::extents<std::size_t, 2>;
+    using L = md::core::stdex::layout_right;
+    int bounds[]{1, 1}, reads[2]{};
+    const md::mdspan<const int, E, L, OnceReader> hi(
+        bounds, L::mapping<E>{}, OnceReader{bounds, reads});
+    md::tensor<double, E> out{{9, 9}};
+    static_cast<void>(md::random::uniform(E{}, 1, hi, md::noalias(out)));
+    EXPECT_MD_EQ(out, 1.);
+    EXPECT_EQ(reads[0], 1);
+    EXPECT_EQ(reads[1], 1);
+    reads[0] = reads[1] = 0;
+    const auto ints = md::random::randint(md::dims<2>{2, 1}, 0, hi);
+    EXPECT_MD_EQ(ints, 0);
+    EXPECT_EQ(reads[0], 1);
+    EXPECT_EQ(reads[1], 1);
+}

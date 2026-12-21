@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -53,6 +54,36 @@ constexpr bool interleaved() {
                     md::submdspan(dst, md::full_extent, 1));
     return dst(0, 0) == 11 && dst(0, 1) == -1 && dst(2, 0) == 13 &&
            dst(2, 1) == -3;
+}
+
+TEST(CoreAlias, TaggedAssignmentChecksBeforeWriting) {
+    // Match the portable truncation and modulo policy of copyto<int8_t>.
+    static_assert([] {
+        using E = md::dims<1>;
+        double data[]{1.5, -129., 200.25};
+        std::int8_t values[3]{};
+        const md::mdspan<double, E> src(data, 3);
+        const md::mdspan<std::int8_t, E> dst(values, 3);
+        md::always_copy(dst) = src;
+        return values[0] == 1 && values[1] == 127 && values[2] == -56;
+    }());
+    md::tensor<double, Shape> source{{1.5, -129., 200.25}};
+    md::tensor<std::int8_t, Shape> out{};
+    const auto check = [&](auto dst) {
+        source(2) = 200.25;
+        dst = source;
+        EXPECT_MD_EQ(out, (decltype(out){{1, 127, -56}}));
+        for (const double v : {std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity()}) {
+            md::fill(out, 9);
+            source(2) = v;
+            EXPECT_THROW(dst = source, std::invalid_argument);
+            EXPECT_MD_EQ(out, 9);
+        }
+    };
+    check(md::noalias(out));
+    check(md::always_copy(out));
+    check(md::with_alias_mode<md::AliasMode::AUTO>(out));
 }
 
 TEST(CoreAlias, DisjointColumnsAreAllowed) {

@@ -18,6 +18,7 @@
 
 #include "../../core/base/floating.hpp"
 #include "../../core/core.hpp"
+#include "../../math/detail/tiny_ratio.hpp"
 
 namespace mdtensor::linalg::detail {
 
@@ -101,24 +102,43 @@ template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
 }
 
-// Partial pivoting guarantees |entry| <= |pivot|. A subnormal pivot
-// can therefore be scaled together with the numerator. Otherwise raise
-// small numerators before division to preserve a subnormal multiplier.
+// Partial pivoting guarantees |entry| <= |pivot|. Use the same quotient
+// residual as divide() at the half-unit boundary. Rounding a scaled
+// quotient and then scaling back can round a subnormal twice.
 template <core::detail::binary_float T>
 inline T lu_multiplier(T entry, T pivot) {
     using core::detail::scale_up_64;
-    if (core::detail::subnormal(pivot))
+    if (core::detail::tiny_ratio_possible(entry, pivot))
+        return core::detail::tiny_ratio(entry, pivot);
+    if (core::detail::subnormal(pivot) || core::detail::subnormal(entry))
         return scale_up_64(entry) / scale_up_64(pivot);
-    const bool raise = std::abs(entry) <= T{4};
-    if (raise)
-        entry = scale_up_64(entry);
     // A shared reciprocal of a large pivot could itself flush to zero.
     if (std::abs(pivot) >= T{1} / std::numeric_limits<T>::min()) {
         entry = std::copysign(entry * T{0.125}, entry);
         pivot *= T{0.125};
     }
-    const T ratio = entry / pivot;
-    return raise ? core::detail::scale_down_64(ratio) : ratio;
+    return entry / pivot;
+}
+
+// Near cancellation a fused update can expose the low half of the
+// product. Shift both terms together so that even this difference remains
+// normal. Keep separate rounding for an already subnormal product.
+template <core::detail::binary_float T>
+inline T lu_update(T value, T q, T row) {
+    using core::detail::fp_magnitude;
+    using core::detail::scale_up_64;
+    using limits = std::numeric_limits<T>;
+    const T term = core::detail::fp_product(q, row);
+    constexpr auto upper = core::detail::fp_uint<T>{2 * limits::digits + 2}
+                           << (limits::digits - 1);
+    if (fp_magnitude(term) >= fp_magnitude(limits::min()) &&
+        fp_magnitude(term) < upper && fp_magnitude(value) < upper) {
+        const T a = scale_up_64(value);
+        const T r = core::detail::subnormal(row) ? a - q * scale_up_64(row)
+                                                 : a - scale_up_64(q) * row;
+        return core::detail::scale_down_64(r);
+    }
+    return core::detail::fp_sum(value, -term);
 }
 
 // Partial pivoting with L below the diagonal and U on and above it.
@@ -127,10 +147,10 @@ inline T lu_multiplier(T entry, T pivot) {
 // An optional column permutation enables complete pivoting on retry.
 // Solvers can request a range check for the products used in elimination.
 // Public LU only needs the factors in the requested storage type.
-template <bool CheckRange = false, bool Protect = false, typename Score,
+template <bool CheckRange = false, bool Screen = false, typename Score,
           typename Columns = std::nullptr_t>
 constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
-                         Columns *columns = nullptr) {
+                         Columns *columns = nullptr, bool protect = false) {
 #if defined(__clang__) && __clang_major__ >= 12
     // A shared reciprocal rounds 3/5 upwards under fast-math, changing
     // cancellation during substitution. Preserve the division here.
@@ -143,8 +163,13 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
     for (index_t i = 0; i < std::min(m, n); ++i) {
         index_t pivot = i;
         auto best = score(i, i);
+        [[maybe_unused]] auto column_min = best;
         for (index_t j = i + 1; j < m; ++j) {
             const auto candidate = score(j, i);
+            if constexpr (Screen) {
+                if (candidate && (!column_min || candidate < column_min))
+                    column_min = candidate;
+            }
             if (candidate > best) {
                 best = candidate;
                 pivot = j;
@@ -175,9 +200,43 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
             }
             std::swap(rows(i), rows(pivot));
         }
-        if constexpr (Protect) {
-            if (!core::detail::truth(lu(i, i)))
+        if constexpr (Screen) {
+            if (!best)
                 continue;
+            // Schur updates can introduce scales absent from the input.
+            // Bound all multipliers and products by the least nonzero
+            // column and row entries. Keep two significands of headroom
+            // for cancellation in a fused update. Once tiny entries can
+            // exist, even a zero update must preserve them.
+            if (!protect) {
+                using limits = std::numeric_limits<value_t>;
+                auto row = core::detail::fp_magnitude(value_t{1});
+                for (index_t k = i + 1; k < n; ++k) {
+                    const auto bits = score(i, k);
+                    if (bits && bits < row)
+                        row = bits;
+                }
+                const auto exponent = [](auto bits) {
+                    return static_cast<int>(bits >> (limits::digits - 1));
+                };
+                // floor(log2(entry/pivot)) >= e(entry) - e(pivot) - 1.
+                // The column and pivot biases cancel. A biased exponent
+                // of one is the smallest normal exponent.
+                const auto low = exponent(column_min) - exponent(best) - 1;
+                protect = low + exponent(row) <= 2 * limits::digits ||
+                          best >= core::detail::fp_magnitude(
+                                      value_t{1} / limits::min());
+            }
+            if (protect) {
+                for (index_t j = i + 1; j < m; ++j) {
+                    const auto q = lu_multiplier(lu(j, i), lu(i, i));
+                    lu(j, i) = q;
+                    for (index_t k = i + 1; k < n; ++k) {
+                        lu(j, k) = lu_update(lu(j, k), q, lu(i, k));
+                    }
+                }
+                continue;
+            }
         } else if (lu(i, i) == 0) {
             continue;
         }
@@ -197,18 +256,6 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
         }
         for (index_t j = i + 1; j < m; ++j) {
             const auto entry = lu(j, i);
-            if constexpr (Protect) {
-                // A subnormal multiplier, product or updated pivot may
-                // contribute to a later normal entry. Preserve each one
-                // in the requested dtype without changing the FP mode.
-                const auto q = lu_multiplier(entry, lu(i, i));
-                lu(j, i) = q;
-                for (index_t k = i + 1; k < n; ++k) {
-                    const auto term = core::detail::fp_product(q, lu(i, k));
-                    lu(j, k) = core::detail::fp_sum(lu(j, k), -term);
-                }
-                continue;
-            }
             const auto multiplier = entry / lu(i, i);
             if constexpr (CheckRange) {
                 tiny |= entry != 0 && magnitude(multiplier) < threshold;
@@ -231,14 +278,7 @@ constexpr bool factor_lu(auto &lu, auto &rows) {
         // Public LU only. Solvers have their own rank and range checks.
         // Keep the ordinary elimination loop vectorizable.
         if (core::detail::protect_subnormals()) {
-            // A Schur product combines two factors and a divisor. Allow
-            // one third of the exponent range for each. A large pivot
-            // alone can produce a subnormal ratio.
             using limits = std::numeric_limits<T>;
-            using U = core::detail::fp_uint<T>;
-            constexpr auto unit = core::detail::fp_magnitude(T{1});
-            constexpr U span = U{(1 - limits::min_exponent) / 3}
-                               << (limits::digits - 1);
             const auto score = [&](auto i, auto j) {
                 return core::detail::fp_magnitude(lu(i, j));
             };
@@ -246,12 +286,15 @@ constexpr bool factor_lu(auto &lu, auto &rows) {
             for (I i = 0; i < lu.extent(0); ++i) {
                 for (I j = 0; j < lu.extent(1); ++j) {
                     const auto bits = score(i, j);
-                    risk |= bits && (bits < unit - span || bits > unit + span);
+                    risk |= bits != 0 &&
+                            bits < core::detail::fp_magnitude(limits::min());
                     finite &= bits <= core::detail::fp_magnitude(limits::max());
                 }
             }
-            if (risk && finite)
-                return factor_lu<false, true>(lu, rows, score);
+            if (finite) {
+                std::nullptr_t *columns = nullptr;
+                return factor_lu<false, true>(lu, rows, score, columns, risk);
+            }
         }
     }
     return factor_lu<CheckRange>(

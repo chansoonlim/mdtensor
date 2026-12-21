@@ -29,6 +29,8 @@
 #include "mdtensor/logic/less.hpp"
 #include "mdtensor/logic/equal.hpp"
 #include "mdtensor/logic/logical_not.hpp"
+#include "mdtensor/manipulation/copyto.hpp"
+#include "mdtensor/manipulation/flatten.hpp"
 #include "mdtensor/math/absolute.hpp"
 #include "mdtensor/math/add.hpp"
 #include "mdtensor/math/clip.hpp"
@@ -288,6 +290,68 @@ TEST(Elementwise, ArithmeticAndComparisonAcceptProxyReaders) {
     EXPECT_TRUE(md::array_equal(x, row));
     EXPECT_TRUE(md::allclose(x, row));
     EXPECT_TRUE(md::allclose(row, row, x, x));
+}
+
+struct FloatingProxy {
+    double value;
+    constexpr operator double() const { return value; }
+};
+
+TEST(Elementwise, NormalizeSelectedReadsBeforeIntegerNarrowing) {
+    const double values[]{3.75, 200.};
+    const auto proxy = read_as<std::int8_t, FloatingProxy>(values);
+    const auto wide = read_as<std::int8_t, double>(values);
+    const auto check = [&](const auto &input) {
+        using E = md::extents<std::size_t, 2>;
+        md::tensor<int, E> out{{9, 9}};
+        EXPECT_THROW(md::copyto(out, input), std::invalid_argument);
+        EXPECT_MD_EQ(out, 9);
+        EXPECT_THROW(md::copyto(md::noalias(out), input), std::invalid_argument);
+        EXPECT_MD_EQ(out, 9);
+        EXPECT_THROW(md::noalias(out) = input, std::invalid_argument);
+        EXPECT_MD_EQ(out, 9);
+        EXPECT_THROW(static_cast<void>(md::add(input, 1, md::noalias(out))),
+                     std::invalid_argument);
+        EXPECT_MD_EQ(out, 9);
+        EXPECT_THROW(static_cast<void>(md::flatten(input)),
+                     std::invalid_argument);
+        const md::tensor<bool, E> where{{true, false}};
+        md::copyto(out, input, where);
+        EXPECT_MD_EQ(out, (decltype(out){{3, 9}}));
+
+        using Layout = md::core::stdex::layout_right;
+        using Mask = md::mdspan<const int, E, Layout, CountingAccessor>;
+        std::size_t reads = 0;
+        const int choices[]{1, 0};
+        const Mask mask(choices, Layout::mapping<E>{}, CountingAccessor{&reads});
+        static_cast<void>(md::add(input, 1, md::noalias(out), mask));
+        EXPECT_EQ(reads, 2u);
+        EXPECT_MD_EQ(out, (decltype(out){{4, 9}}));
+    };
+    check(proxy);
+    check(wide);
+}
+
+TEST(Elementwise, VolatileReadsAreNotRepeatable) {
+    using E = md::extents<std::size_t, 3>;
+    using V = md::mdspan<volatile double, E>;
+    static_assert(!md::core::detail::direct_view<V>);
+    static_assert(!can_tag<V>);
+    volatile double data[]{200.25, 0., -3.5};
+    const V input(data, E{});
+    md::tensor<std::int8_t, E> out{};
+    md::copyto<std::int8_t>(out, input);
+    EXPECT_MD_EQ(out, (decltype(out){{-56, 0, -3}}));
+    md::noalias(out) = input;
+    EXPECT_MD_EQ(out, (decltype(out){{-56, 0, -3}}));
+}
+
+TEST(Elementwise, UserCallbackKeepsConstProxyType) {
+    const double values[]{3.75};
+    const auto proxy = read_as<int, FloatingProxy>(values);
+    double observed = 0;
+    md::core::batch([&](FloatingProxy p) { observed = p.value; }, proxy);
+    EXPECT_EQ(observed, 3.75);
 }
 
 TEST(Elementwise, FalseMaskDoesNotReadRankZero) {

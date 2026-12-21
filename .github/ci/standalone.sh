@@ -5,6 +5,9 @@ mdspan=${1:?Pass the Kokkos mdspan include directory}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# Check benchmark aggregation on the host without timing a shared runner.
+python3 -B -m unittest discover -s benchmarks -p test_compare.py
+
 first_block() {
     awk -v lang="$1" '$0 == "```" lang { body = 1; next }
         body && $0 == "```" { exit }

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -115,12 +116,38 @@ template <core::floating_c T>
 
 namespace ufunc {
 
+template <bool protect = true>
 constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
                              auto &&atol, const bool equal_nan) {
     using ref_t = mdtensor::detail::close_reference_t<decltype(in2)>;
     using diff_t = core::promote_type_t<decltype(in1), ref_t>;
     using scale_t = core::promote_type_t<decltype(rtol), ref_t>;
     using tol_t = core::promote_type_t<decltype(atol), scale_t>;
+
+    // Gradual underflow is selected once for a whole worker or SIMD
+    // loop. Keep all three NumPy rounding points in their own dtypes.
+    if constexpr (!protect) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const diff_t x = static_cast<diff_t>(in1);
+        const ref_t y = static_cast<ref_t>(in2);
+        if (x == y || !std::isfinite(y)) {
+            out = x == y || (equal_nan && std::isnan(x) && std::isnan(y));
+            return;
+        }
+        const diff_t distance = std::abs(x - static_cast<diff_t>(y));
+        const scale_t product =
+            static_cast<scale_t>(rtol) * static_cast<scale_t>(std::abs(y));
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+        const auto scaled = __builtin_assoc_barrier(product);
+#else
+        const auto scaled = product;
+#endif
+        const tol_t bound = static_cast<tol_t>(atol) + static_cast<tol_t>(scaled);
+        out = distance <= bound;
+        return;
+    }
 
     const auto x = core::detail::fp_cast<diff_t>(in1);
     const auto y = core::detail::fp_cast<ref_t>(in2);
@@ -175,18 +202,17 @@ isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
 {
     const auto run = [&](const auto &x, const auto &y, const auto &r,
                          const auto &a) {
-        auto out_md = core::resolve_broadcasted_output<bool>(
-            core::forward_output<out_t>(out), core::extents<std::uint8_t>{}, x,
-            y, r, a, out);
-
-        core::elementwise_batch<backend, core::alias_mode_v<out_t, mode>>(
-            [equal_nan](auto &&...elems) {
-                ufunc::isclose_ufunc(std::forward<decltype(elems)>(elems)...,
-                                     equal_nan);
-            },
-            std::integer_sequence<bool, true, true, false, true, true>{}, x, y,
-            out_md, r, a);
-        return out_md;
+        using ref_t = detail::close_reference_t<
+            typename std::remove_cvref_t<decltype(y)>::value_type>;
+        const auto op = [equal_nan]<bool protect>(
+                            const auto &left, const auto &right,
+                            const auto &rt, const auto &at, auto &dst,
+                            const auto &) {
+            ufunc::isclose_ufunc<protect>(left, right, dst, rt, at, equal_nan);
+        };
+        return core::detail::apply_elementwise<bool, backend, mode>(
+            core::detail::arithmetic_kernel<ref_t>(op),
+            std::forward<out_t>(out), std::nullopt, x, y, r, a);
     };
     return detail::with_close_inputs(in1, in2, rtol, atol, run);
 }

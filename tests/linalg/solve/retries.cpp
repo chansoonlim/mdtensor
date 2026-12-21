@@ -405,11 +405,12 @@ TEST(SolveRetries, TailsStraddleThreshold) {
 }
 
 TEST(SolveRetries, ScaledNeighbourColumns) {
-    // diag(3 R T C, [[1,1],[1,1-h]]), T = tridiag(1, 17/8, 1).
+    // diag(3 R T C, [[1,1],[1,1-h]]), T = tridiag(1,d,1).
     // Adjacent column scales can jointly defeat diagonal dominance.
     // Rescale the equations and permute rows and columns separately.
     constexpr int m = 62, n = m + 2;
-    for (int shift : {0, 5}) {
+    const auto run = [&](int shift, float d) {
+        SCOPED_TRACE(::testing::Message() << "d=" << d << " shift=" << shift);
         const auto row = [=](int i) { return (i + shift) % n; };
         const auto col = [=](int i) { return (3 * i + shift) % n; };
         for (float r : {.75f, .5f, .25f}) {
@@ -423,7 +424,7 @@ TEST(SolveRetries, ScaledNeighbourColumns) {
             for (int i = 0; i < m; ++i) {
                 const auto scale = shift && i % 2 == 0 ? .5f : 1.f;
                 for (int j = 0; j < m; ++j) {
-                    const auto t = i == j ? 2.125f : i + 1 == j || j + 1 == i;
+                    const auto t = i == j ? d : i + 1 == j || j + 1 == i;
                     a(row(i), col(j)) = 3 * scale * t * weight(j);
                 }
             }
@@ -435,7 +436,11 @@ TEST(SolveRetries, ScaledNeighbourColumns) {
             }
             check(a, q, 3);
         }
-    }
+    };
+    // As d approaches 2, several weak rows must be rebalanced together.
+    for (float d : {2.125f, 2.03125f, 2.015625f, 2.f})
+        for (int shift : {0, 5})
+            run(shift, d);
 }
 
 TEST(SolveRetries, MixedPairAndSmallUniformComponents) {
@@ -475,11 +480,10 @@ TEST(SolveRetries, MixedRightHandSideAndStarInverse) {
     // Dense A and B have diagonal one and constant off-diagonals d and
     // b. Removing all but the first off-diagonal row and column of A
     // gives a star whose inverse has normal tails of orders d and d^2.
-    constexpr auto check_system = []<int n>(bool star) {
+    constexpr auto check_system = []<int n>(bool star, double d, double b) {
         using E = md::extents<std::size_t, n, n>;
-        constexpr double d = 0x1p-24, b = 0x1p-27;
-        constexpr double denom = 1 - (n - 1) * d * d;
-        constexpr double tail = (b - d) / ((1 - d) * (1 + (n - 1) * d));
+        const double denom = 1 - (n - 1) * d * d;
+        const double tail = (b - d) / ((1 - d) * (1 + (n - 1) * d));
         md::tensor<float, E> a{}, rhs{};
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j) {
@@ -502,12 +506,26 @@ TEST(SolveRetries, MixedRightHandSideAndStarInverse) {
             }
         return true;
     };
-    static_assert(check_system.operator()<20>(false));
-    static_assert(check_system.operator()<20>(true));
-    for (bool star : {false, true}) {
+    static_assert(check_system.operator()<20>(false, 0x1p-24, 0x1p-27));
+    static_assert(check_system.operator()<20>(true, 0x1p-24, 0x1p-27));
+    // The RHS alone is mixed. Stay within the default constexpr budget.
+    static_assert(check_system.operator()<20>(false, 0x1p-23, 0x1p-24));
+    const auto run = [&](bool star, double d, double b) {
         counts = {};
-        EXPECT_TRUE(check_system.operator()<64>(star));
+        EXPECT_TRUE(check_system.operator()<64>(star, d, b));
         EXPECT_EQ(counts.primes, 0);
+    };
+    run(true, 0x1p-24, 0x1p-27);
+    run(false, 0x1p-24, 0x1p-27);
+    run(false, 0x1p-23, 0x1p-24);
+    run(false, 0x1p-24, 0x1p-26);
+    // At order 32 and d = 2^-26, the relative distance of the tail
+    // to a rounding midpoint is only 3.42 guard units. Even half that
+    // gap cannot cover the row guard. Keep the exact fallback.
+    for (double b : {0., 0x1p-27}) {
+        counts = {};
+        EXPECT_TRUE(check_system.operator()<32>(false, 0x1p-26, b));
+        EXPECT_GT(counts.primes, 0);
     }
 }
 

@@ -32,7 +32,9 @@ any(auto &&in, std::integer_sequence<axes_t, axes...> dims,
 
     static_cast<void>(core::broadcast_to(where_mds, in_mds.extents()));
 
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    constexpr auto policy = core::detail::checked_input_policy<
+        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        decltype(in_mds), decltype(where_mds)>;
     if constexpr (sizeof...(axes) == 0 && !keepdims &&
                   core::nullopt_t_c<out_t>) {
         return !core::masked_batch_while<policy>(

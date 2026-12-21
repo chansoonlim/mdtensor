@@ -124,8 +124,10 @@ constexpr void copy_values(const Dst &dst_mds, const Src &src_mds,
         core::detail::with_safe_ios<true, stage, true>(roles{}, run, dst_mds,
                                                       in, mask);
     } else {
-        core::elementwise_batch<backend, policy, true>(copy, roles{}, dst_mds,
-                                                      in, mask);
+        constexpr auto stage =
+            core::detail::checked_input_policy<policy, Fresh, decltype(in), Mask>;
+        core::elementwise_batch<backend, stage, true>(copy, roles{}, dst_mds,
+                                                     in, mask);
     }
 }
 

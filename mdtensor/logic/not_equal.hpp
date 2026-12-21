@@ -45,7 +45,9 @@ not_equal(const core::arithmetic_tensor_c auto &in1,
     requires core::ufunc_output_c<out_t, bool>
 {
     return core::detail::apply_elementwise<bool, backend, mode>(
-        [](auto &&...elems) { ufunc::not_equal_ufunc(elems...); },
+        core::detail::comparison_kernel<decltype(in1), decltype(in2)>(
+            [](auto &&...elems) { ufunc::not_equal_ufunc(elems...); },
+            std::not_equal_to<>{}),
         std::forward<out_t>(out), where, in1, in2);
 }
 

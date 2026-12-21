@@ -18,6 +18,7 @@
 #include <type_traits>
 
 #include "../../core/base/checked_cast.hpp"
+#include "../../core/base/floating.hpp"
 #include "../../math/detail/scalar_sqrt.hpp"
 #include "contract.hpp"
 #include "exact_float_block.hpp"
@@ -93,6 +94,25 @@ substitute(const auto &lu, auto &rows) {
         }
         if constexpr (Check) {
             using limits = std::numeric_limits<double>;
+            // A flushed product can still change the low bits of a
+            // nonzero normal sum. Re-evaluate just this triangular
+            // update, including the original RHS, with one rounding.
+            if constexpr (std::same_as<decltype(value), double>) {
+                constexpr double low = limits::min() / limits::epsilon();
+                if (first != last && value != 0 && magnitude(value) < low * n &&
+                    core::detail::protect_subnormals()) {
+                    const auto len = static_cast<std::size_t>(last - first);
+                    value = retry_product<double>(
+                        len + 1,
+                        [&](auto j) {
+                            return j == len ? rows(i).value : -lu(i, first + j);
+                        },
+                        [&](auto j) {
+                            return j == len ? 1. : rows(first + j).value;
+                        },
+                        value);
+                }
+            }
             if (peak == 0) {
                 // A structural zero needs no refinement. Nonzero factors
                 // whose products all vanished may still add to a subnormal.
@@ -281,6 +301,51 @@ constexpr bool certify_float_tail(const LU &lu, const auto &rows, auto &trial,
             trial(i).value *= scale;
         if (verify())
             return true;
+        // Probe a row of the inverse via U^T, L^T. If row/column
+        // signs make the inverse positive, the signs of this row
+        // align the contributions in every other row too. One more
+        // substitution then estimates the absolute inverse applied
+        // to row-wise roundoff scales. This can certify permuted,
+        // scaled tridiagonal blocks even at weak dominance.
+        for (index_t i = 0; i < n; ++i) {
+            double v = i == 0 ? 1 : 0;
+            for (index_t j = 0; j < i; ++j)
+                v -= lu(j, i) * trial(j).value;
+            trial(i).value = v / lu(i, i);
+        }
+        for (index_t k = n; k > 0; --k) {
+            auto &v = trial(k - 1).value;
+            for (index_t j = k; j < n; ++j)
+                v -= lu(j, k - 1) * trial(j).value;
+        }
+        for (index_t i = 0; i < n; ++i) {
+            double mass = magnitude(right(i));
+            for (index_t j = 0; j < n; ++j) {
+                const double x = trial(j).bound;
+                mass += magnitude(entry(i, j) * x);
+            }
+            auto &v = trial(i).value;
+            v = (v < 0 ? -mass : mass) / rows(i).scale;
+        }
+        substitute(lu, trial);
+        // Reserve a quarter of the admissible half-gap for rounding.
+        // Only verify() can accept the candidate, regardless of signs.
+        scale = std::numeric_limits<double>::max();
+        for (index_t i = 0; i < n; ++i) {
+            const auto x = magnitude(static_cast<double>(trial(i).bound));
+            const auto w = magnitude(static_cast<double>(trial(i).value));
+            if (!(w > 0x1p-200 && w < 0x1p200)) {
+                scale = 0;
+                break;
+            }
+            scale = std::min(scale, (float_midpoint_gap(x) * 0.375) / w);
+        }
+        if (scale > 0) {
+            for (index_t i = 0; i < n; ++i)
+                trial(i).value *= scale;
+            if (verify())
+                return true;
+        }
         // Equilibrate absolute row sums. The largest share of each
         // column detects isolated scalings in dense blocks. Summing
         // the shares also accounts for multiple sparse neighbours.
@@ -1238,12 +1303,14 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
         // tail_cutoff(), retaining the unrounded solution in place.
         for (index_t j = 0; j < n; ++j) {
             const auto mag = magnitude(data[j].value);
-            double units = mag < hi ? 32 : 8;
+            // A narrow interval may not fit a large common margin.
+            // Keep headroom for the peak and its effect on each tail.
+            double units = mag < hi ? 12 : 4;
             if (mag < cutoff) {
                 const auto exponent = [](double v) {
                     return std::bit_cast<std::uint64_t>(v) >> 52;
                 };
-                units += 4 * (exponent(cutoff) - exponent(mag));
+                units += 2 * (exponent(cutoff) - exponent(mag));
             }
             data[j].weight = mag * (units * guard);
         }
@@ -2265,8 +2332,10 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
             const bool mixed_rhs = smallest <= float_roundoff * largest;
             bool mixed = mixed_rows != 0 || mixed_rhs;
             if constexpr (check && std::same_as<Calc, float> && !wide_rhs) {
-                if (mixed_rows && !growth && !sensitive && !tiny &&
-                    n > cap && certify_mixed(col))
+                // A mixed RHS alone can leave a normal tail. Certify
+                // against the original equations before rounding it.
+                if (mixed && !growth && !sensitive && !tiny && n > cap &&
+                    certify_mixed(col))
                     return true;
             }
             smallest = std::numeric_limits<T>::max();
@@ -2329,7 +2398,7 @@ try_solve_columns(const A &a, const X &x, const auto &rhs) {
                         if (correct_if_needed(col, require_exact))
                             return !growth || verify(col, factor);
                     }
-                    if (normal && !growth && !mixed_rhs) {
+                    if (normal && !growth) {
                         auto &trial = workspace();
                         if (certify_float_tail(
                                 lu, rows, trial,

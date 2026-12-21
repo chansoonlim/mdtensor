@@ -41,20 +41,24 @@ constexpr bool update_extreme(const auto &value, auto &best, bool ready,
         }
     }
 
-    const auto x = static_cast<Calc>(value);
-    if (!ready) {
-        best = x;
-    } else if constexpr (ignore_nan) {
-        // nanmin/nanmax retain the first equal value, including signed zero.
-        if (is_nan(best) || (maximum ? x > static_cast<Calc>(best)
-                                     : x < static_cast<Calc>(best))) {
-            best = x;
+    auto x = core::detail::fp_cast<Calc>(value);
+    if (ready) {
+        const auto previous = core::detail::fp_cast<Calc>(best);
+        if constexpr (ignore_nan) {
+            // Retain the first tie, including signed zero. Compare stored
+            // values even when DAZ makes a subnormal compare equal to zero.
+            if (!is_nan(previous) &&
+                !(maximum ? core::cmp_greater(x, previous)
+                          : core::cmp_less(x, previous)))
+                return true;
+        } else if constexpr (maximum) {
+            ufunc::maximum_ufunc<Calc>(previous, x, x, std::nullopt);
+        } else {
+            ufunc::minimum_ufunc<Calc>(previous, x, x, std::nullopt);
         }
-    } else if constexpr (maximum) {
-        ufunc::maximum_ufunc<Calc>(best, x, best, std::nullopt);
-    } else {
-        ufunc::minimum_ufunc<Calc>(best, x, best, std::nullopt);
     }
+    using storage_t = std::remove_cvref_t<decltype(best)>;
+    best = core::detail::fp_cast<storage_t>(x);
     return true;
 }
 
@@ -81,8 +85,10 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
     using value_t = typename decltype(values)::value_type;
     using calc_t = core::calc_type_t<dtype, decltype(values)>;
     constexpr bool seeded = !core::nullopt_t_c<initial_t>;
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
-    validate_reduction<calc_t, ignore_nan>(values, mask, initial);
+    constexpr auto policy = core::detail::checked_input_policy<
+        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        decltype(values), decltype(mask),
+        decltype(core::to_const_mdspan(initial))>;
 
     // An empty reduced axis needs a seed, even if there are no output
     // elements. An empty batch of nonempty slices is fine.
@@ -95,10 +101,9 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
         }
     }
 
-    auto result = core::resolve_reduced_output<calc_t, keepdims>(
-        core::forward_output<out_t>(out), axes, core::extents<std::uint8_t>{},
-        values);
-    if (empty_reduction_output(result, initial))
+    auto result = reduction_result<calc_t, keepdims>(
+        core::forward_output<out_t>(out), axes, values, mask, initial);
+    if (core::to_mdspan(result).empty())
         return result;
 
     // Only unseeded masks and all-NaN slices with integer output need a
@@ -119,55 +124,60 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
         }
     };
     constexpr auto setup = reduction_setup(backend);
-    if constexpr (preflight) {
-        auto ready = full_like<bool, setup>(result, false);
-        reduce_numeric<keepdims, backend, core::AliasMode::NO_ALIAS>(
-            [] {},
-            [](const auto &x, auto &seen, const auto &use) {
-                if (seen || !core::detail::where_enabled(use)) {
-                    return;
-                }
-                if constexpr (can_skip_all) {
-                    if (is_nan(static_cast<value_t>(x))) {
+    const auto run = [&](const auto &values, const auto &mask,
+                         const auto &initial) {
+        if constexpr (preflight) {
+            auto ready = full_like<bool, setup>(result, false);
+            reduce_numeric<keepdims, backend, core::AliasMode::NO_ALIAS>(
+                [] {},
+                [](const auto &x, auto &seen, const auto &use) {
+                    if (seen || !core::detail::where_enabled(use)) {
                         return;
                     }
-                }
-                seen = true;
-            },
-            axes, values, ready, mask);
-        check_slices(ready);
-    }
-
-    with_accumulator<calc_t, setup>(result, [&](auto &acc) {
-        if constexpr (!needs_flags || preflight) {
-            reduce_numeric<keepdims, backend, policy>(
-                [&] {
-                    if constexpr (seeded) {
-                        static_cast<void>(full<calc_t, setup, policy>(
-                            core::to_mdspan(acc).extents(), initial, acc));
-                    } else {
-                        fill<setup>(
-                            acc,
-                            extreme_identity<maximum, ignore_nan, calc_t>());
+                    if constexpr (can_skip_all) {
+                        if (is_nan(static_cast<value_t>(x))) {
+                            return;
+                        }
                     }
+                    seen = true;
                 },
-                [](const auto &x, auto &best, const auto &use) {
-                    update_extreme<maximum, ignore_nan, calc_t>(
-                        static_cast<value_t>(x), best, true, use);
-                },
-                axes, values, acc, mask);
-        } else {
-            auto initialized = full_like<bool, setup>(acc, false);
-            reduce_numeric<keepdims, backend, policy>(
-                [] {},
-                [](const auto &x, auto &best, auto &ready, const auto &use) {
-                    ready = update_extreme<maximum, ignore_nan, calc_t>(
-                        static_cast<value_t>(x), best, ready, use);
-                },
-                axes, values, acc, mask, initialized);
-            check_slices(initialized);
+                axes, values, ready, mask);
+            check_slices(ready);
         }
-    });
+
+        with_accumulator<calc_t, setup>(result, [&](auto &acc) {
+            if constexpr (!needs_flags || preflight) {
+                reduce_numeric<keepdims, backend, policy>(
+                    [&] {
+                        if constexpr (seeded) {
+                            static_cast<void>(full<calc_t, setup, policy>(
+                                core::to_mdspan(acc).extents(), initial, acc));
+                        } else {
+                            fill<setup>(
+                                acc,
+                                extreme_identity<maximum, ignore_nan, calc_t>());
+                        }
+                    },
+                    [](const auto &x, auto &best, const auto &use) {
+                        update_extreme<maximum, ignore_nan, calc_t>(
+                            static_cast<value_t>(x), best, true, use);
+                    },
+                    axes, values, acc, mask);
+            } else {
+                auto initialized = full_like<bool, setup>(acc, false);
+                reduce_numeric<keepdims, backend, policy>(
+                    [] {},
+                    [](const auto &x, auto &best, auto &ready, const auto &use) {
+                        ready = update_extreme<maximum, ignore_nan, calc_t>(
+                            static_cast<value_t>(x), best, ready, use);
+                    },
+                    axes, values, acc, mask, initialized);
+                check_slices(initialized);
+            }
+        });
+    };
+    with_reduction_inputs<calc_t, ignore_nan, preflight>(
+        values, mask, initial, run);
     return result;
 }
 

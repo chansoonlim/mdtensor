@@ -29,6 +29,7 @@ namespace mdtensor::core::detail {
 // about the addresses from the data handle alone.
 template <typename View>
 concept direct_view =
+    !std::is_volatile_v<typename View::element_type> &&
     std::same_as<typename View::accessor_type,
                  stdex::default_accessor<typename View::element_type>> &&
     zero_origin_layout<typename View::layout_type>;
@@ -180,14 +181,14 @@ constexpr void snapshot_element(const Src &src, T &dst) {
             return;
         }
     }
-    dst = src;
+    dst = declared_value<T>(src);
 }
 
 // Use real T storage, including for mdspan<bool> (vector<bool> has no data()).
 // Keep small fixed-size temporaries local without placing large views on the
 // stack. The callback finishes, including any OpenMP work, before release.
 template <typename T, bool Partial = false, extents_c E>
-constexpr void with_snapshot_storage(const E &exts, auto &&run) {
+constexpr auto with_snapshot_storage(const E &exts, auto &&run) {
     constexpr std::size_t stack_bytes = 4096;
     constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
     if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
@@ -196,16 +197,18 @@ constexpr void with_snapshot_storage(const E &exts, auto &&run) {
         // those stack buffers, never reading a skipped source element.
         if constexpr (Partial)
             buffer.fill(T{});
-        run(buffer.data());
+        return run(buffer.data());
     } else {
         const auto size = extents_size(exts);
         if (std::is_constant_evaluated()) {
             // unique_ptr is not constexpr until C++23.
-            auto *buffer = new T[size];
-            run(buffer);
-            delete[] buffer;
+            struct storage {
+                T *data;
+                constexpr ~storage() { delete[] data; }
+            } buffer{new T[size]};
+            return run(buffer.data);
         } else {
-            run(std::make_unique_for_overwrite<T[]>(size).get());
+            return run(std::make_unique_for_overwrite<T[]>(size).get());
         }
     }
 }

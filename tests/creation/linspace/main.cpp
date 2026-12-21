@@ -412,3 +412,71 @@ TEST(Linspace, RoundsTheFloatingStepBeforeInterpolation) {
         EXPECT_EQ(y(7), std::ldexp(-0x1p-19f * sign, exponent));
     });
 }
+
+TEST(Linspace, PreserveTinySteps) {
+    // NumPy 2.3.5. A subnormal step between two normals is significant.
+    const auto check = []<class T>() {
+        using U =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+        constexpr T t = std::numeric_limits<T>::min();
+        const volatile T a = t;
+        const auto closed = md::linspace(5, T(a), 2 * a);
+        for (int i = 0; i < 5; ++i)
+            EXPECT_EQ(closed(i) / t, T{1} + T{0.25} * i);
+        const auto around = md::linspace(5, -a, T(a));
+        EXPECT_EQ(std::bit_cast<U>(around(1)), std::bit_cast<U>(-t / 2));
+        EXPECT_EQ(std::bit_cast<U>(around(3)), std::bit_cast<U>(t / 2));
+        const auto ints = md::linspace<0, int>(5, -a, T(a));
+        EXPECT_EQ(ints(1), -1);
+        EXPECT_EQ(ints(2), 0);
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
+}
+
+namespace {
+struct EndpointReader {
+    using element_type = const float;
+    using data_handle_type = const float *;
+    using reference = double;
+    using offset_policy = EndpointReader;
+    data_handle_type base;
+    int *reads;
+    double access(data_handle_type p, std::size_t i) const {
+        if (++reads[p + i - base] != 1)
+            throw std::runtime_error("Repeated endpoint read");
+        return double(p[i]) - 0x1p-24;
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(Linspace, ValidateDeclaredEndpointsOnceBeforeWriting) {
+    using E = md::extents<std::size_t, 2>;
+    using L = md::core::stdex::layout_right;
+    using V = md::mdspan<const float, E, L, EndpointReader>;
+    using I = std::int8_t;
+    int reads[2]{};
+    float x[]{1, 128};
+    const V hi(x, L::mapping<E>{}, EndpointReader{x, reads});
+    md::tensor<I, md::extents<std::size_t, 3, 2>> out{{9, 9, 9, 9, 9, 9}};
+    // The unrounded endpoint would fit after flooring, but its float
+    // representation is 128. Catch this before entering a worker team.
+#ifdef MDTENSOR_USE_OPENMP
+    constexpr auto backend = md::Backend::OPENMP;
+#else
+    constexpr auto backend = md::Backend::NATIVE;
+#endif
+    EXPECT_THROW(
+        static_cast<void>(md::linspace<0, I, backend>(3, 0., hi, true, out)),
+        std::invalid_argument);
+    EXPECT_MD_EQ(out, 9);
+    reads[0] = reads[1] = 0;
+    x[1] = 127;
+    static_cast<void>(md::linspace<0, I>(3, 0., hi, true, md::noalias(out)));
+    EXPECT_EQ(reads[0], 1);
+    EXPECT_EQ(reads[1], 1);
+    EXPECT_EQ(out(2, 1), 127);
+}

@@ -120,7 +120,9 @@ constexpr auto product_element(const View &v, I... i) {
 
 template <class T, class X> constexpr T product_input(const X &v) {
     using input_t = std::remove_cv_t<X>;
-    if constexpr (std::same_as<T, float> && std::same_as<input_t, double>)
+    if constexpr (core::bool_c<T>)
+        return core::detail::truth(v);
+    else if constexpr (std::same_as<T, float> && std::same_as<input_t, double>)
         return store_float_result(v);
     else if constexpr (std::same_as<T, double> && std::same_as<input_t, float>)
         return widen_float_result(v);
@@ -373,7 +375,7 @@ template <core::arithmetic_c T, bool protect> class product_accumulator {
             // Convert noncopyable accessor references before the scalar
             // kernel. Integer dot has already checked floating operands.
             mdtensor::ufunc::multiply_ufunc<T>(
-                static_cast<T>(x), static_cast<T>(y), term, std::nullopt);
+                product_input<T>(x), product_input<T>(y), term, std::nullopt);
             mdtensor::ufunc::add_ufunc<T>(sum_, term, sum_, std::nullopt);
         } else {
             const auto widen = [](const auto &v) -> wide_t {

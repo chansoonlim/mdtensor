@@ -25,13 +25,22 @@
 
 namespace mdtensor::detail {
 
-// Do not let a mask expand the input. Check floating-to-integer conversions
-// before any writes, including writes to an overlapping output.
+// Validate every shape before reading even a scalar initial or mask.
+template <typename Calc, bool Keep>
+constexpr auto reduction_result(auto &&out, auto axes, const auto &values,
+                                const auto &mask, const auto &initial) {
+    static_cast<void>(core::broadcast_to(mask, values.extents()));
+    const auto shape = core::make_reduced_extents<Keep>(
+        axes, std::index_sequence<0>{}, core::extents<std::uint8_t>{}, values);
+    if constexpr (!core::nullopt_t_c<decltype(initial)>)
+        static_cast<void>(core::broadcast_to(initial, shape));
+    return core::resolve_output<Calc>(std::forward<decltype(out)>(out), shape);
+}
+
+// Check the selected values before writing or entering a parallel team.
 template <typename Calc, bool ignore_nan>
 constexpr void validate_reduction(const auto &values, const auto &mask,
                                   const auto &initial) {
-    static_cast<void>(core::broadcast_to(mask, values.extents()));
-
     if constexpr (core::integral_c<Calc> &&
                   core::floating_tensor_c<decltype(initial)>) {
         using seed_t = core::calc_type_t<void, decltype(initial)>;
@@ -75,16 +84,38 @@ constexpr core::Backend reduction_setup(core::Backend backend) {
     return backend;
 }
 
-// An empty batch still has a shape contract for a broadcast initial.
-[[nodiscard]] constexpr bool empty_reduction_output(auto &result,
-                                                    const auto &initial) {
-    const auto dst = core::to_mdspan(result);
-    if (!dst.empty())
-        return false;
-    if constexpr (!core::nullopt_t_c<decltype(initial)>) {
-        static_cast<void>(core::broadcast_to(initial, dst.extents()));
+// A preflight and the reduction must consume the same values. A noalias
+// promise excludes overlap, but a custom or volatile reader can change even
+// without writes. Save only such operands, before broadcasting them.
+template <class Calc, bool IgnoreNaN, bool Preflight = false>
+constexpr void with_reduction_inputs(const auto &values, const auto &mask,
+                                     const auto &initial, auto &&run) {
+    const auto seeded = [&](const auto &seed) {
+        const auto execute = [&](const auto &src, const auto &use) {
+            validate_reduction<Calc, IgnoreNaN>(src, use, seed);
+            run(src, use, seed);
+        };
+        constexpr bool checked = core::integral_c<Calc> &&
+                                 !core::bool_c<Calc> &&
+                                 core::floating_tensor_c<decltype(values)>;
+        if constexpr (checked || Preflight) {
+            if (!values.empty()) {
+                const auto selected = [&](const auto &use) {
+                    core::detail::with_stable_input(
+                        values, [&](const auto &src) { execute(src, use); },
+                        use);
+                };
+                return core::detail::with_stable_input(mask, selected);
+            }
+        }
+        execute(values, mask);
+    };
+    if constexpr (core::integral_c<Calc> &&
+                  core::floating_tensor_c<decltype(initial)>) {
+        core::detail::with_stable_input(core::to_const_mdspan(initial), seeded);
+    } else {
+        seeded(initial);
     }
-    return true;
 }
 
 #ifdef MDTENSOR_USE_OPENMP
@@ -129,6 +160,8 @@ template <bool Keep, core::Backend Backend, core::AliasMode Mode,
 constexpr void reduce_numeric(auto &&prepare, auto &&op, auto axes,
                               const Input &values, auto &out, const Mask &mask,
                               Scratch &...scratch) {
+    if (values.empty())
+        return prepare();
 #ifdef MDTENSOR_USE_OPENMP
     constexpr auto reduced =
         core::detail::reduction_axes<Input::rank(), true>(axes);
@@ -143,8 +176,6 @@ constexpr void reduce_numeric(auto &&prepare, auto &&op, auto axes,
                   !std::is_volatile_v<typename Input::element_type> &&
                   !std::is_volatile_v<typename Mask::element_type>) {
         if (!std::is_constant_evaluated() && !omp_in_parallel()) {
-            if (values.empty())
-                return prepare();
             const auto run = [&](const auto &src, const auto &dst,
                                  const auto &use) {
                 const auto masks = core::broadcast_to(use, src.extents());

@@ -124,9 +124,23 @@ for target in "${targets[@]}"; do
             expect auto "$n" "$n" "${large[@]}"
             if [[ $target == linalg/matmul ]]; then expect openmp 1 1 "${forced[@]}"; fi
             ;;
-        creation/*|logic/all|logic/any|logic/isclose)
+        creation/*|logic/all|logic/any)
             expect all 32 32 "auto/32 selected=native" "native/32 selected=native" \
                 "openmp/32 selected=openmp"
+            ;;
+        logic/less|logic/equal|logic/isclose)
+            # Both input sets exercise the same packed elementwise dispatch.
+            # Each binary checks its own output before the timer starts.
+            empty=("auto/0 kernel=empty" "auto/tiny/0 kernel=empty")
+            expect all 37 37 "auto/37 selected=simd" "native/37 selected=native" \
+                "simd/37 selected=simd" "openmp/37 selected=openmp" \
+                "auto/tiny/37 selected=simd" "native/tiny/37 selected=native" \
+                "simd/tiny/37 selected=simd" "openmp/tiny/37 selected=openmp"
+            expect auto 31 32 --dtype=pd "auto/31 selected=native" "auto/32 selected=simd" \
+                "auto/tiny/31 selected=native" "auto/tiny/32 selected=simd"
+            expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp" \
+                "auto/tiny/131071 selected=simd" "auto/tiny/131072 selected=openmp"
+            expect auto 37 37 --dtype=i32 "auto/37 selected=simd"
             ;;
         logic/*|math/*)
             expect all 32 32 "auto/32 selected=simd" "native/32 selected=native" \
@@ -174,7 +188,7 @@ for target in "${targets[@]}"; do
             expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp"
             expect native 0 1 "native/0 kernel=empty" "native/1 selected=native"
             ;;
-        math/sum|linalg/matmul|linalg/solve|linalg/lu|random/rand|logic/isclose)
+        math/sum|linalg/matmul|linalg/solve|linalg/lu|random/rand)
             if error=$("$exe" --backend=simd --benchmark_list_tests 2>&1) ||
                [[ $error != *backend=simd* ]]; then
                 echo "$target must reject an unsupported SIMD request" >&2
