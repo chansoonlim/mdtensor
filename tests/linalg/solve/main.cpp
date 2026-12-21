@@ -2244,6 +2244,14 @@ TEST(Solve, SubnormalCoefficientsAndRightHandSides) {
         EXPECT_EQ(y(0), -1);
         EXPECT_EQ(y(1), 2);
         EXPECT_FALSE(md::linalg::solve(M{{v, v, t, t}}, V{{v, t}}).second);
+        // Include enough consecutive entries for a vectorized row.
+        // With gradual underflow, v/v is one but v*(1/v) overflows.
+        const Fixed<double, 4, 4> rows{
+            {v, v, 0, 0, t, 0, 0, 0, 0, 0, v, 0, 0, 0, 0, v}};
+        const auto [z4, ok4] =
+            md::linalg::solve(rows, Fixed<double, 4>{{v, -t, v, v}});
+        ASSERT_TRUE(ok4);
+        EXPECT_MD_EQ(z4, (Fixed<double, 4>{{-1, 2, 1, 1}}));
         // The unrelated second equation cannot be lifted by 2^64.
         const auto [w, scaled] =
             md::linalg::solve(M{{v, v, 0x1p1023, 0}}, V{{v, -0x1p1023}});

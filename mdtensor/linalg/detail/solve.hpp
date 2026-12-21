@@ -980,6 +980,15 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
         if (peak == 0) {
             return false;
         }
+        // Even with gradual underflow, vectorizing a whole row can
+        // replace v / peak by v * (1 / peak). A subnormal row scale
+        // may have an infinite reciprocal. Lift the equation before
+        // equilibration, using the same retry as for flushing inputs.
+        if constexpr (binary64 && std::same_as<work_t, Calc>) {
+            if (!std::is_constant_evaluated() &&
+                core::detail::subnormal(peak))
+                return std::nullopt;
+        }
         if constexpr (std::same_as<Calc, float>) {
             mixed_rows += smallest <= float_roundoff * peak;
         }
