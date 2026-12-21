@@ -28,6 +28,7 @@ def fixture(n=32, request="auto", selected="simd", seed=1, scope="baseline", exp
     })
     if scope != tune.STATIC:
         context["mdtensor.tuning_idle_us"] = "0"
+        context["mdtensor.tuning_burst_calls"] = "0"
     op = "add_static" if scope == tune.STATIC else "add"
     row = dict(run_name=f"{op}/ps/{request}/{n}/real_time", threads=1, iterations=100,
                cpu_time=0.08, real_time=0.1, time_unit="us", repetitions=7,
@@ -123,7 +124,7 @@ class Model(unittest.TestCase):
             MDTENSOR_TUNING_EXPECT="miss", MDTENSOR_TUNING_IDLE_US="999")
 class Pipeline(unittest.TestCase):
     def calibrate(self, *, sizes=(32,), static=False, reject=None, budget=0,
-                  fast_miss_from=None, idle_us=0, objective="steady"):
+                  fast_miss_from=None, idle_us=0, objective="steady", prepared_time=0.095):
         # Read the actual bytes passed to the mock subprocess. This oracle
         # does not depend on the tuner's in-memory candidate representation.
         calls = []
@@ -153,7 +154,7 @@ class Pipeline(unittest.TestCase):
             if expect == "miss" and fast_miss_from is not None and seed >= fast_miss_from:
                 time = 0.07
             elif selected == winner:
-                time = 0.095 if scope == "prepared_execute" else 0.08
+                time = prepared_time if scope == "prepared_execute" else 0.08
                 if reject and reject(n, seed, scope):
                     time = 0.20
             doc = fixture(n, request, selected, seed, scope, expect)
@@ -283,8 +284,43 @@ class Pipeline(unittest.TestCase):
     def test_remeasure_every_change_in_the_final_table(self):
         doc, _ = self.calibrate(sizes=(32, 48), reject=lambda n, seed, _: n == 32 and seed >= 1000)
         self.assertEqual(len(doc["audits"]), 3)
-        self.assertEqual(doc["intervals"], [[48, 48, "api_out", "native"]])
+        self.assertEqual(doc["intervals"], [[n, n, "api_out", "native"] for n in (40, 48)])
         self.assertFalse(any(r["status"] == "rejected" for r in doc["audits"][-1]["rows"]))
+
+    def test_passed_interior_survives_failure_in_another_gap(self):
+        doc, _ = self.calibrate(sizes=(32, 48, 64), reject=lambda n, *_: n == 56)
+        self.assertEqual([(r["n"], r["reason"]) for r in doc["interior"]],
+                         [(40, "accepted"), (56, "holdout")])
+        expected = (32, 40, 48, 64)
+        self.assertEqual(doc["intervals"], [[n, n, "api_out", "native"] for n in expected])
+        self.assertEqual([(s["lo"], s["hi"]) for s in doc["cost_segments"]],
+                         [(n, n) for n in expected])
+
+    def test_split_never_promotes_a_probe_that_lost_in_the_audit(self):
+        doc, _ = self.calibrate(sizes=(32, 48, 64), prepared_time=0.08,
+                                reject=lambda n, seed, scope: (n, seed, scope) == (40, 1000, "api_out"))
+        self.assertEqual(len(doc["audits"]), 2)
+        self.assertEqual(doc["intervals"],
+                         [[n, n, "api_out", "native"] for n in (32, 48, 56, 64)]
+                         + [[32, 64, "prepared_execute", "native"]])
+
+    def test_promoted_singleton_must_pass_a_new_audit(self):
+        def noisy(n, seed, scope):
+            return (n, seed) in {(32, 1000), (40, 1020)}
+
+        doc, _ = self.calibrate(sizes=(32, 48), reject=noisy)
+        first, second, third = doc["audits"]
+        self.assertEqual(first["intervals"], [[32, 48, "api_out", "native"]])
+        self.assertIn([40, 40, "api_out", "native"], second["intervals"])
+        self.assertEqual(third["intervals"], [[n, n, "api_out", "native"] for n in (32, 48)])
+
+    def test_conservative_retry_includes_consistently_winning_interiors(self):
+        def noisy(n, seed, scope):
+            return (n, seed) in {(32, 1000), (128, 1020), (512, 1040)}
+
+        doc, _ = self.calibrate(sizes=(32, 48, 128, 512), reject=noisy)
+        self.assertEqual(len(doc["audits"]), 4)
+        self.assertEqual(doc["intervals"], [[n, n, "api_out", "native"] for n in (40, 48)])
 
     def test_repeated_rejections_keep_only_revalidated_stable_anchors(self):
         def noisy(n, seed, scope):

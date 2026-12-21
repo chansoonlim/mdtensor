@@ -118,6 +118,21 @@ struct Guard {
     }
 };
 
+// A miss has no preferred backend. Specialize the packed loop for AUTO
+// independently of measured hits, preserving the actual loop and reason.
+// Recheck the current arguments before any write, including nested calls.
+template <core::policy_c P, class A, class B, class Out>
+constexpr Decision run_baseline(P p, const A &a, const B &b, Out &&out,
+                                Reason reason) {
+    if constexpr (supported<P, A, B, Out, std::nullopt_t>) {
+        if (!std::is_constant_evaluated() && detail::length(a, b, out))
+            return detail::run_fixed<Backend::AUTO>(a, b, out,
+                                                    {Backend::AUTO, reason});
+    }
+    return detail::run(p, a, b, std::forward<Out>(out), std::nullopt,
+                       {Backend::AUTO, reason});
+}
+
 } // namespace detail
 
 // An instrumented baseline for the benchmark. The recorded choice comes
@@ -125,11 +140,8 @@ struct Guard {
 template <core::policy_c P, class A, class B, class Out>
     requires detail::add_call<A, B, Out>
 constexpr Decision baseline_add(P p, const A &a, const B &b, Out &&out) {
-    if constexpr (detail::supported<P, A, B, Out, std::nullopt_t>) {
-        if (!std::is_constant_evaluated() && detail::length(a, b, out))
-            return detail::run_fixed<Backend::AUTO>(a, b, out);
-    }
-    return detail::run(p, a, b, std::forward<Out>(out), std::nullopt, {});
+    return detail::run_baseline(p, a, b, std::forward<Out>(out),
+                                Reason::baseline);
 }
 
 class Context;
@@ -171,13 +183,38 @@ template <core::policy_c P> class PreparedAdd {
     Decision execute(const A &a, const B &b, Out &&out) const {
         const auto choice = check(a, b, out);
         if constexpr (detail::supported<P, A, B, Out, std::nullopt_t>) {
-            if (choice.reason == Reason::measured ||
-                (choice.reason == Reason::profile_miss &&
-                 detail::length(a, b, out)))
+            if (choice.reason == Reason::measured)
                 return detail::run_fixed<Backend::AUTO>(a, b, out, choice);
+            if (choice.reason != Reason::plan_mismatch)
+                return detail::run_baseline(P{}, a, b, std::forward<Out>(out),
+                                            choice.reason);
         }
         return detail::run(P{}, a, b, std::forward<Out>(out), std::nullopt,
                            choice);
+    }
+
+    // Invoke the caller's loop once with a void add(a, b, out) operation.
+    // Misses pay no per-call plan or Decision cost. Selected plans still
+    // validate the environment and the current arguments on each call.
+    template <class F> void with_executor(F &&loop) const {
+        if (!has_selection()) {
+            std::forward<F>(loop)(
+                []<class A, class B, class Out>(const A &a, const B &b,
+                                                Out &&out)
+                    requires detail::add_call<A, B, Out>
+                {
+                    static_cast<void>(
+                        mdtensor::add(P{}, a, b, std::forward<Out>(out)));
+                });
+            return;
+        }
+        std::forward<F>(loop)(
+            [plan = *this]<class A, class B, class Out>(
+                const A &a, const B &b, Out &&out)
+                requires detail::add_call<A, B, Out>
+            {
+                static_cast<void>(plan.execute(a, b, std::forward<Out>(out)));
+            });
     }
 
     // A caller that cannot accept fallback (e.g. alias staging) can
@@ -233,10 +270,11 @@ class Context {
         std::size_t n{};
         const auto choice = choose<P, Where>(Scope::api_out, a, b, out, n);
         if constexpr (detail::supported<P, A, B, Out, Where>) {
-            if (choice.reason == Reason::measured ||
-                (choice.reason == Reason::profile_miss &&
-                 detail::length(a, b, out)))
+            if (choice.reason == Reason::measured)
                 return detail::run_fixed<Backend::AUTO>(a, b, out, choice);
+            if (choice.reason != Reason::unsupported)
+                return detail::run_baseline(p, a, b, std::forward<Out>(out),
+                                            choice.reason);
         }
         return detail::run(p, a, b, std::forward<Out>(out), where, choice);
     }

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 import compare
 import ranges
 from progress import Progress, atomic_json
-from state_cost import OBJECTIVES, accept, assess, costs, read_probes
+from state_cost import OBJECTIVES, accept, assess, costs, read_burst, read_probes
 
 DYNAMIC = ("api_out", "prepared_execute")
 STATIC = "static_add"
@@ -110,7 +110,7 @@ def normalize(doc, reference, n, request, seed, scope, expected=None, expect="no
 
 def encode(fingerprint, workers, records):
     """Wire format shared with mdtensor/core/dispatch/profile.hpp."""
-    if not 0 < fingerprint < 2**64 or not 0 < workers < 2**32 or len(records) > 65536:
+    if not 0 < fingerprint < 2**64 or not 0 < workers < 2**32 or len(records) > ranges.MAX_RECORDS:
         raise ValueError("invalid profile header")
     data = bytearray(struct.pack("<8sQII", FORMAT.encode(), fingerprint, workers, len(records)))
     parallel = max(131072, workers * 32768)
@@ -168,20 +168,28 @@ class Session:
         # reconstructs derived samples without double-counting any processes.
         self.samples.write_text("")
 
+    @property
+    def burst(self):
+        return getattr(self.args, "burst_calls", 0)
+
     def invoke(self, path, n, request, seed, scope, profile, expect):
         env = os.environ.copy()
         env.update(MDTENSOR_TUNING_SCOPE=scope, MDTENSOR_TUNING_SEED=str(seed),
                    MDTENSOR_TUNING_EXPECT=expect)
         env.pop("MDTENSOR_TUNING_PROFILE", None)
         env.pop("MDTENSOR_TUNING_IDLE_US", None)
+        env.pop("MDTENSOR_TUNING_BURST_CALLS", None)
+        if self.burst:
+            env["MDTENSOR_TUNING_BURST_CALLS"] = str(self.burst)
         if self.args.idle_us:
             env["MDTENSOR_TUNING_IDLE_US"] = str(self.args.idle_us)
         if profile:
             env["MDTENSOR_TUNING_PROFILE"] = str(profile)
+        duration = "1x" if self.burst else f"{self.args.min_time}s"
         command = [str(self.args.executable), "--strict", "--probe-team", "--dtype=ps",
                    "--accuracy=balanced", f"--backend={request}", f"--range_start={n}",
                    f"--range_end={n}", f"--benchmark_repetitions={REPETITIONS}",
-                   f"--benchmark_min_time={self.args.min_time}s", "--benchmark_out_format=json",
+                   f"--benchmark_min_time={duration}", "--benchmark_out_format=json",
                    f"--benchmark_out={path}"]
         run = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                              text=True)
@@ -198,10 +206,17 @@ class Session:
         selected, values = normalize(doc, self.context or context, n, request, seed,
                                      scope, expected, expect)
         nested = request == "auto" and environment(context)[1] > 1
-        probes = read_probes(doc["benchmarks"], self.args.idle_us, nested)
+        if not self.args.static and context.get("mdtensor.tuning_burst_calls") != str(self.burst):
+            raise ValueError("missing or inconsistent burst length, rebuild add benchmark")
+        if self.burst:
+            probes = read_burst(doc["benchmarks"], scope == "prepared_execute")
+        else:
+            probes = read_probes(doc["benchmarks"], self.args.idle_us, nested)
         sample = dict(n=n, seed=seed, request=request, scope=scope, selected=selected,
                       wall_ns=values, expect=expect, probes=probes,
                       costs=costs(values, probes))
+        if self.burst:
+            sample.update(calls=self.burst, idle_us=self.args.idle_us)
         if scope == "prepared_execute":
             prep = [row["prepare_ns"] for row in doc["benchmarks"] if row["run_type"] == "iteration"]
             if not all(math.isfinite(t) and t >= 0 for t in prep):
@@ -209,7 +224,10 @@ class Session:
             sample["prepare_ns"] = prep
         if self.context is None:
             self.context = context
+            grid = (dict(calls=self.args.calls, gaps_us=self.args.gaps_us,
+                         schedule="MDTSEQ01") if self.burst else {})
             atomic_json(self.manifest, {
+                **grid,
                 "format": FORMAT, "platform": platform.platform(), "context": context,
                 "sizes": self.args.sizes, "min_time": self.args.min_time,
                 "repetitions": REPETITIONS, "discovery": DISCOVERY, "holdout": HOLDOUT,
@@ -229,7 +247,8 @@ class Session:
         elif profile and expect == "none":
             expect = "hit"
         suffix = "-control" if control else ""
-        raw = self.runs / f"{n}-{seed}-{request}-{scope}{suffix}.json"
+        prefix = f"g{self.args.idle_us}-k{self.burst}-" if self.burst else ""
+        raw = self.runs / f"{prefix}{n}-{seed}-{request}-{scope}{suffix}.json"
         with self.progress.report(raw, n, profile) as (path, cached):
             if not cached:
                 self.invoke(path, n, request, seed, scope, profile, expect)
@@ -239,7 +258,8 @@ class Session:
                 raise ValueError(f"{raw.name}: {error}") from error
         sample.update(file=raw.name, control=control)
         if scope == "prepared_execute":
-            self.preparations[n, seed, control] = median(sample["prepare_ns"])
+            self.preparations[n, seed, control] = (
+                sample["probes"]["burst_prepare_ns"] if self.burst else median(sample["prepare_ns"]))
         with self.samples.open("a") as out:
             print(json.dumps(sample, allow_nan=False), file=out)
         return sample["selected"], sample["costs"]
@@ -316,8 +336,11 @@ class Session:
         def savings(reference):
             return [a[state] - b[state] for a, b in zip(times[reference], times["prepared_execute"])]
 
-        row.update(preparation_cost(prep, savings("plain")))
         row["control_prepare_ns"] = median(self.preparations[n, seed, True] for seed in seeds)
+        if self.burst:
+            row["prepare_ns"] = median(prep)
+            return
+        row.update(preparation_cost(prep, savings("plain")))
         if "api_out" in times:
             row["break_even_vs_direct"] = preparation_cost(prep, savings("api_out"))["break_even_calls"]
 
@@ -414,19 +437,23 @@ def verify_interiors(session, models, validation, trial, key):
         checks.append(dict(row, lo=lo, hi=hi))
         if row["reason"] != "accepted":
             failed.add(interval)
-    return ranges.split_failed(spans, failed, models), checks
+    return ranges.split_failed(spans, failed, models, checks), checks
 
 
-def stable_exact(models, audits):
-    """Keep only measured anchors that saved at least 10% in every final pair."""
+def stable_exact(models, audits, checks=()):
+    """Keep only anchors and verified probes saving 10% in every audit pair."""
     anchors = {m["n"] for m in models}
+    probes = {(c["scope"], c["n"], c["candidate"])
+              for c in checks if c["reason"] == "accepted"}
     common = None
     for audit in audits:
         stable = {(row["n"], row["n"], row["scope"], row["selected"])
-                  for row in audit["rows"] if row["n"] in anchors
+                  for row in audit["rows"]
+                  if (row["n"] in anchors or (row["scope"], row["n"], row["selected"]) in probes)
                   and row["status"] == "accepted" and max(row["gate_ratios"]) <= 0.90}
         common = stable if common is None else common & stable
-    return sorted(common or (), key=lambda r: (SCOPES[r[2]], r[0]))
+    records = sorted(common or (), key=lambda r: (SCOPES[r[2]], r[0]))
+    return ranges.limit_records(records, models)
 
 
 def audit_final(session, models, checks, spans, trial, key):
@@ -478,16 +505,16 @@ def audit_final(session, models, checks, spans, trial, key):
                          intervals=spans, rows=rows))
         if not rejected:
             return data, audits
-        # An interval failure must not invalidate unrelated records. Exact
-        # anchors surviving a split must pass another complete-table audit.
+        # Exact anchors and probes surviving a split must pass another
+        # complete-table audit, including fresh measurements on the new table.
         if attempt == 2:
             # A noisy point should not erase stable wins in unrelated ranges.
             # Try one conservative exact table before falling back to AUTO.
-            spans = stable_exact(models, audits)
+            spans = stable_exact(models, audits, checks)
         elif attempt >= 3:
             spans = []
         else:
-            spans = [r for r in ranges.split_failed(spans, rejected, models) if r not in rejected]
+            spans = ranges.split_failed(spans, rejected, models, checks, rows)
     raise ValueError("final add audit did not converge")
 
 
@@ -523,26 +550,34 @@ def state_rows(final, objective):
     return rows
 
 
+def measure_table(session, work):
+    """Measure and re-audit exactly the table that will be deployed."""
+    args, progress = session.args, session.progress
+    models = fit_models(session)
+    key = environment(session.context)
+    session.control.write_bytes(encode(*key, []))
+    candidates = [(m["n"], m["n"], scope, m["candidate"]) for m in models if m["validate"]
+                  for scope in session.scopes]
+    partial = args.output / "partial.json"
+    atomic_json(partial, dict(stage="discovery", models=models))
+    trial = work / "trial.bin"
+    trial.write_bytes(encode(*key, candidates))
+    progress.stage("holdout", len(candidates) * HOLDOUT * (2 if args.static else 3))
+    validation = [session.validate(model, scope, trial)
+                  for model in models for scope in session.scopes]
+    atomic_json(partial, dict(stage="holdout", validation=validation))
+    spans, checks = verify_interiors(session, models, validation, trial, key)
+    atomic_json(partial, dict(stage="interior", intervals=spans, interior=checks))
+    data, audits = audit_final(session, models, checks, spans, trial, key)
+    return models, validation, checks, audits, data
+
+
 def calibrate(args):
     with Progress(args) as progress, tempfile.TemporaryDirectory(dir=args.output) as directory:
         work = Path(directory)
         session = Session(args, progress, work)
-        models = fit_models(session)
+        models, validation, checks, audits, data = measure_table(session, work)
         key = environment(session.context)
-        session.control.write_bytes(encode(*key, []))
-        candidates = [(m["n"], m["n"], scope, m["candidate"]) for m in models if m["validate"]
-                      for scope in session.scopes]
-        partial = args.output / "partial.json"
-        atomic_json(partial, dict(stage="discovery", models=models))
-        trial = work / "trial.bin"
-        trial.write_bytes(encode(*key, candidates))
-        progress.stage("holdout", len(candidates) * HOLDOUT * (2 if args.static else 3))
-        validation = [session.validate(model, scope, trial)
-                      for model in models for scope in session.scopes]
-        atomic_json(partial, dict(stage="holdout", validation=validation))
-        spans, checks = verify_interiors(session, models, validation, trial, key)
-        atomic_json(partial, dict(stage="interior", intervals=spans, interior=checks))
-        data, audits = audit_final(session, models, checks, spans, trial, key)
         final = audits[-1]
         progress.stage("export")
         state_crossovers = {}
@@ -573,7 +608,7 @@ def calibrate(args):
         for name in ("profile.json", "validation.csv", "final.csv", "states.csv",
                      "machine_profile.hpp", "profile.bin"):
             (work / name).replace(args.output / name)
-        partial.unlink(missing_ok=True)
+        (args.output / "partial.json").unlink(missing_ok=True)
         progress.finish()
         print(f"{sum(v['reason'] == 'accepted' for v in validation)}/{len(validation)} "
               f"initial checks passed, {len(final['intervals'])} final records in {args.output}")
@@ -621,7 +656,7 @@ def main():
     if os.getenv("MDTENSOR_BENCHMARK_FLAGS", "").strip().lower() in ("", "unknown"):
         parser.error("set MDTENSOR_BENCHMARK_FLAGS to the effective build flags")
     if (not all(0 < n <= MAX_N for n in args.sizes)
-            or len(set(args.sizes)) != len(args.sizes) or len(args.sizes) + args.probe_budget > 32768):
+            or len(set(args.sizes)) != len(args.sizes) or len(args.sizes) + args.probe_budget > ranges.MAX_RECORDS // 2):
         parser.error(f"provide up to 32768 distinct lengths (including probes) between 1 and {MAX_N}")
     if not math.isfinite(args.min_time) or args.min_time <= 0:
         parser.error("--min-time must be positive and finite")

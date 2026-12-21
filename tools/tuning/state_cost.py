@@ -6,7 +6,8 @@ from statistics import median
 
 OBJECTIVES = ("steady", "initial", "first_call", "idle")
 _TIMES = {"first_call_ns": "first_call", "idle_call_ns": "idle", "nested_call_ns": "nested"}
-_PROBES = set(_TIMES) | {"nested_backend", "nested_hit"}
+_BURST = {"burst_ns", "burst_prepare_ns"}
+_PROBES = set(_TIMES) | {"nested_backend", "nested_hit"} | _BURST
 
 
 def _positive(value):
@@ -20,7 +21,7 @@ def read_probes(rows, idle_us, nested):
         raise ValueError("invalid probe settings or repetition count")
     expected = set()
     if idle_us:
-        expected = _PROBES if nested else {"first_call_ns", "idle_call_ns"}
+        expected = _PROBES - _BURST if nested else {"first_call_ns", "idle_call_ns"}
     for row in iterations:
         if _PROBES.intersection(row) != expected:
             raise ValueError("unexpected or missing single-call probes")
@@ -35,10 +36,32 @@ def read_probes(rows, idle_us, nested):
     return {key: first[key] for key in sorted(expected)}
 
 
+def read_burst(rows, prepared):
+    """Count one timed group, even though seven rows carry its counters."""
+    iterations = [r for r in rows if r["run_type"] == "iteration"]
+    expected = _BURST if prepared else {"burst_ns"}
+    if len(iterations) != 7:
+        raise ValueError("missing burst rows")
+    for row in iterations:
+        if row.get("iterations") != 1 or _PROBES.intersection(row) != expected:
+            raise ValueError("missing or unexpected burst counters")
+        for name in expected:
+            if not _positive(row[name]) or row[name] != iterations[0][name]:
+                raise ValueError(f"invalid or inconsistent {name}")
+    return {k: iterations[0][k] for k in sorted(expected)}
+
+
 def costs(wall_ns, counters):
     """Keep batch means and single operations separate even for the first run."""
     if len(wall_ns) != 7 or not all(map(_positive, wall_ns)):
         raise ValueError("expected seven positive finite iteration means")
+    if "burst_ns" in counters:
+        # A prepared group pays for one actual plan construction. Do not
+        # reuse the steady-state amortization estimate or count it twice.
+        total = counters["burst_ns"] + counters.get("burst_prepare_ns", 0)
+        if not _positive(total):
+            raise ValueError("invalid burst total")
+        return {"burst": total}
     result = dict(steady=median(wall_ns[3:]), initial=wall_ns[0], full=median(wall_ns))
     result.update((state, counters[key]) for key, state in _TIMES.items() if key in counters)
     if not all(map(_positive, result.values())):
@@ -63,7 +86,7 @@ def assess(plain, tuned, control, objective):
     if any(len(group) != 5 for group in groups):
         raise ValueError("expected five complete pairs per state")
     states = plain[0].keys()
-    if (objective not in (*OBJECTIVES, "full") or objective not in states
+    if (objective not in (*OBJECTIVES, "full", "burst") or objective not in states
             or any(row.keys() != states or not all(map(_positive, row.values()))
                    for group in groups for row in group)):
         raise ValueError("missing or inconsistent state costs")

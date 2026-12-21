@@ -73,6 +73,7 @@ class Progress:
             raise ValueError("progress interval must be finite and nonnegative")
         self.seen = set()
         self.cached = {}
+        self.prefix = ""
         self.replayed = 0
         self.finished = False
 
@@ -149,7 +150,7 @@ class Progress:
 
     def stage(self, name, total=None):
         """total counts benchmark processes in this stage, if known."""
-        self.name, self.total, self.n = name, total, None
+        self.name, self.total, self.n = self.prefix + name, total, None
         self.done = self.new = 0
         self.seconds = 0.0
         self._show("running")

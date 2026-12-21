@@ -29,3 +29,8 @@ mdtensor_cc_test(
     name = "static_tuning",
     srcs = ["static_tuning.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "add_schedule",
+    srcs = ["add_schedule.cpp"],
+)

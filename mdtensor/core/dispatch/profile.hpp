@@ -141,7 +141,7 @@ inline std::uint64_t worker_key() noexcept {
         build_id.find_first_not_of(" \t\r\n") == std::string_view::npos)
         return {};
     detail::Fingerprint key;
-    key.add("mdtensor/add/ps/v3");
+    key.add("mdtensor/add/ps/v4");
     key.add(build_id);
     key.add(__VERSION__);
     key.add(std::to_string(__cplusplus));
@@ -216,6 +216,7 @@ class AddWire {
     std::span<const unsigned char> bytes_;
     std::size_t stride_{};
 
+  public:
     static constexpr std::uint32_t u32(const unsigned char *p) noexcept {
         return std::uint32_t{p[0]} | (std::uint32_t{p[1]} << 8) |
                (std::uint32_t{p[2]} << 16) | (std::uint32_t{p[3]} << 24);
@@ -244,6 +245,7 @@ class AddWire {
         return ~crc;
     }
 
+  private:
     // Wire IDs are independent of the backend enum and build options.
     static constexpr core::Backend backend(std::uint32_t id) noexcept {
         switch (id) {
@@ -333,6 +335,21 @@ class AddWire {
     }
 };
 
+[[nodiscard]] inline std::vector<unsigned char>
+read_profile(const std::string &path, std::size_t max_bytes) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto length = file.tellg();
+    if (length < std::streamoff(AddWire::overhead) ||
+        length > std::streamoff(max_bytes))
+        return {};
+    std::vector<unsigned char> data(static_cast<std::size_t>(length));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(data.data()), length) ||
+        file.peek() != std::char_traits<char>::eof() || file.bad())
+        return {};
+    return data;
+}
+
 // Validate once per embedded byte array, independently of the queried size.
 template <auto &Bytes> inline constexpr AddWire embedded_profile{Bytes};
 
@@ -372,13 +389,11 @@ class Profile {
     Environment env_{};
     std::array<std::vector<Entry>, 3> entries_{};
 
-  public:
-    [[nodiscard]] static Profile decode(std::span<const unsigned char> bytes,
-                                        Environment env) {
-        if (!env.valid())
-            return {};
-        const detail::AddWire wire{bytes};
-        if (wire.env.fingerprint != env.fingerprint ||
+    friend class AddSchedule;
+
+    [[nodiscard]] static Profile from_wire(const detail::AddWire &wire,
+                                           Environment env) {
+        if (!env.valid() || wire.env.fingerprint != env.fingerprint ||
             wire.env.workers != env.workers)
             return {};
         Profile result;
@@ -396,21 +411,20 @@ class Profile {
         return result;
     }
 
+  public:
+    [[nodiscard]] static Profile decode(std::span<const unsigned char> bytes,
+                                        Environment env) {
+        if (!env.valid())
+            return {};
+        return from_wire(detail::AddWire{bytes}, env);
+    }
+
     [[nodiscard]] static Profile load(const std::string &path,
                                       Environment env) {
         if (!env.valid())
             return {};
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        const auto length = file.tellg();
-        if (length < std::streamoff(detail::AddWire::overhead) ||
-            length > std::streamoff(detail::AddWire::max_bytes))
-            return {};
-        std::vector<unsigned char> data(static_cast<std::size_t>(length));
-        file.seekg(0);
-        if (!file.read(reinterpret_cast<char *>(data.data()), length) ||
-            file.peek() != std::char_traits<char>::eof() || file.bad())
-            return {};
-        return decode(data, env);
+        return decode(detail::read_profile(path, detail::AddWire::max_bytes),
+                      env);
     }
 
     [[nodiscard]] bool valid() const noexcept { return env_.valid(); }

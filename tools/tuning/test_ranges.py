@@ -2,6 +2,7 @@
 """Deterministic range planning and rollback tests, with no benchmark process."""
 
 import unittest
+from unittest.mock import patch
 
 import ranges
 
@@ -81,6 +82,25 @@ class Proposals(unittest.TestCase):
         self.assertGreater(len(wide), 1)
         self.assertIn(750000, wide)
         self.assertTrue(all(500000 < p < 1000000 for p in wide))
+
+    def test_promotions_are_exact_and_match_the_failed_record(self):
+        models = [point(n) for n in (12, 16, 20, 24)]
+        spans = ranges.propose(models, accepted(models, API, PLAN), 1)
+
+        def check(n, scope=API, backend="simd", hi=24, reason="accepted"):
+            return dict(n=n, lo=12, hi=hi, scope=scope, candidate=backend, reason=reason)
+
+        probes = [check(14), check(18, PLAN), check(18, backend="native"),
+                  check(18, hi=20), check(18, reason="control"), check(22)]
+        result = ranges.split_failed(spans, {spans[0]}, models, probes)
+        self.assertEqual(result, [(n, n, API, "simd") for n in (12, 14, 16, 20, 22, 24)]
+                         + [spans[1]])
+        # Previously promoted points may consume space needed by original
+        # anchors when another range is split in the next audit.
+        with patch.object(ranges, "MAX_RECORDS", 9):
+            self.assertEqual(ranges.split_failed(result, {spans[1]}, models, probes),
+                             [(n, n, API, "simd") for n in (12, 14, 16, 20, 24)]
+                             + [(n, n, PLAN, "simd") for n in (12, 16, 20, 24)])
 
     def test_boundaries_and_missing_winner_never_interpolate(self):
         # Keep measured decisions even when discovery alone cannot justify a span.

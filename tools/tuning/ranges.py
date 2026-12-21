@@ -3,9 +3,11 @@
 
 Discovery estimates only schedule measurements. A proposed (lo, hi, scope,
 backend) covers inclusive lengths, with independent holdout required in each
-unsampled gap. Pass the original models to probes_for and split_failed so a
-chain of adjacent gaps retains every measured anchor on rollback.
+unsampled gap. A failed span can retain its original anchors and individually
+verified probes as exact candidates. Every changed table needs a fresh audit.
 """
+
+MAX_RECORDS = 65536
 
 
 def cache_sizes(context):
@@ -160,17 +162,45 @@ def probes_for(interval, models=()):
     return probes
 
 
-def split_failed(intervals, failed, models=()):
-    """Replace failed interval tuples with the original accepted singletons."""
+def limit_records(records, models):
+    """Reserve capacity for original anchors, then probes in table order."""
+    excess = len(records) - MAX_RECORDS
+    if excess <= 0:
+        return records
+    anchors = {m["n"] for m in models}
+    promoted = [r for r in records if r[0] == r[1] and r[0] not in anchors]
+    if len(promoted) < excess:
+        raise ValueError("too many add profile anchors")
+    dropped = set(promoted[-excess:])
+    return [r for r in records if r not in dropped]
+
+
+def split_failed(intervals, failed, models=(), checks=(), audit=None):
+    """Retry failed spans as exact candidates, removing failed singletons."""
     failed = set(failed)
+    if not failed:
+        return intervals
+    winners = None if audit is None else {
+        (r["scope"], r["n"], r["selected"]) for r in audit if r["status"] == "accepted"}
+    probes = {}
+    for row in checks:
+        lo, hi, scope, backend = row["lo"], row["hi"], row["scope"], row["candidate"]
+        interval = (lo, hi, scope, backend)
+        n = row["n"]
+        if (interval in failed and lo < n < hi and row["reason"] == "accepted"
+                and (winners is None or (scope, n, backend) in winners)):
+            probes.setdefault(interval, set()).add(n)
+
     result = []
     for interval in intervals:
-        if interval in failed:
-            _, _, scope, backend = interval
-            result.extend((n, n, scope, backend) for n in _anchors(interval, models))
-        else:
+        lo, hi, scope, backend = interval
+        if interval not in failed:
             result.append(interval)
-    return result
+        elif lo < hi:
+            sizes = set(_anchors(interval, models))
+            sizes.update(probes.get(interval, ()))
+            result.extend((n, n, scope, backend) for n in sorted(sizes))
+    return limit_records(result, models)
 
 
 def cost_segments(final):

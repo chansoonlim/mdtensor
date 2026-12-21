@@ -21,4 +21,5 @@
 #include "random/random.hpp"
 #include "tuning.hpp"
 #include "static_tuning.hpp"
+#include "add_schedule.hpp"
 #include "util/util.hpp"

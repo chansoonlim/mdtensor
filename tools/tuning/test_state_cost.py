@@ -33,6 +33,24 @@ class States(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sc.read_probes(rows, delay, nested)
 
+    def test_one_burst_and_one_preparation_per_process(self):
+        direct = dict(run_type="iteration", iterations=1, burst_ns=500)
+        plan = dict(direct, burst_prepare_ns=35)
+        for r, prep, expected in ((direct, False, 500), (plan, True, 535)):
+            counters = sc.read_burst([r] * 7, prep)
+            self.assertEqual(sc.costs([1] * 7, counters), {"burst": expected})
+            with self.assertRaises(ValueError):
+                sc.read_probes([r] * 7, 0, False)
+            with self.assertRaises(ValueError):
+                sc.read_burst([r] * 7, not prep)
+        for invalid in (dict(plan, iterations=2), dict(plan, burst_ns=0),
+                        dict(plan, burst_prepare_ns=float("nan")),
+                        dict(plan, burst_ns=501), dict(plan, first_call_ns=12)):
+            with self.assertRaises(ValueError):
+                sc.read_burst([plan] * 6 + [invalid], True)
+        with self.assertRaises(ValueError):
+            sc.read_burst([direct] * 6, False)
+
     def test_invalid_costs_and_missing_states(self):
         for data in ([1] * 6, [1] * 6 + [None], [float("inf")] * 7, [True] * 7):
             with self.assertRaises(ValueError):

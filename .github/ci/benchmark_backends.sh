@@ -355,6 +355,16 @@ for target in "${targets[@]}"; do
             done
             check_places
             check_repetitions
+            if [[ -x ${exe%/*}/miss ]]; then
+                (
+                    exe=${exe%/*}/miss
+                    name=add_miss
+                    for path in plain direct prepared executor; do
+                        expect auto 31 32 --benchmark_filter="/$path/" \
+                            "auto/$path/31 selected=native" "auto/$path/32 selected=simd"
+                    done
+                )
+            fi
             for input in b i8 i32 i64 u8 u32 u64; do
                 expect all 257 257 --dtype="$input" "auto/257 selected=simd" \
                     "native/257 selected=native" "simd/257 selected=simd" \

@@ -11,6 +11,11 @@ mdtensor_benchmark(
     srcs = ["static.cpp"],
 )
 
+mdtensor_benchmark(
+    name = "miss",
+    srcs = ["miss.cpp"],
+)
+
 # Use the consumer's Bazel configuration, including its ISA and parallel
 # runtime. The existing :main keeps its usual native benchmark settings.
 cc_binary(

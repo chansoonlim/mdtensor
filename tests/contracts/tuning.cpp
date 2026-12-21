@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <concepts>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -257,6 +258,91 @@ TEST_F(AddTuning, MissUsesAutoAndRevalidatesReboundOperands) {
     EXPECT_THROW((void)ctx.add(policy, a, b, y), std::invalid_argument);
 }
 
+TEST_F(AddTuning, MissDoesNotAcquireAMeasuredChoiceOnRebind) {
+    const auto a = md::ones<float>(8);
+    const auto b = md::ones<float>(8);
+    auto out = md::zeros<float>(8);
+    const auto miss = context().prepare_add(policy, a, b, out);
+    ASSERT_FALSE(miss.has_selection());
+
+    // There is a measured prepared record at 32, but an existing miss
+    // must follow current AUTO without searching or touching a new record.
+    auto x = md::ones<float>(32);
+    const auto y = md::full<float>(32, 2.f);
+    auto z = md::full<float>(32, -1.f);
+    EXPECT_FALSE(miss.try_execute(x, y, z));
+    EXPECT_EQ(z(0), -1.f);
+    const auto d = miss.execute(x, y, z);
+    EXPECT_FALSE(d.hit);
+    EXPECT_EQ(d.reason, tuning::Reason::profile_miss);
+    EXPECT_EQ(d.backend, B::SIMD);
+    EXPECT_MD_EQ(z, md::full<float>(32, 3.f));
+
+    // An unselected plan still has to stage overlapping input storage.
+    float data[33]{};
+    View src(data, 32), shifted(data + 1, 32);
+    for (std::size_t i = 0; i < 32; ++i)
+        src(i) = static_cast<float>(i);
+    EXPECT_FALSE(miss.execute(src, y, shifted).hit);
+    for (std::size_t i = 0; i < 32; ++i)
+        EXPECT_EQ(shifted(i), static_cast<float>(i) + 2.f);
+}
+
+TEST_F(AddTuning, LoopExecutorValidatesEachCallOnHitsMissesAndOtherPolicies) {
+    float data[33]{}, values[32]{}, dst[32]{};
+    const View a(data, 32), b(values, 32), out(dst, 32);
+    const auto check = [&](const auto &plan, bool selected) {
+        ASSERT_EQ(plan.has_selection(), selected);
+        int calls = 0;
+        plan.with_executor([&](auto execute) {
+            ++calls;
+            static_assert(std::same_as<decltype(execute(a, b, out)), void>);
+            static_assert(!std::invocable<decltype(execute), View, View,
+                                          std::nullopt_t>);
+            for (std::size_t i = 0; i < 32; ++i) {
+                a(i) = static_cast<float>(i);
+                b(i) = 3.f;
+                out(i) = -1.f;
+            }
+            for (int k = 0; k < 3; ++k) {
+                b(0) = static_cast<float>(k);
+                execute(a, b, out);
+                EXPECT_EQ(out(0), b(0));
+                EXPECT_EQ(out(31), 34.f);
+            }
+            execute(View(data, 8), View(values, 1), View(dst, 8));
+            EXPECT_EQ(out(7), 9.f);
+            EXPECT_THROW(execute(a, b, View(dst, 8)), std::invalid_argument);
+            EXPECT_EQ(out(7), 9.f);
+            execute(a, b, View(data + 1, 32));
+            for (std::size_t i = 0; i < 32; ++i)
+                EXPECT_EQ(data[i + 1], static_cast<float>(i) + b(i));
+        });
+        EXPECT_EQ(calls, 1);
+    };
+    check(context().prepare_add(policy, a, b, out), true);
+    check(tuning::Context{}.prepare_add(policy, a, b, out), false);
+    check(context().prepare_add(md::exec::native, a, b, out), false);
+}
+
+TEST_F(AddTuning, SelectedExecutorOwnsItsPlanAndSurvivesEnvironmentChanges) {
+    float data[32]{}, values[32]{}, dst[32]{};
+    const View a(data, 32), b(values, 32), out(dst, 32);
+    std::function<void(View, View, View)> execute;
+    context().prepare_add(policy, a, b, out).with_executor(
+        [&](auto call) { execute = call; });
+    a(31) = 4.f;
+    b(31) = 3.f;
+    execute(a, b, out);
+    EXPECT_EQ(out(31), 7.f);
+#ifdef MDTENSOR_USE_OPENMP
+    omp_set_num_threads(2);
+#endif
+    b(31) = 1.f;
+    execute(a, b, out);
+    EXPECT_EQ(out(31), 5.f);
+}
+
 TEST_F(AddTuning, VolatileOwnerStaysOnTheOrdinaryPath) {
     // value_type removes cv qualifiers, but element_type retains them.
     using V = md::core::mdarray<volatile float, md::dims<1>,
@@ -307,6 +393,7 @@ TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
     auto b = md::ones<float>(32);
     auto out = md::zeros<float>(32);
     const auto plan = context().prepare_add(policy, a, b, out);
+    const auto miss = tuning::Context{}.prepare_add(policy, a, b, out);
     const auto initial = tuning::detail::fp_mode();
     md_test::for_each_denormal_mode([&] {
         a(0) = tiny;
@@ -315,8 +402,19 @@ TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
         EXPECT_EQ(std::bit_cast<std::uint32_t>(out(0)), 2u);
         out(0) = -1.f;
         const auto d = plan.execute(a, b, out);
-        EXPECT_EQ(d.hit, tuning::detail::fp_mode() == initial);
+        const bool same = tuning::detail::fp_mode() == initial;
+        EXPECT_EQ(d.hit, same);
+        EXPECT_EQ(d.reason, same ? tuning::Reason::measured
+                                 : tuning::Reason::environment_changed);
+        EXPECT_EQ(d.backend, same ? B::NATIVE : B::SIMD);
         EXPECT_EQ(std::bit_cast<std::uint32_t>(out(0)), 2u);
+        for (const auto &p : {plan, miss}) {
+            p.with_executor([&](auto execute) {
+                out(0) = -1.f;
+                execute(a, b, out);
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(out(0)), 2u);
+            });
+        }
     });
 }
 
@@ -334,6 +432,52 @@ TEST_F(AddTuning, PublicAutoAndObserverRespectOpenMpCrossover) {
         EXPECT_EQ(baseline.backend, n < 131072 ? B::SIMD : B::OPENMP);
         EXPECT_EQ(out(n - 1), 3.f);
     }
+}
+
+TEST_F(AddTuning, ActiveTeamUsesAutoWithoutLosingTheFallbackReason) {
+    if (omp_get_thread_limit() < 2 || omp_get_max_active_levels() == 0)
+        GTEST_SKIP() << "Requires an active OpenMP team";
+    const auto ctx = context();
+    float data[33]{}, values[32]{}, dst[32]{};
+    const View a(data, 32), b(values, 32), out(dst, 32);
+    for (std::size_t i = 0; i < 32; ++i) {
+        a(i) = static_cast<float>(i);
+        b(i) = 3.f;
+    }
+    const auto plan = ctx.prepare_add(policy, a, b, out);
+    ASSERT_TRUE(plan.has_selection());
+    tuning::Decision direct, prepared, alias;
+    bool active = false, tried = true;
+    float untouched{}, direct_value{}, prepared_value{};
+#pragma omp parallel num_threads(2)
+    {
+#pragma omp master
+        {
+            active = omp_in_parallel();
+            direct = ctx.add(policy, View(data, 8), View(values, 8),
+                             View(dst, 8));
+            direct_value = out(7);
+            out(7) = -1.f;
+            tried = plan.try_execute(a, b, out);
+            untouched = out(7);
+            prepared = plan.execute(a, b, out);
+            prepared_value = out(31);
+            alias = plan.execute(a, b, View(data + 1, 32));
+        }
+    }
+    ASSERT_TRUE(active);
+    for (const auto d : {direct, prepared, alias}) {
+        EXPECT_FALSE(d.hit);
+        EXPECT_EQ(d.reason, tuning::Reason::environment_changed);
+    }
+    EXPECT_EQ(direct.backend, B::NATIVE);
+    EXPECT_EQ(prepared.backend, B::SIMD);
+    EXPECT_EQ(direct_value, 10.f);
+    EXPECT_FALSE(tried);
+    EXPECT_EQ(untouched, -1.f);
+    EXPECT_EQ(prepared_value, 34.f);
+    for (std::size_t i = 0; i < 32; ++i)
+        EXPECT_EQ(data[i + 1], static_cast<float>(i) + 3.f);
 }
 
 TEST_F(AddTuning, ChangedWorkersAndNestedTeamsInvalidatePreparedChoices) {

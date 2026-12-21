@@ -23,10 +23,11 @@ struct Target {
     static inline bool prepared = false;
     static inline bool plain = false;
     static inline bool expect_hit = false;
-    static inline std::size_t idle_us{};
+    static inline std::size_t idle_us{}, burst_calls{};
+    static inline double burst_prepare_ns{};
 
     struct Probes {
-        double first_ns{}, idle_ns{}, nested_ns{};
+        double first_ns{}, idle_ns{}, nested_ns{}, burst_ns{};
         md::Backend selected{}, nested_backend{};
     };
     static inline std::optional<Probes> probes;
@@ -55,10 +56,22 @@ struct Target {
         if ((validate && (!path || !*path)) || (!validate && path))
             throw std::invalid_argument("Unexpected or missing tuning profile");
 
+        if (const auto *burst = std::getenv("MDTENSOR_TUNING_BURST_CALLS")) {
+            burst_calls = benchmarking::detail::parse_integer(
+                burst, "MDTENSOR_TUNING_BURST_CALLS");
+            if (!burst_calls || burst_calls > 1024 ||
+                options.range_start != options.range_end ||
+                options.backend == "all")
+                throw std::invalid_argument(
+                    "Burst requires one size, one backend and "
+                    "MDTENSOR_TUNING_BURST_CALLS between 1 and 1024");
+        }
+        benchmark::AddCustomContext("mdtensor.tuning_burst_calls",
+                                    std::to_string(burst_calls));
         if (idle) {
             idle_us = benchmarking::detail::parse_integer(
                 idle, "MDTENSOR_TUNING_IDLE_US");
-            if (!idle_us || idle_us > 1'000'000 ||
+            if ((!idle_us && !burst_calls) || idle_us > 1'000'000 ||
                 options.range_start != options.range_end ||
                 options.backend == "all")
                 throw std::invalid_argument(
@@ -117,24 +130,41 @@ struct Target {
     // Repetitions report the same one-shot values, not independent samples.
     static void probe(bool automatic, auto invoke, auto baseline,
                       const auto &a, const auto &b, auto &out) {
-        if (!idle_us || probes)
+        if ((!idle_us && !burst_calls) || probes)
             return;
 
         using md::tuning::Reason;
         using Clock = std::chrono::steady_clock;
         using Ns = std::chrono::duration<double, std::nano>;
-        const auto time_one = [&](double &elapsed, bool nested) {
-            benchmark::ClobberMemory();
-            const auto start = Clock::now();
-            auto d = invoke();
-            benchmark::ClobberMemory();
-            elapsed = Ns(Clock::now() - start).count();
+        const auto check_output = [&] {
             for (std::size_t i = 0; i < out.size(); ++i) {
                 if (out(i) != md::add(a(i), b(i)))
                     throw std::runtime_error("Latency probe result mismatch");
                 // Make a later missing write observable on the same buffers.
                 out(i) = out(i) == 0.f ? 1.f : 0.f;
             }
+        };
+        // Keep the preceding operation identical across measured paths.
+        const auto warm_up = [&] {
+            static_cast<void>(md::add(md::exec::balanced, a, b, out));
+            benchmark::ClobberMemory();
+            check_output();
+        };
+        const auto time_calls = [&](double &elapsed, bool nested,
+                                    std::size_t count = 1) {
+            bool consistent = true;
+            benchmark::ClobberMemory();
+            const auto start = Clock::now();
+            auto d = invoke();
+            benchmark::ClobberMemory();
+            for (std::size_t i = 1; i < count; ++i) {
+                const auto next = invoke();
+                benchmark::ClobberMemory();
+                consistent &= next.hit == d.hit && next.reason == d.reason &&
+                              next.backend == d.backend;
+            }
+            elapsed = Ns(Clock::now() - start).count();
+            check_output();
             if (plain && nested)
                 d = baseline();
             auto expected = Reason::baseline;
@@ -144,15 +174,25 @@ struct Target {
                     expected = nested ? Reason::environment_changed
                                       : Reason::measured;
             }
-            if (d.hit != (expect_hit && !nested) || d.reason != expected)
+            if (!consistent || d.hit != (expect_hit && !nested) ||
+                d.reason != expected)
                 throw std::runtime_error("Latency probe dispatch mismatch");
             return d.backend;
         };
 
         Probes result{};
-        result.selected = time_one(result.first_ns, false);
+        if (burst_calls) {
+            if (idle_us) {
+                warm_up();
+                std::this_thread::sleep_for(std::chrono::microseconds(idle_us));
+            }
+            result.selected = time_calls(result.burst_ns, false, burst_calls);
+            probes = result;
+            return;
+        }
+        result.selected = time_calls(result.first_ns, false);
         std::this_thread::sleep_for(std::chrono::microseconds(idle_us));
-        if (time_one(result.idle_ns, false) != result.selected)
+        if (time_calls(result.idle_ns, false) != result.selected)
             throw std::runtime_error("Backend changed after idle");
 #ifdef MDTENSOR_USE_OPENMP
         const int workers = omp_get_max_threads();
@@ -169,7 +209,9 @@ struct Target {
                         if (omp_get_num_threads() != workers ||
                             !omp_in_parallel())
                             throw std::runtime_error("Inactive probe team");
-                        result.nested_backend = time_one(result.nested_ns, true);
+                        warm_up();
+                        result.nested_backend =
+                            time_calls(result.nested_ns, true);
                     } catch (...) {
                         failure = std::current_exception();
                     }
@@ -192,6 +234,12 @@ struct Target {
             return;
         if (!plain && selected != probes->selected)
             throw std::runtime_error("Probe and steady backends differ");
+        if (burst_calls) {
+            state.counters["burst_ns"] = probes->burst_ns;
+            if (prepared)
+                state.counters["burst_prepare_ns"] = burst_prepare_ns;
+            return;
+        }
         state.counters["first_call_ns"] = probes->first_ns;
         state.counters["idle_call_ns"] = probes->idle_ns;
         if (probes->nested_backend != md::Backend::AUTO) {
@@ -256,13 +304,21 @@ struct Target {
             } else if (!context) {
                 measure(baseline);
             } else if (prepared) {
-                const auto plan = context->prepare_add(policy, in1, in2, out);
+                using clock = std::chrono::steady_clock;
+                using ns = std::chrono::duration<double, std::nano>;
+                const auto plan = [&] {
+                    if (!burst_calls || probes)
+                        return context->prepare_add(policy, in1, in2, out);
+                    const auto start = clock::now();
+                    auto p = context->prepare_add(policy, in1, in2, out);
+                    benchmark::DoNotOptimize(p);
+                    burst_prepare_ns = ns(clock::now() - start).count();
+                    return p;
+                }();
                 measure([&] { return plan.execute(in1, in2, out); });
 
                 // Report warm preparation after execution. Neither this
                 // loop nor the initial plan creation enters a call probe.
-                using clock = std::chrono::steady_clock;
-                using ns = std::chrono::duration<double, std::nano>;
                 constexpr int count = 128;
                 const auto start = clock::now();
                 for (int i = 0; i < count; ++i) {

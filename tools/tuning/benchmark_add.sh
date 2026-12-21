@@ -12,6 +12,7 @@ if [[ $mode != smoke && $mode != full ]] ||
 fi
 resume_dynamic=()
 resume_static=()
+resume_bursts=()
 if (( $# == 3 )); then
     out=$3
     if [[ ! -f "$out/dynamic/checkpoint.json" ]]; then
@@ -21,6 +22,9 @@ if (( $# == 3 )); then
     resume_dynamic=(--resume)
     if [[ -f "$out/static/checkpoint.json" ]]; then
         resume_static=(--resume)
+    fi
+    if [[ -f "$out/bursts/checkpoint.json" ]]; then
+        resume_bursts=(--resume)
     fi
 fi
 for target in main static; do
@@ -34,7 +38,7 @@ export OMP_THREAD_LIMIT=${OMP_THREAD_LIMIT:-$OMP_NUM_THREADS}
 export OMP_DYNAMIC=FALSE
 if [[ -z ${MDTENSOR_BENCHMARK_FLAGS:-} ]]; then
     rev=$(git rev-parse HEAD)
-    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v3 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v4 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
 fi
 
 if [[ $mode == full ]]; then
@@ -45,11 +49,13 @@ if [[ $mode == full ]]; then
     fixed=(3 6 7 16 24 28 31 32 36 49 64)
     budget=8
     seconds=0.05
+    burst_grid=()
 else
     sizes=(7 24 28 31 32 33 6144 8192 12288 131071 131072 131073)
     fixed=(7 31 32)
     budget=2
     seconds=0.002
+    burst_grid=(--calls 1 4 --gaps-us 0 1000 --sizes 12288 131072)
     echo 'Short integration run. Use full for deployment measurements.'
 fi
 if (( $# < 3 )); then
@@ -76,10 +82,18 @@ tune=(python3 -B tools/tuning/tune_add.py --progress-interval "$interval")
 "${tune[@]}" "$bin/static" --output "$out/static" --min-time "$seconds" \
     "${resume_static[@]}" --static --sizes "${fixed[@]}"
 
+# Only a sustained profile may be bound to the steady key.
+if [[ $objective == steady ]]; then
+    burst_grid+=(--steady "$out/dynamic")
+fi
+python3 -B tools/tuning/tune_bursts.py "$bin/main" --output "$out/bursts" \
+    --progress-interval "$interval" "${resume_bursts[@]}" "${burst_grid[@]}"
+
 archive=$(mktemp "$out/.results.XXXXXXXX")
 trap 'rm -f -- "$archive"' EXIT
 tar -czf "$archive" -C "$out" \
-    {dynamic,static}/{manifest.json,profile.json,validation.csv,final.csv,states.csv,progress.json,samples.jsonl,profile.bin,machine_profile.hpp}
+    {dynamic,static}/{manifest.json,profile.json,validation.csv,final.csv,states.csv,progress.json,samples.jsonl,profile.bin,machine_profile.hpp} \
+    bursts/{manifest.json,profile.json,costs.csv,progress.json,samples.jsonl,schedule.bin}
 mv -f -- "$archive" "$out/results.tar.gz"
 trap - EXIT
 printf 'Results: %s/results.tar.gz\n' "$out"
