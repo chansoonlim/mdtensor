@@ -10,7 +10,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -180,9 +182,7 @@ constexpr bool substitute_mixed(const auto &lu, auto &rows, const auto &marks) {
             [&](auto j) {
                 return j == len ? previous : operands(first + j).first;
             },
-            [&](auto j) {
-                return j == len ? 1. : operands(first + j).second;
-            },
+            [&](auto j) { return j == len ? 1. : operands(first + j).second; },
             std::numeric_limits<double>::quiet_NaN());
         lost |= core::detail::truth(previous) &&
                 !core::detail::truth(rows(i).value);
@@ -594,8 +594,8 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
     // Both workspaces are private dense owners. Avoid repeated mapping
     // evaluation in the triangular passes, including in constant expressions.
     using matrix = std::remove_cvref_t<decltype(lu)>;
-    static_assert(std::same_as<typename matrix::layout_type,
-                               core::stdex::layout_right>);
+    static_assert(
+        std::same_as<typename matrix::layout_type, core::stdex::layout_right>);
     const auto *factors = lu.data();
     auto *work = rows.data();
     constexpr double unit = std::numeric_limits<float>::epsilon() / 2;
@@ -618,7 +618,8 @@ constexpr bool needs_rank_check(const auto &lu, auto &rows, auto threshold,
             // Bound every U^T substitution with |rhs| <= 1, even
             // when the first signs cancel in the pending sums.
             if (upper < floor)
-                upper = std::max(upper, (1 + column * upper) / magnitude(pivot));
+                upper =
+                    std::max(upper, (1 + column * upper) / magnitude(pivot));
         }
     }
     for (index_t k = n; k > 0; --k) {
@@ -909,8 +910,8 @@ struct float_solve_retry {
 // exact in binary64. Account for lost terms only while their sum is
 // exact too. Opposite tails can cancel even in a nonzero residual.
 template <class Index>
-constexpr std::optional<double>
-float_residual_if_exact(Index n, double rhs, const auto &term) {
+constexpr std::optional<double> float_residual_if_exact(Index n, double rhs,
+                                                        const auto &term) {
     double lost = 0;
     for (Index j = 0; j < n; ++j) {
         const double tail = add_float_product(rhs, -term(j));
@@ -920,6 +921,24 @@ float_residual_if_exact(Index n, double rhs, const auto &term) {
     if (lost != 0)
         return std::nullopt;
     return rhs;
+}
+
+// Count homogeneous equations supported entirely on the zero components.
+// With full rank these rows are independent. Only a square subsystem
+// proves that every proposed zero is structural.
+constexpr bool structural_zeros(auto n, auto zeros, const auto &value,
+                                const auto &rhs, const auto &coefficient) {
+    using I = decltype(n);
+    I isolated = 0;
+    for (I i = 0; i < n; ++i) {
+        if (rhs(i) != 0)
+            continue;
+        I j = 0;
+        while (j < n && (value(j) == 0 || coefficient(i, j) == 0))
+            ++j;
+        isolated += j == n;
+    }
+    return isolated == zeros;
 }
 
 // nullopt asks the caller to retry with extra exponent headroom after
@@ -968,8 +987,8 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
     // before either decision. A wider workspace represents every binary64
     // input normally. With binary64-only arithmetic shift affected
     // equations and RHS by the same factor, rejecting an overflowing lift.
-    constexpr bool binary64 = std::same_as<Calc, double> &&
-                              core::detail::binary_float<Calc>;
+    constexpr bool binary64 =
+        std::same_as<Calc, double> && core::detail::binary_float<Calc>;
     const auto read = [&](const auto &source) -> decltype(auto) {
         if constexpr (binary64 && !wider_solve_v<Calc>) {
             return [&](auto i, auto j) {
@@ -1039,8 +1058,7 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
         // may have an infinite reciprocal. Lift the equation before
         // equilibration, using the same retry as for flushing inputs.
         if constexpr (binary64 && std::same_as<work_t, Calc>) {
-            if (!std::is_constant_evaluated() &&
-                core::detail::subnormal(peak))
+            if (!std::is_constant_evaluated() && core::detail::subnormal(peak))
                 return std::nullopt;
         }
         if constexpr (std::same_as<Calc, float>) {
@@ -1367,9 +1385,8 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             for (index_t i = 0; i < n; ++i)
                 rows(i).weight = 1;
             const auto hint = bound * ratio * factor;
-            extra_cutoff = hint > 2 * component_cutoff
-                               ? std::min(tail, hint)
-                               : component_cutoff;
+            extra_cutoff = hint > 2 * component_cutoff ? std::min(tail, hint)
+                                                       : component_cutoff;
         }
         return extra_cutoff * large;
     };
@@ -1837,8 +1854,7 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
         const auto limit = floor / (2 * growth_peak);
         return absolute_peak(
                    size, limit, [&](index_t i) { return ids[i]; },
-                   [&](index_t i) -> auto & { return trial(i).value; }) >
-               limit;
+                   [&](index_t i) -> auto & { return trial(i).value; }) > limit;
     };
     // Use the second length slot in non-singleton blocks for flags
     // shared by all columns and tiles. Mixing depends on A alone.
@@ -2036,7 +2052,11 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
     // when rounding temporarily increases the residual. Reuse the correction
     // buffer for the trial solution and its update, one column at a time.
     const auto refine_sensitive = [&](col_t col) {
-        constexpr int max_corrections = 16;
+        // A cancelled component can be hundreds of exponents smaller
+        // than its first estimate. Allow enough steps to recover two
+        // binary64 exponent ranges at nearly a significand per step.
+        // Exact or unchanged iterates still terminate immediately.
+        constexpr int max_corrections = std::same_as<Calc, double> ? 48 : 16;
         auto &trial = workspace();
         // The bound field holds the candidate until verify() needs it.
         for (index_t j = 0; j < n; ++j) {
@@ -2115,9 +2135,13 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                             continue;
                         // A component converging to zero may be entirely
                         // cancellation noise.
-                        auto base =
-                            std::max<long double>(magnitude(trial(j).bound),
-                                                  magnitude(rows(j).value));
+                        // Measure a binary64 correction in the current
+                        // units. An obsolete, much larger estimate can
+                        // make a still-incorrect sign look converged.
+                        auto base = magnitude(trial(j).bound);
+                        if constexpr (std::same_as<Calc, float>)
+                            base = std::max<long double>(
+                                base, magnitude(rows(j).value));
                         if (d > 0x1p-26 * base) {
                             long double local{};
                             for (index_t k = j + 1; k < n; ++k) {
@@ -2508,6 +2532,7 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             }
             smallest = std::numeric_limits<T>::max();
             largest = 0;
+            index_t zeros = 0;
             bool boundary = false;
             for (index_t i = 0; i < n; ++i) {
                 auto v = values(i).value;
@@ -2540,6 +2565,13 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                     // Even division by one can flush a restored result.
                     const auto estimate = shrink == 1 ? v : v / shrink;
                     rows(i).value = rounded_value(estimate);
+                    if constexpr (std::same_as<Calc, double>) {
+                        const T mag = magnitude(rows(i).value);
+                        zeros += mag == 0;
+                        if (mag != 0)
+                            smallest = std::min(smallest, mag);
+                        largest = std::max(largest, mag);
+                    }
                     if constexpr (std::same_as<Calc, float>) {
                         // Every component can round to zero at once. Such
                         // a column has no nonzero peak to trigger lost.
@@ -2632,8 +2664,8 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                         }
                         const bool active_mixed = mixed_zeros != mixed_rows;
                         if ((active_mixed || needs_correction) &&
-                            active_components(col, active_mixed, needs_correction,
-                                              cutoff))
+                            active_components(col, active_mixed,
+                                              needs_correction, cutoff))
                             needs_correction = false;
                         else if (active_mixed) {
                             // A mixed block may have a non-representable
@@ -2682,6 +2714,18 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                             }
                         }
                     }
+                }
+                if constexpr (std::same_as<Calc, double>) {
+                    // Cancellation in factorization precedes both
+                    // substitutions and can therefore evade their tests.
+                    lost |= largest != 0 && smallest <= largest * 0x1p-20;
+                    if (!lost && zeros && largest != 0)
+                        lost = !structural_zeros(
+                            n, zeros, [&](auto j) { return rows(j).value; },
+                            [&](auto i) { return input(rhs(i, col)); },
+                            [&](auto i, auto j) {
+                                return input(a(i, variable(j)));
+                            });
                 }
                 if (lost && !sensitive && !tiny && !growth) {
                     lost = !exact_basis_solution(col);
@@ -2755,12 +2799,123 @@ template <core::floating_c Calc, std::size_t RhsRows, core::mdspan_c A,
                     shift = tiny(rhs(i, j));
                 lift(i) = shift;
             }
-            return try_solve_columns<Calc, work_t, RhsRows>(
-                       a, x, rhs, lift.data())
+            return try_solve_columns<Calc, work_t, RhsRows>(a, x, rhs,
+                                                            lift.data())
                 .value_or(false);
         }
     }
     return *result;
+}
+
+// Recognize independent equations before factoring or allocating scratch.
+// Test stored bits so DAZ never hides an off-diagonal. A nonzero input
+// that rounds to zero in the calculation dtype can take the general path.
+constexpr bool diagonal_matrix(const auto &a) {
+    using I = typename std::remove_cvref_t<decltype(a)>::index_type;
+    for (I i = 0; i < a.extent(0); ++i)
+        for (I j = 0; j < a.extent(1); ++j)
+            if (i != j && core::detail::truth(a(i, j)))
+                return false;
+    return true;
+}
+
+// Solve adjacent right-hand sides together in a small fixed working
+// set. The inner dimension can be vectorized independently of pivots.
+// A conservative screen may decline a panel. The ordinary column pass
+// then reuses the same LU and provides structural-zero and retry checks.
+template <class Calc, std::size_t N, std::size_t K>
+bool solve_panel(const auto &lu, const auto &rows, const auto &rhs,
+                 const auto &input, const auto &a, const auto &x,
+                 double cutoff) {
+    constexpr double limit = 0x1p256;
+    constexpr double epsilon = std::numeric_limits<Calc>::epsilon();
+    using lane = std::array<double, K>;
+    std::array<lane, N> values{};
+    lane biggest{}, smallest{};
+    smallest.fill(std::numeric_limits<double>::max());
+    bool risk = false;
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto &r = rows(i);
+        for (std::size_t k = 0; k < K; ++k) {
+            const double b = input(rhs(r.source, k));
+            if (!core::is_finite_value(b) || core::detail::subnormal(b) ||
+                (r.scale > 1 && std::abs(b) > limit / r.scale))
+                return false;
+            const double v = b * r.scale;
+            values[i][k] = v;
+            if (b != 0) {
+                biggest[k] = std::max(biggest[k], std::abs(v));
+                smallest[k] = std::min(smallest[k], std::abs(v));
+            }
+        }
+    }
+    for (std::size_t k = 0; k < K; ++k)
+        if (biggest[k] > limit || smallest[k] < 1 / limit ||
+            smallest[k] <= epsilon / 2 * biggest[k])
+            return false;
+    const auto update = [&](std::size_t i, std::size_t first, std::size_t end) {
+        auto &v = values[i];
+        lane peak{};
+        for (std::size_t k = 0; k < K; ++k)
+            peak[k] = std::abs(v[k]);
+        for (std::size_t j = first; j < end; ++j) {
+            const double factor = lu(i, j);
+            for (std::size_t k = 0; k < K; ++k) {
+                v[k] -= factor * values[j][k];
+                risk |= v[k] == 0 && factor != 0 && values[j][k] != 0;
+                peak[k] = std::max(peak[k], std::abs(v[k]));
+            }
+        }
+        for (std::size_t k = 0; k < K; ++k)
+            risk |= std::abs(v[k]) <= 0x1p-26 * peak[k] && peak[k] != 0;
+    };
+    for (std::size_t i = 0; i < N; ++i)
+        update(i, 0, i);
+    biggest.fill(0);
+    smallest.fill(std::numeric_limits<double>::max());
+    for (std::size_t i = N; i-- > 0;) {
+        update(i, i + 1, N);
+        for (std::size_t k = 0; k < K; ++k) {
+            const double v = values[i][k] / lu(i, i);
+            risk |= !core::is_finite_value(v);
+            biggest[k] = std::max(biggest[k], std::abs(v));
+            smallest[k] = std::min(smallest[k], std::abs(v));
+            values[i][k] = v;
+        }
+    }
+    using Limits = std::numeric_limits<Calc>;
+    for (std::size_t k = 0; k < K; ++k)
+        if (risk || biggest[k] >= Limits::max() || biggest[k] > limit * limit ||
+            smallest[k] <
+                std::max<double>(Limits::min(), 1 / (limit * limit)) ||
+            smallest[k] <= cutoff * biggest[k])
+            return false;
+    // Leave ample margin for both accumulation error and narrowing
+    // a normal result to float at the destination.
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto &r = rows(i);
+        lane error{}, scale{};
+        for (std::size_t k = 0; k < K; ++k) {
+            error[k] = input(rhs(r.source, k)) * r.scale;
+            scale[k] = std::abs(error[k]);
+        }
+        for (std::size_t j = 0; j < N; ++j) {
+            const double factor = input(a(r.source, j)) * r.scale;
+            for (std::size_t k = 0; k < K; ++k) {
+                const double term = factor * values[j][k];
+                error[k] -= term;
+                scale[k] += std::abs(term);
+            }
+        }
+        for (std::size_t k = 0; k < K; ++k)
+            risk |= std::abs(error[k]) > 2 * N * epsilon * scale[k];
+    }
+    if (risk)
+        return false;
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t k = 0; k < K; ++k)
+            x(i, k) = static_cast<Calc>(values[i][k]);
+    return true;
 }
 
 // FAST and the common BALANCED path share a pivoted LU and substitution.
@@ -2770,8 +2925,8 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
           core::mdspan_c A, core::mdspan_c X>
 [[nodiscard]] constexpr bool bounded_solve_columns(const A &a, const X &x,
                                                    const auto &rhs) {
-    using Work = std::conditional_t<Balanced && std::same_as<Calc, float>,
-                                    double, Calc>;
+    using Work =
+        std::conditional_t<Balanced && std::same_as<Calc, float>, double, Calc>;
     using Check = std::conditional_t<Balanced && std::same_as<Calc, double>,
                                      long double, Work>;
     using I = typename A::index_type;
@@ -2784,8 +2939,14 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
     const I n = shape.extent(0);
     if (!n)
         return true;
-    auto lu = core::make_tensor<Work>(shape);
-    auto rows = core::make_tensor<Row>(core::slice_extents_from_left<1>(shape));
+    const J count = X::rank() == 1 ? J{1} : x.extent(1);
+    const auto store = [&](I i, J col, Work v) {
+        const auto result = core::detail::fp_cast<typename X::value_type>(v);
+        if constexpr (X::rank() == 1)
+            x(i) = result;
+        else
+            x(i, col) = result;
+    };
 
     // Reserve at most a quarter of the exponent range for each coefficient
     // and RHS, and half for a solution. A residual term times epsilon stays
@@ -2800,7 +2961,38 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
                 core::detail::fp_cast<Calc>(value));
     };
     using Limits = std::numeric_limits<Work>;
+    if constexpr (Balanced) {
+        if (diagonal_matrix(a)) {
+            // The only arithmetic is one division, so each operand can
+            // span nearly half the exponent range. Leave binary64
+            // subnormal rounding to the adaptive diagonal kernel.
+            constexpr Work edge = 0x1p480;
+            for (I i = 0; i < n; ++i) {
+                const Work d = input(a(i, i));
+                if (!core::is_finite_value(d) || magnitude(d) < 1 / edge ||
+                    magnitude(d) > edge)
+                    return false;
+                for (J col = 0; col < count; ++col) {
+                    const Work b = input(rhs(i, col));
+                    if (!core::is_finite_value(b) || magnitude(b) > edge ||
+                        (core::detail::truth(b) && magnitude(b) < 1 / edge))
+                        return false;
+                    const Work v = b / d;
+                    if constexpr (std::same_as<Calc, float>) {
+                        if (magnitude(v) >= std::numeric_limits<Calc>::max())
+                            return false;
+                    }
+                    store(i, col, input(v));
+                }
+            }
+            return true;
+        }
+    }
+    auto lu = core::make_tensor<Work>(shape);
+    auto rows = core::make_tensor<Row>(core::slice_extents_from_left<1>(shape));
     Work norm{};
+    [[maybe_unused]] bool mixed_scales = false;
+    [[maybe_unused]] bool dense = true;
     for (I i = 0; i < n; ++i) {
         Work peak{}, least = Limits::max();
         for (I j = 0; j < n; ++j) {
@@ -2809,6 +3001,7 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
                 return false;
             lu(i, j) = v;
             peak = std::max(peak, magnitude(v));
+            dense &= v != 0;
             if (v != 0)
                 least = std::min(least, magnitude(v));
         }
@@ -2826,6 +3019,10 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
             // Retain the original equations for highly disparate coefficients.
             if (least <= peak * (std::numeric_limits<Calc>::epsilon() / 2))
                 return false;
+        } else if constexpr (std::same_as<Calc, double>) {
+            // Two small factors can create an entire component below
+            // roundoff in an otherwise ordinary equation.
+            mixed_scales |= least <= peak * 0x1p-20;
         }
         rows(i) = {i, scale, 1, 0, 0};
         Work sum{};
@@ -2848,13 +3045,34 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
     // both triangular amplification estimates before narrowing to float.
     constexpr bool narrow = Balanced && std::same_as<Calc, float>;
     Work growth = 1, inverse{};
-    if (excessive_growth<narrow>(lu, rows, Work{4}, threshold, growth) ||
+    if (excessive_growth<Balanced>(lu, rows, Work{4}, threshold, growth) ||
         needs_rank_check<narrow>(lu, rows, threshold, growth, inverse))
         return false;
 
-    const J count = X::rank() == 1 ? J{1} : x.extent(1);
     constexpr Work roundoff = std::numeric_limits<Calc>::epsilon() / 2;
     const Check tolerance = (Balanced ? 8 : 32) * Check(n) * roundoff;
+    // U may already contain a rounded cancellation before either
+    // substitution. In double, guard against losing more than 20
+    // significand bits in a component, allowing for amplification.
+    const Work cutoff = narrow
+                            ? std::max(roundoff, Limits::epsilon() / roundoff *
+                                                     inverse * growth)
+                            : 0x1p-20 * std::max(Work{1}, inverse * growth);
+#if !defined(__OPTIMIZE_SIZE__)
+    if constexpr (Balanced && X::rank() == 2 && std::same_as<Work, double> &&
+                  std::same_as<typename X::value_type, Calc>) {
+        constexpr auto N = solve_order_v<RhsRows, A, X>;
+        constexpr auto K = X::static_extent(1);
+        // Bound scratch including temporary lanes. Sparse systems
+        // often need the column pass to certify structural zeros.
+        if constexpr (N >= 2 && N <= 16 && K >= 2 && K <= 16 &&
+                      (N + 4) * K <= 2048 / sizeof(Work)) {
+            if (dense &&
+                solve_panel<Calc, N, K>(lu, rows, rhs, input, a, x, cutoff))
+                return true;
+        }
+    }
+#endif
     for (J col = 0; col < count; ++col) {
         Work biggest{}, smallest = Limits::max();
         for (I i = 0; i < n; ++i) {
@@ -2877,13 +3095,28 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
         // An RHS term smaller than roundoff in a neighbouring equation
         // can be the entire solution after elimination. Keep these columns
         // and cancellations in either triangular solve on the adaptive path.
-        if ((Balanced && smallest <= roundoff * biggest) ||
-            substitute<false, Balanced>(lu, rows))
+        if (Balanced && smallest <= roundoff * biggest)
             return false;
+        if (substitute<false, Balanced>(lu, rows)) {
+            // A column of A as RHS has an exact basis solution. Verify
+            // every equation before dropping elimination noise.
+            I k = 0;
+            for (I i = 1; i < n; ++i)
+                if (magnitude(rows(i).value) > magnitude(rows(k).value))
+                    k = i;
+            const Work sign = rows(k).value < 0 ? -1 : 1;
+            for (I i = 0; i < n; ++i)
+                if (input(rhs(i, col)) != sign * input(a(i, k)))
+                    return false;
+            for (I i = 0; i < n; ++i)
+                store(i, col, i == k ? sign : Work{0});
+            continue;
+        }
         // Check the rounded result in the original equations. Reuse the RHS
         // workspace for at most one correction, still in pivot order.
         for (int pass = 0;; ++pass) {
             Work low = Limits::max(), high{};
+            I zeros = 0;
             for (I i = 0; i < n; ++i) {
                 auto &r = rows(i);
                 const Work v = pass ? r.estimate + r.value : r.value;
@@ -2896,35 +3129,60 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
                     magnitude(v) > bound ||
                     (core::detail::truth(v) && magnitude(v) < 1 / bound))
                     return false;
-                if constexpr (narrow) {
-                    low = std::min(low, magnitude(v));
+                if constexpr (Balanced || std::same_as<Calc, double>) {
+                    zeros += v == 0;
+                    if (v != 0)
+                        low = std::min(low, magnitude(v));
                     high = std::max(high, magnitude(v));
                 }
                 r.estimate = input(v);
             }
-            if constexpr (narrow) {
-                const Work cutoff = std::max(
-                    roundoff, Limits::epsilon() / roundoff * inverse * growth);
-                if (high != 0 && (low <= high * cutoff ||
-                                  low < std::numeric_limits<Calc>::min()))
+            if constexpr (Balanced) {
+                if ((high == 0 && biggest != 0) ||
+                    (high != 0 && (low <= high * cutoff ||
+                                   low < std::numeric_limits<Calc>::min())))
+                    return false;
+            } else if constexpr (std::same_as<Calc, double>) {
+                // FAST cannot refine a binary64 component hidden in the
+                // rounding error of its neighbours. Decline the column.
+                if (mixed_scales && low <= 0x1p-26 * high)
                     return false;
             }
-            bool accepted = true;
-            for (I i = 0; i < n; ++i) {
-                auto &r = rows(i);
-                Check error = input(rhs(r.source, col)) * r.scale;
-                Check scale = magnitude(error);
-                for (I j = 0; j < n; ++j) {
-                    const Work coeff = input(a(r.source, j)) * r.scale;
-                    const Check term = Check(coeff) * rows(j).estimate;
-                    error -= term;
-                    scale += magnitude(term);
+            if ((Balanced || mixed_scales) && zeros && high != 0 &&
+                !structural_zeros(
+                    n, zeros, [&](I j) { return rows(j).estimate; },
+                    [&](I i) { return input(rhs(i, col)); },
+                    [&](I i, I j) { return input(a(i, j)); }))
+                return false;
+            const auto residual = [&]<typename T, bool Screen = false>() {
+                bool ok = true;
+                for (I i = 0; i < n; ++i) {
+                    auto &r = rows(i);
+                    T error = input(rhs(r.source, col)) * r.scale;
+                    T scale = magnitude(error);
+                    for (I j = 0; j < n; ++j) {
+                        const Work coeff = input(a(r.source, j)) * r.scale;
+                        const T term = T(coeff) * rows(j).estimate;
+                        error -= term;
+                        scale += magnitude(term);
+                    }
+                    constexpr int divisor = Screen ? 2 : 1;
+                    ok &= magnitude(error) <= T(tolerance / divisor) * scale;
+                    if constexpr (Balanced && !Screen)
+                        r.value = static_cast<Work>(error);
                 }
-                accepted &= magnitude(error) <= tolerance * scale;
-                if constexpr (Balanced)
-                    r.value = static_cast<Work>(error);
+                return ok;
+            };
+            if constexpr (Balanced && std::same_as<Calc, double> &&
+                          std::numeric_limits<Check>::digits > Limits::digits) {
+                // Each scaled term is normal or zero. Reserve half of the
+                // 4*n*epsilon budget for n additions and one product on
+                // the longest path. Only an uncertain column needs the
+                // extended residual and an optional correction.
+                if (!pass && residual.template operator()<Work, true>())
+                    break;
             }
-            if (accepted)
+            if (residual.template operator()<Check>())
                 break;
             if (!Balanced || pass) {
                 if constexpr (std::same_as<Calc, float>) {
@@ -2950,21 +3208,15 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
             }
             substitute(lu, rows);
         }
-        for (I i = 0; i < n; ++i) {
-            const auto v = core::detail::fp_cast<typename X::value_type>(
-                rows(i).estimate);
-            if constexpr (X::rank() == 1)
-                x(i) = v;
-            else
-                x(i, col) = v;
-        }
+        for (I i = 0; i < n; ++i)
+            store(i, col, rows(i).estimate);
     }
     return true;
 }
 
 template <core::floating_c Calc, std::size_t RhsRows,
-          core::Accuracy Accuracy = core::Policy<>::accuracy,
-          core::mdspan_c A, core::mdspan_c X>
+          core::Accuracy Accuracy = core::Policy<>::accuracy, core::mdspan_c A,
+          core::mdspan_c X>
 [[nodiscard]] constexpr bool solve_columns(const A &a, const X &x,
                                            const auto &rhs) {
     if constexpr (Accuracy == core::Accuracy::FAST) {

@@ -106,9 +106,8 @@ TEST(LU, TinyUpdatesPreserveNormalPivots) {
         const auto [indices, li, ui] = md::linalg::lu<false, true>(a);
         const auto pivot = T{1.5} * t;
         return p(0, 0) == 1 && indices(0) == 0 && l(1, 0) == T{0.5} &&
-               li(1, 0) == T{0.5} && u(1, 1) == pivot &&
-               up(1, 1) == pivot && ui(1, 1) == pivot &&
-               md::linalg::matmul(pl, up)(1, 1) == 2 * t;
+               li(1, 0) == T{0.5} && u(1, 1) == pivot && up(1, 1) == pivot &&
+               ui(1, 1) == pivot && md::linalg::matmul(pl, up)(1, 1) == 2 * t;
     };
     static_assert(check(0x1p-126f) && check(0x1p-1022));
     md_test::for_each_denormal_mode([&] {
@@ -188,8 +187,7 @@ TEST(LU, DetectTinyMultipliersAfterElimination) {
         using M = md::tensor<T, md::extents<std::size_t, 4, 4>>;
         const M a{{h, t, 0, 0, 0, d, h, 0, t, 0, 0, 1, t / 2, 0, 0, 1}};
         const auto [pl, u] = md::linalg::lu<true>(a);
-        return u(2, 2) == t * t / d && pl(3, 2) == T{0.5} &&
-               u(3, 3) == T{0.5};
+        return u(2, 2) == t * t / d && pl(3, 2) == T{0.5} && u(3, 3) == T{0.5};
     };
     static_assert(check(0x1p40f, 0x1p-40f, 0x1p10f));
     static_assert(check(0x1p330, 0x1p-330, 0x1p48));
@@ -207,8 +205,8 @@ TEST(LU, FusedResidualSurvivesFlushToZero) {
     // zero. Preserve the result of the same build with DAZ/FTZ disabled.
     const auto check = []<class T>(T a, T b, T c, T residual) {
         using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
-        using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
-                                     std::uint64_t>;
+        using U =
+            std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
         U expected{};
         bool first = true;
         md_test::for_each_denormal_mode([&] {

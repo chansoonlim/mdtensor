@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../checked_cast.hpp"
+#include "../floating.hpp"
 #include "bool_buffer.hpp"
 
 // mdtensor uses operator() in every language mode. Leave Kokkos's C++23
@@ -155,8 +156,8 @@ constexpr void check_empty_span(const E &exts, const Strides &strides) {
         index_t span = 1;
         for (std::size_t i = 0; i < E::rank() && exts.extent(i); ++i) {
             const auto last = exts.extent(i) - 1;
-            const auto room = std::numeric_limits<promoted>::max() -
-                              (span > 0 ? span : 0);
+            const auto room =
+                std::numeric_limits<promoted>::max() - (span > 0 ? span : 0);
             if (strides[i] && last > room / strides[i]) {
                 throw std::length_error("Empty span exceeds index range.");
             }
@@ -244,7 +245,9 @@ class mdarray : public stdex_proposed::mdarray<ElementType, Extents,
             if (!integer_castable<index_t>(n)) {
                 throw std::length_error("Extent exceeds the index range.");
             }
-            if (static_cast<index_t>(n) != n) {
+            // A nonzero subnormal is fractional even when DAZ makes it
+            // compare equal to zero. Keep both signs of actual zero valid.
+            if (detail::subnormal(n) || static_cast<index_t>(n) != n) {
                 throw std::invalid_argument("Fractional extent.");
             }
         } else if (static_cast<std::uintmax_t>(n) >

@@ -54,7 +54,8 @@ template <extents_c exts_t>
 } // namespace detail
 
 template <CopyMode copy = CopyMode::AUTO>
-[[nodiscard]] constexpr auto reshape(auto &&in, auto &&shape)
+[[nodiscard]] constexpr auto reshape(detail::data_operand auto &&in,
+                                     detail::view_shape auto &&shape)
     requires(copy != CopyMode::FALSE || detail::borrowed_source<decltype(in)>)
 {
     const auto in_mds = to_mdspan(std::forward<decltype(in)>(in));

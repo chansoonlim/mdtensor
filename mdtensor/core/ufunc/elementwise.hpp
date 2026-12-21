@@ -19,8 +19,8 @@
 
 namespace mdtensor::core::detail {
 
-[[nodiscard]] constexpr bool where_enabled(const auto &mask)
-    noexcept(arithmetic_or_nullopt_t_c<decltype(mask)>) {
+[[nodiscard]] constexpr bool where_enabled(const auto &mask) noexcept(
+    arithmetic_or_nullopt_t_c<decltype(mask)>) {
     if constexpr (nullopt_t_c<decltype(mask)>) {
         return true;
     } else {
@@ -105,10 +105,11 @@ template <typename Result, Backend backend, AliasMode mode = AliasMode::AUTO,
 
         using roles = std::integer_sequence<
             bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-        constexpr auto stage = checked_input_policy<
-            policy, nullopt_t_c<Out>, decltype(xs)..., decltype(use)>;
-        builtin_elementwise_batch<backend, stage>(
-            kernel, roles{}, snapshot(xs)..., result, use);
+        constexpr auto stage =
+            checked_input_policy<policy, nullopt_t_c<Out>, decltype(xs)...,
+                                 decltype(use)>;
+        builtin_elementwise_batch<backend, stage>(kernel, roles{},
+                                                  snapshot(xs)..., result, use);
         return result;
     };
     return run(kernel_operand<arithmetic_md_c<decltype(mask)>>(in)...);

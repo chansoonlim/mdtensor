@@ -14,6 +14,13 @@
 namespace mdtensor::core {
 namespace detail {
 
+// Both reshape and broadcast_to use an unqualified call so user-defined
+// shape adapters can supply to_extents by argument-dependent lookup.
+template <class T>
+concept view_shape = !policy_c<T> && !alias_output_c<T> && requires(T &&shape) {
+    { to_extents(std::forward<T>(shape)) } -> extents_c;
+};
+
 // Strides and offsets must fit the index type of the broadcast view.
 // A small target shape can still refer to a view with a large row pitch.
 template <mdspan_c View, typename Index, std::size_t... Dims>
@@ -117,8 +124,8 @@ template <mdspan_c View, typename Mapping>
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto broadcast_to(detail::borrowed_source auto &&in,
-                                          auto &&shape) {
+[[nodiscard]] constexpr auto broadcast_to(detail::borrowed_input auto &&in,
+                                          detail::view_shape auto &&shape) {
     const auto in_mds = detail::const_view(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 

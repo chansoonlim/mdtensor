@@ -584,8 +584,7 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
             if constexpr (scalar_mask) {
                 return core::to_const_mdspan(std::nullopt);
             } else {
-                using leading =
-                    std::make_index_sequence<rank - mask_t::rank()>;
+                using leading = std::make_index_sequence<rank - mask_t::rank()>;
                 return detail::reduction_rows<reduced>(
                     core::expand_dims(mask, leading{}));
             }
@@ -629,7 +628,8 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
                             out = core::detail::fp_cast<storage_t>(
                                 detail::sum_row<scalar_mask, protect, Leaf>(
                                     row, selected,
-                                    core::detail::fp_cast<calc_t>(start), plan));
+                                    core::detail::fp_cast<calc_t>(start),
+                                    plan));
                         },
                         src, out_rows, masks, starts);
                 };
@@ -667,16 +667,15 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
 
 } // namespace detail
 
-template <typename dtype = void, bool keepdims = false,
-          core::policy_c P, std::integral axes_t, axes_t... axes,
-          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
+template <typename dtype = void, bool keepdims = false, core::policy_c P,
+          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
+          typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-sum(P, const core::arithmetic_tensor_c auto &in,
-    std::integer_sequence<axes_t, axes...> dims,
-    out_t &&out = out_t{std::nullopt},
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto sum(P, const core::arithmetic_tensor_c auto &in,
+                                 std::integer_sequence<axes_t, axes...> dims,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires(core::ufunc_dtype_c<dtype> &&
              core::ufunc_output_c<
                  out_t, detail::sum_accumulator_t<dtype, decltype(in)>> &&
@@ -687,9 +686,8 @@ sum(P, const core::arithmetic_tensor_c auto &in,
     const auto values = core::to_const_mdspan(in);
     const auto mask = core::to_const_mdspan(where);
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
-        decltype(values), decltype(mask),
-        decltype(core::to_const_mdspan(initial))>;
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>, decltype(values),
+        decltype(mask), decltype(core::to_const_mdspan(initial))>;
     auto result = detail::reduction_result<calc_t, keepdims>(
         core::forward_output<out_t>(out), dims, values, mask, initial);
     if (core::to_mdspan(result).empty())
@@ -717,8 +715,8 @@ sum(P, const core::arithmetic_tensor_c auto &in,
         values, mask, initial,
         [&](const auto &src, const auto &use, const auto &seed) {
             detail::sum_into<calc_t, keepdims, backend, policy,
-                             core::nullopt_t_c<out_t>, leaf>(
-                result, dims, src, use, seed);
+                             core::nullopt_t_c<out_t>, leaf>(result, dims, src,
+                                                             use, seed);
         });
     return result;
 }
@@ -726,53 +724,49 @@ sum(P, const core::arithmetic_tensor_c auto &in,
 template <typename dtype = void, core::policy_c P,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-    requires(!core::integer_sequence_c<initial_t> &&
-             core::ufunc_dtype_c<dtype>)
-[[nodiscard]] constexpr auto
-sum(P execution, const core::arithmetic_tensor_c auto &in,
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+    requires(!core::integer_sequence_c<initial_t> && core::ufunc_dtype_c<dtype>)
+[[nodiscard]] constexpr auto sum(P execution,
+                                 const core::arithmetic_tensor_c auto &in,
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t, initial_t>
 {
-    return mdtensor::sum<dtype>(
-        execution, in, axes<>{}, std::nullopt, initial, where);
+    return mdtensor::sum<dtype>(execution, in, axes<>{}, std::nullopt, initial,
+                                where);
 }
 
-template <typename dtype = void, bool keepdims = false,
-          std::integral axes_t, axes_t... axes,
-          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
+template <typename dtype = void, bool keepdims = false, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
+          typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-sum(const core::arithmetic_tensor_c auto &in,
-    std::integer_sequence<axes_t, axes...> dims,
-    out_t &&out = out_t{std::nullopt},
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
+                                 std::integer_sequence<axes_t, axes...> dims,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires(core::ufunc_dtype_c<dtype> &&
              core::ufunc_output_c<
                  out_t, detail::sum_accumulator_t<dtype, decltype(in)>> &&
              core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
                                      out_t, where_t, initial_t>)
 {
-    return mdtensor::sum<dtype, keepdims>(
-        exec::default_policy, in, dims, std::forward<out_t>(out), initial,
-        where);
+    return mdtensor::sum<dtype, keepdims>(exec::default_policy, in, dims,
+                                          std::forward<out_t>(out), initial,
+                                          where);
 }
 
 template <typename dtype = void, typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-    requires(!core::integer_sequence_c<initial_t> &&
-             core::ufunc_dtype_c<dtype>)
-[[nodiscard]] constexpr auto
-sum(const core::arithmetic_tensor_c auto &in,
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+    requires(!core::integer_sequence_c<initial_t> && core::ufunc_dtype_c<dtype>)
+[[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t, initial_t>
 {
-    return mdtensor::sum<dtype>(
-        exec::default_policy, in, axes<>{}, std::nullopt, initial, where);
+    return mdtensor::sum<dtype>(exec::default_policy, in, axes<>{},
+                                std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

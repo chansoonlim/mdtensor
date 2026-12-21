@@ -108,7 +108,9 @@ compatible_shapes(std::integer_sequence<bool, Input...>, const E &...shapes) {
 template <std::size_t... uranks, bool... bcast>
 [[nodiscard]] constexpr auto broadcast(std::index_sequence<uranks...>,
                                        std::integer_sequence<bool, bcast...>,
-                                       detail::borrowed_source auto &&...ios) {
+                                       detail::borrowed_source auto &&...ios)
+    requires((!bcast || !alias_output_c<decltype(ios)>) && ...)
+{
     static_assert(sizeof...(uranks) == sizeof...(ios));
     static_assert(sizeof...(bcast) == sizeof...(ios));
 

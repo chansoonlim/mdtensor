@@ -44,7 +44,7 @@ consteval bool transpose_axes(std::integer_sequence<I, axes...>) {
 } // namespace detail
 
 template <std::integral axes_t, axes_t... axes>
-[[nodiscard]] constexpr auto transpose(core::detail::borrowed_source auto &&in,
+[[nodiscard]] constexpr auto transpose(core::detail::borrowed_input auto &&in,
                                        std::integer_sequence<axes_t, axes...>)
     requires(detail::transpose_axes<decltype(in)>(
         std::integer_sequence<axes_t, axes...>{}))
@@ -87,12 +87,12 @@ template <std::integral axes_t, axes_t... axes>
             }(std::make_index_sequence<axes_arr.size()>{});
 
         return core::detail::remap_strides<axes_arr>(in_mds, new_extents,
-                                                      new_strides);
+                                                     new_strides);
     }
 }
 
 template <std::int64_t... axes>
-[[nodiscard]] constexpr auto transpose(core::detail::borrowed_source auto &&in)
+[[nodiscard]] constexpr auto transpose(core::detail::borrowed_input auto &&in)
     requires(detail::transpose_axes<decltype(in)>(
         std::integer_sequence<std::int64_t, axes...>{}))
 {

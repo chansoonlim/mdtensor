@@ -290,8 +290,8 @@ template <class T> constexpr T scalar_product(T a, T b) {
                                   widen_float_result(b));
     } else {
         if (check_product_range(a, b))
-            return retry_product(1, [&](int) { return a; },
-                                 [&](int) { return b; }, a * b);
+            return retry_product(
+                1, [&](int) { return a; }, [&](int) { return b; }, a * b);
         return a * b;
     }
 }
@@ -337,8 +337,8 @@ constexpr double add_float_product(double &sum, double term) {
     };
     const double next = rounded(sum + term);
     const double delta = rounded(next - sum);
-    const double tail = rounded(rounded(sum - rounded(next - delta)) +
-                                rounded(term - delta));
+    const double tail =
+        rounded(rounded(sum - rounded(next - delta)) + rounded(term - delta));
     sum = next;
     return tail;
 }
@@ -678,11 +678,28 @@ template <class T, core::Accuracy A, bool protect, class Index>
                  total >= fp_magnitude(std::numeric_limits<W>::infinity()) ||
                  (total >> 52) + loss >= (bits >> 52) + 26;
     } else {
-        retry |= bits - low >= high - low;
+        // Each lane can repeatedly discard a half-ulp. At either end
+        // of the normal range this can change the result class even
+        // if every partial sum looks normal. Reserve the two boundary
+        // binades without extra work inside the vectorized loop.
+        constexpr auto floor = fp_magnitude(2 * std::numeric_limits<T>::min());
+        constexpr auto cap = fp_magnitude(std::numeric_limits<T>::max() / 2);
+        retry |= bits - floor >= cap - floor;
     }
     if (retry)
         return contract_impl<T, protect>(n, x, y);
     return static_cast<T>(sum);
+}
+
+// The upper boundary binade covers half the range. With p significant
+// bits this is 2^p half-ulps of the largest finite value. Budget one
+// per product, one per lane addition and three for the final fold.
+// Check the length before starting a pass that could stagnate entirely.
+template <core::detail::binary_float T>
+[[nodiscard]] constexpr bool fast_product_length(std::uint64_t n) {
+    constexpr auto half = std::uint64_t{1}
+                          << (std::numeric_limits<T>::digits - 1);
+    return n < half - 1; // 2*n + 3 < 2^p, without overflowing the count.
 }
 
 template <class T, bool protect, core::Accuracy A, class Index>
@@ -692,7 +709,8 @@ constexpr T policy_product(Index n, const auto &x, const auto &y) {
                   (std::same_as<T, float> || std::same_as<T, double>)) {
         // A speculative operation can overflow before a retry is possible
         // in a constant expression. Keep the checked path there.
-        if (!std::is_constant_evaluated())
+        if (!std::is_constant_evaluated() &&
+            (A != core::Accuracy::FAST || fast_product_length<T>(n)))
             return lane_product<T, A, protect>(n, x, y);
     }
     return contract_impl<T, protect>(n, x, y);

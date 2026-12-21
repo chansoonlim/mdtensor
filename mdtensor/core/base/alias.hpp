@@ -72,6 +72,19 @@ struct output_policy<alias_output<Mode, View>> {
 template <typename T>
 concept alias_output_c = detail::output_policy<std::remove_cvref_t<T>>::tagged;
 
+namespace detail {
+
+// Shape-only and view operations also accept non-arithmetic elements. Keep
+// those types and adapters, but never interpret a selector as scalar data
+// or silently strip an output policy. Explicit view extraction is separate.
+template <class T>
+concept data_operand = view_source<T> && !alias_output_c<T>;
+
+template <class T>
+concept borrowed_input = borrowed_source<T> && data_operand<T>;
+
+} // namespace detail
+
 template <AliasMode Mode, typename... Ts>
 inline constexpr AliasMode combined_alias_mode_v = [] {
     static_assert(Mode == AliasMode::AUTO || Mode == AliasMode::NO_ALIAS ||

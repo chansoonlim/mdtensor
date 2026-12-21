@@ -72,8 +72,8 @@ template <class Op> constexpr bool static_binary_contract() {
     const auto out = Op::template call<md::exec::accurate>(x, y);
     static_assert(decltype(out)::rank() == 1);
     static_assert(decltype(out)::static_extent(0) == 3);
-    static_assert(std::same_as<typename decltype(out)::value_type,
-                               typename Op::result>);
+    static_assert(
+        std::same_as<typename decltype(out)::value_type, typename Op::result>);
     for (std::size_t i = 0; i < 3; ++i)
         if (out(i) != Op::reference(x(i), y))
             return false;
@@ -91,8 +91,8 @@ void check_binary_contract(std::size_t n, bool broadcast) {
     ASSERT_LE(n, capacity);
     SCOPED_TRACE(::testing::Message()
                  << "accuracy=" << static_cast<int>(Exec.accuracy)
-                 << " backend=" << static_cast<int>(Exec.backend)
-                 << " n=" << n << " broadcast=" << broadcast);
+                 << " backend=" << static_cast<int>(Exec.backend) << " n=" << n
+                 << " broadcast=" << broadcast);
 
     std::array<X, capacity + 1> a{};
     std::array<Y, capacity> b{};

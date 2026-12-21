@@ -81,6 +81,8 @@ TEST(submdspan, UnqualifiedArrayConversions) {
     using Tag = decltype(md::noalias(std::declval<A &>()));
     static_assert(bare_view<Tag> && bare_read<Tag> && bare_write<Tag>);
     static_assert(!md::core::writable_output_c<Tag>);
+    static_assert(!bare_view<const md::Policy<> &> &&
+                  !bare_read<const md::Policy<> &>);
     A a(2, 2);
     const auto read = to_const_mdspan(a);
     static_assert(std::is_const_v<typename decltype(read)::element_type>);
@@ -181,6 +183,9 @@ TEST(submdspan, IndexedBroadcastRespectsOwnerLifetime) {
     static_assert(!indexed_broadcast<A &, A>);
     static_assert(!indexed_broadcast<int, A &>);
     static_assert(indexed_broadcast<const A &, A &>);
+    using Tag = decltype(md::noalias(std::declval<A &>()));
+    static_assert(!indexed_broadcast<Tag, A &>);
+    static_assert(indexed_broadcast<A &, Tag>);
 
     using Borrow = md::core::mdarray<int, Shape, md::core::stdex::layout_right,
                                      std::span<int>>;

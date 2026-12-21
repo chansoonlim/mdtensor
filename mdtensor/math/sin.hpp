@@ -29,17 +29,18 @@ sin_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
     const auto x = core::detail::fp_cast<calc_t>(in);
     // For a subnormal argument the cubic correction is below half an ulp.
-    core::detail::store_result(out, core::detail::subnormal(x) ? x : std::sin(x));
+    core::detail::store_result(out,
+                               core::detail::subnormal(x) ? x : std::sin(x));
 }
 
 } // namespace ufunc
 
-template <core::floating_ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::floating_ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-sin(P, const core::arithmetic_tensor_c auto &in,
-    out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto sin(P, const core::arithmetic_tensor_c auto &in,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const where_t &where = std::nullopt)
     requires core::ufunc_output_c<
         out_t, core::floating_calc_type_t<dtype, decltype(in)>>
 {

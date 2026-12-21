@@ -15,6 +15,7 @@
 #include <tuple>
 
 #include "../core/base/checked_cast.hpp"
+#include "../creation/detail/arguments.hpp"
 #include "../creation/empty.hpp"
 #include "generator/generator.hpp"
 #include "seed.hpp"
@@ -119,8 +120,8 @@ constexpr void randint_prefix(auto &draw, const Grid &grid, auto out,
         std::array<typename Grid::index_type, Grid::rank()> pos{};
         core::batch(
             [&](auto &&value) {
-                std::apply(
-                    [&](auto... i) { draw(value, a(i...), b(i...)); }, pos);
+                std::apply([&](auto... i) { draw(value, a(i...), b(i...)); },
+                           pos);
                 for (auto d = Grid::rank(); d-- > 0;) {
                     if (++pos[d] < grid.extent(d)) {
                         break;
@@ -131,17 +132,20 @@ constexpr void randint_prefix(auto &draw, const Grid &grid, auto out,
             dst);
     };
     core::detail::with_safe_ios<false, Mode>(
-        std::integer_sequence<bool, false, true, true>{}, fill, out, low,
-        high);
+        std::integer_sequence<bool, false, true, true>{}, fill, out, low, high);
 }
+
+template <class T>
+concept optional_bound = core::nullopt_t_c<T> || core::readable_operand_c<T>;
 
 } // namespace detail
 
 template <std::integral value_t = int,
           typename EngineType = default_random_engine_t,
-          typename shape_t = core::extents<std::uint8_t>,
-          typename low_t = std::nullopt_t, typename high_t = std::nullopt_t,
-          typename out_t = std::nullopt_t>
+          core::shape_c shape_t = core::extents<std::uint8_t>,
+          detail::optional_bound low_t = std::nullopt_t,
+          detail::optional_bound high_t = std::nullopt_t,
+          mdtensor::detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
         high_t &&high = high_t{std::nullopt}, out_t &&out = out_t{std::nullopt},

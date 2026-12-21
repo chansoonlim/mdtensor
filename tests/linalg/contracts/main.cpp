@@ -82,8 +82,10 @@ TEST(FactorizationShape, DeclaredDtypePrecedesPromotionAndAliasing) {
     EXPECT_FALSE(la::solve<double>(a, b).second);
     EXPECT_FALSE(la::inv<double>(a).second);
     const auto check = [&]<md::AliasMode mode>() {
-        EXPECT_FALSE(la::solve<double>(a, b, md::with_alias_mode<mode>(x)).second);
-        EXPECT_FALSE(la::inv<double>(a, md::with_alias_mode<mode>(inverse)).second);
+        EXPECT_FALSE(
+            la::solve<double>(a, b, md::with_alias_mode<mode>(x)).second);
+        EXPECT_FALSE(
+            la::inv<double>(a, md::with_alias_mode<mode>(inverse)).second);
     };
     check.template operator()<md::AliasMode::AUTO>();
     check.template operator()<md::AliasMode::NO_ALIAS>();
@@ -270,8 +272,8 @@ TEST(Contraction, PreserveAccessorValuesAndReferences) {
         using Entry = ReadOnlyEntry<T>;
         using Reader = ProductReader<T, false>;
         using Shape = md::extents<std::size_t, 1>;
-        using View = md::mdspan<const T, Shape, md::core::stdex::layout_right,
-                                Reader>;
+        using View =
+            md::mdspan<const T, Shape, md::core::stdex::layout_right, Reader>;
         const volatile T tiny = 0x1p-149;
         const Entry data[]{Entry(tiny)};
         const View v(data, typename View::mapping_type{}, Reader{});

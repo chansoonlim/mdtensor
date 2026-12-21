@@ -119,8 +119,7 @@ TEST(compile_time, 3) {
 }
 
 namespace {
-template <typename T, md::Backend backend>
-void check_broadcast_division() {
+template <typename T, md::Backend backend> void check_broadcast_division() {
     // NumPy 2.3.5 gives the same result for scalar and array divisors.
     // All inputs and quotients here are normal, but the reciprocal of
     // the divisor would be subnormal under fast-math.
@@ -184,8 +183,7 @@ TEST(Divide, BroadcastRangeBoundaries) {
 
             using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
                                          std::uint64_t>;
-            constexpr U sign =
-                U{1} << (std::numeric_limits<U>::digits - 1);
+            constexpr U sign = U{1} << (std::numeric_limits<U>::digits - 1);
             volatile T negative_zero = std::bit_cast<T>(sign);
             values(0) = negative_zero;
             values(1) = T{0};

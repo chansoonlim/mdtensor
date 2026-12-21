@@ -27,8 +27,7 @@ namespace detail {
 // Round to the requested calculation dtype before widening to the LDL
 // workspace or to a supplied output. Either conversion can involve a
 // representable subnormal, even when the original input is normal.
-template <class Calc, class To>
-constexpr To cholesky_value(auto x) {
+template <class Calc, class To> constexpr To cholesky_value(auto x) {
     return core::detail::fp_cast<To>(core::detail::fp_cast<Calc>(x));
 }
 
@@ -792,7 +791,8 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
         const int shift = ld(j, j).blocks;
         // An exact positive pivot can still yield a zero diagonal in
         // the requested calculation dtype, even with a wider output.
-        using output_t = typename std::remove_cvref_t<decltype(dst)>::value_type;
+        using output_t =
+            typename std::remove_cvref_t<decltype(dst)>::value_type;
         const auto diagonal = cholesky_value<calc_t, output_t>(
             pair::restore(root * scale(j), shift));
         if (!usable_diagonal(diagonal))
@@ -813,10 +813,9 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
 // and can restart from the stable source if a check is inconclusive.
 // Only the unselected triangle of the destination holds temporary bounds.
 template <class Calc, class Work, bool Balanced, class Out, class I>
-[[nodiscard]] constexpr bool direct_cholesky(I n, const Out &dst,
-                                             const auto &entry,
-                                             const auto &read,
-                                             const auto &work) {
+[[nodiscard]] constexpr bool
+direct_cholesky(I n, const Out &dst, const auto &entry, const auto &read,
+                const auto &work) {
 #if defined(__clang__) && __clang_major__ >= 12
 #pragma float_control(precise, on)
 #endif
@@ -855,9 +854,8 @@ template <class Calc, class Work, bool Balanced, class Out, class I>
             }
             Work sum = 0;
             for (I k = first; k < j; ++k) {
-                const Work product =
-                    static_cast<Work>(work(i, k)) *
-                    static_cast<Work>(work(j, k));
+                const Work product = static_cast<Work>(work(i, k)) *
+                                     static_cast<Work>(work(j, k));
 #if defined(REAL_GCC) && REAL_GCC >= 12
                 // Preserve the same rounding on both triangle layouts.
                 sum += __builtin_assoc_barrier(product);
@@ -868,21 +866,52 @@ template <class Calc, class Work, bool Balanced, class Out, class I>
                 sum += product;
 #endif
             }
-            const Work delta = aij - sum;
+            Work divisor = static_cast<Work>(work(j, j));
             if constexpr (Balanced) {
                 // Cauchy-Schwarz bounds the absolute update by the largest
                 // diagonal. Distinguish structural zeros from cancellation.
-                if (first < j && magnitude(delta) <= rel * peak) {
+                if (first < j && magnitude(aij - sum) <= rel * peak) {
                     if (aij != 0)
                         return false;
                     for (I k = first; k < j; ++k)
                         if (work(i, k) != 0 && work(j, k) != 0)
                             return false;
                 }
+            } else {
+                // A zero input can acquire a subnormal update that becomes
+                // normal after division by a small pivot. Re-evaluate that
+                // dot and scale its divisor by the same power of two. The
+                // bounds on earlier rows leave room for these shifts.
+                constexpr Work floor = std::numeric_limits<Work>::min() / eps;
+                if (!bits && first < j && magnitude(sum) <= floor) {
+                    constexpr Work scale = sizeof(Work) == 4 ? 0x1p64 : 0x1p256;
+                    sum = 0;
+                    for (I k = first; k < j; ++k) {
+                        const Work u = work(i, k), v = work(j, k);
+                        if (u == 0 || v == 0)
+                            continue;
+                        // Reassociation must not move scaling past u*v.
+                        using pair = cholesky_pair<Work>;
+                        const Work scaled = pair::rounded(u * scale);
+                        const Work term = pair::rounded(scaled * v);
+                        // Keep at least a normal ulp even on cancellation.
+                        if (magnitude(term) < floor)
+                            return false;
+                        sum += term;
+                    }
+                    divisor *= scale;
+                }
             }
-            const Work x = delta / static_cast<Work>(work(j, j));
+            const Work delta = aij - sum;
+            const Work x = delta / divisor;
             if (magnitude(x) > cap)
                 return false;
+            if constexpr (!Balanced) {
+                // A vanished factor can corrupt subsequent columns.
+                if (delta != 0 &&
+                    magnitude(x) < std::numeric_limits<Work>::min())
+                    return false;
+            }
             work(i, j) = x;
             squares += x * x;
             influence += magnitude(x) * static_cast<Work>(entry(dst, j, n - 1));
@@ -915,7 +944,7 @@ template <class Calc, class Work, bool Balanced, class Out, class I>
 
 template <class calc_t, core::Accuracy accuracy, class Src, class Dst>
 [[nodiscard]] constexpr bool adaptive_cholesky(const Src &src, const Dst &dst,
-                                                const auto &entry) {
+                                               const auto &entry) {
     // Early rounding of a factor can reverse the sign of a later pivot,
     // even when that pivot is well outside its local rounding tolerance.
     constexpr bool widen = std::same_as<calc_t, float>;
@@ -1263,7 +1292,7 @@ template <class calc_t, core::Accuracy accuracy, class Src, class Dst>
         if constexpr (accuracy == core::Accuracy::BALANCED &&
                       core::detail::binary_float<calc_t>) {
             if (direct_cholesky<calc_t, work_t, true>(n, dst, entry, read,
-                                                       work))
+                                                      work))
                 return true;
         }
         return factor(work);
@@ -1321,8 +1350,7 @@ template <bool upper, core::floating_c calc_t,
 
 template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto cholesky(P, auto &&in,
-                                      const bool upper = false,
+[[nodiscard]] constexpr auto cholesky(P, auto &&in, const bool upper = false,
                                       out_t &&out = out_t{std::nullopt})
     requires detail::square_call_c<dtype, decltype(in), out_t>
 {
@@ -1404,9 +1432,9 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
                                       out_t &&out = out_t{std::nullopt})
     requires detail::square_call_c<dtype, decltype(in), out_t>
 {
-    return mdtensor::linalg::cholesky<dtype>(
-        exec::default_policy, std::forward<decltype(in)>(in), upper,
-        std::forward<out_t>(out));
+    return mdtensor::linalg::cholesky<dtype>(exec::default_policy,
+                                             std::forward<decltype(in)>(in),
+                                             upper, std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

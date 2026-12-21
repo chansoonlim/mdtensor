@@ -40,9 +40,9 @@ invert_ufunc(const core::integral_c auto &in, core::arithmetic_c auto &out,
 
 template <core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-invert(P, const core::integral_tensor_c auto &in,
-       out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto invert(P, const core::integral_tensor_c auto &in,
+                                    out_t &&out = out_t{std::nullopt},
+                                    const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, core::calc_type_t<void, decltype(in)>>
 {
     using calc_t = core::calc_type_t<void, decltype(in)>;
@@ -58,8 +58,8 @@ template <typename out_t = std::nullopt_t,
                                     const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, core::calc_type_t<void, decltype(in)>>
 {
-    return mdtensor::invert(exec::default_policy, in,
-                            std::forward<out_t>(out), where);
+    return mdtensor::invert(exec::default_policy, in, std::forward<out_t>(out),
+                            where);
 }
 
 namespace operators {

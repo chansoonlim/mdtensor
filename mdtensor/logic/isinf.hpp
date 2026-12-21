@@ -45,9 +45,9 @@ isinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 template <core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-isinf(P, const core::arithmetic_tensor_c auto &in,
-      out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto isinf(P, const core::arithmetic_tensor_c auto &in,
+                                   out_t &&out = out_t{std::nullopt},
+                                   const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
     return core::detail::apply_elementwise<bool, P::backend>(
@@ -62,8 +62,8 @@ template <typename out_t = std::nullopt_t,
                                    const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return mdtensor::isinf(exec::default_policy, in,
-                           std::forward<out_t>(out), where);
+    return mdtensor::isinf(exec::default_policy, in, std::forward<out_t>(out),
+                           where);
 }
 
 } // namespace mdtensor

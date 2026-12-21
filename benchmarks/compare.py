@@ -7,12 +7,16 @@ Run the same sizes, dtypes, filters and thread settings in both builds. Use
 then run python3 benchmarks/compare.py before.json after.json > comparison.csv.
 A ratio below 1 means the candidate was faster. OpenMP CPU time covers the
 benchmark thread only. Conditions marked unknown need independent verification.
+Use --probe-team on both OpenMP runs to compare worker CPU masks in thread
+order. The probe measures the setup team, which can change with dynamic teams.
+Use --strict to require complete, matching conditions.
 """
 
 import argparse
 import csv
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -75,10 +79,34 @@ CONTEXT = ("host_name", "num_cpus", "library_version", "library_build_type",
 OPENMP = ("mdtensor.omp_num_threads", "mdtensor.omp_max_threads",
           "mdtensor.omp_thread_limit", "mdtensor.omp_dynamic",
           "mdtensor.omp_proc_bind", "mdtensor.omp_places",
-          "mdtensor.omp_wait_policy", "mdtensor.omp_probe_team")
+          "mdtensor.omp_wait_policy", "mdtensor.gomp_cpu_affinity",
+          "mdtensor.kmp_affinity", "mdtensor.kmp_hw_subset",
+          "mdtensor.omp_probe_team", "mdtensor.omp_probe_affinity")
 
 
-def check_conditions(before, after, allow_mismatch=False):
+def worker_affinity(context):
+    """Require a complete, ordered list of Linux CPU masks for the probe."""
+    masks = context.get("mdtensor.omp_probe_affinity")
+    if not isinstance(masks, str):
+        return "unknown"
+    workers = masks.split("|")
+    if str(len(workers)) != context.get("mdtensor.omp_probe_team"):
+        return "unknown"
+    for mask in workers:
+        previous = -1
+        for entry in mask.split(","):
+            interval = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", entry)
+            if not interval:
+                return "unknown"
+            start, stop = interval.groups()
+            end = int(stop or start)
+            if not previous < int(start) <= end:
+                return "unknown"
+            previous = end
+    return masks
+
+
+def check_conditions(before, after, allow_mismatch=False, *, strict=False):
     """Compare stable fields only. Runtime clock and load naturally vary."""
     left, right = before.get("context", {}), after.get("context", {})
     keys = CONTEXT
@@ -97,7 +125,10 @@ def check_conditions(before, after, allow_mismatch=False):
             missing.add(key)
 
     for key in keys:
-        check(key, left.get(key), right.get(key))
+        if key == "mdtensor.omp_probe_affinity":
+            check(key, worker_affinity(left), worker_affinity(right))
+        else:
+            check(key, left.get(key), right.get(key))
 
     def metrics(document):
         return {r["run_name"]: r for r in document["benchmarks"]
@@ -116,8 +147,10 @@ def check_conditions(before, after, allow_mismatch=False):
             raise ValueError(message + " (use --allow-mismatch to compare explicitly)")
         print("warning:", message, file=sys.stderr)
     if missing:
-        print("warning: unknown benchmark conditions:", ", ".join(sorted(missing)),
-              file=sys.stderr)
+        message = "unknown benchmark conditions: " + ", ".join(sorted(missing))
+        if strict:
+            raise ValueError(message)
+        print("warning:", message, file=sys.stderr)
     return "mismatch" if different else "unknown" if missing else "matched"
 
 
@@ -157,14 +190,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
-    parser.add_argument("--allow-mismatch", action="store_true",
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--allow-mismatch", action="store_true",
                         help="report ratios even when recorded conditions differ")
+    policy.add_argument("--strict", action="store_true",
+                        help="reject unknown as well as mismatched conditions")
     args = parser.parse_args()
     try:
         before, after = (json.loads(p.read_text()) for p in (args.before, args.after))
         old, new = before["benchmarks"], after["benchmarks"]
         rows = list(compare(medians(old), medians(new)))
-        status = check_conditions(before, after, args.allow_mismatch)
+        status = check_conditions(before, after, args.allow_mismatch, strict=args.strict)
         old_stats, new_stats = statistics(old), statistics(new)
     except (ValueError, TypeError, KeyError, OSError, OverflowError, AttributeError) as error:
         parser.error(str(error))

@@ -21,15 +21,15 @@ struct Target {
     }
 
     template <typename dtype> static inline void run(benchmark::State &state) {
-        raw_add::measure<dtype>(
-            state, [](const dtype *a, const dtype *b, dtype *out, std::size_t n) {
+        raw_add::measure<dtype>(state, [](const dtype *a, const dtype *b,
+                                          dtype *out, std::size_t n) {
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-                for (std::size_t i = 0; i < n; ++i) {
-                    out[i] = raw_add::sum(a[i], b[i]);
-                }
-            });
+            for (std::size_t i = 0; i < n; ++i) {
+                out[i] = raw_add::sum(a[i], b[i]);
+            }
+        });
     }
 };
 

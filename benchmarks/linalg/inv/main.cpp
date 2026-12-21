@@ -39,7 +39,8 @@ struct Target {
 
         // Verify both products independently of the contraction kernels.
         long double worst = 0;
-        const auto tolerance = 16.L * len * std::numeric_limits<dtype>::epsilon();
+        const auto tolerance =
+            16.L * len * std::numeric_limits<dtype>::epsilon();
         for (std::size_t i = 0; i < len; ++i) {
             for (std::size_t j = 0; j < len; ++j) {
                 long double left = i == j, right = i == j;

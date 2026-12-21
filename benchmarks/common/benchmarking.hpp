@@ -27,6 +27,7 @@
 #include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <benchmark/benchmark.h>
 #ifdef _OPENMP
@@ -286,8 +287,7 @@ inline void register_policy(const Options &options, const Settings &settings,
                             std::string_view dtype_name,
                             std::string_view mpmode_name,
                             std::string_view accuracy_name) {
-    std::string name =
-        make_benchmark_name(settings, dtype_name, mpmode_name);
+    std::string name = make_benchmark_name(settings, dtype_name, mpmode_name);
     if (options.accuracy == "all")
         name += "/" + std::string(accuracy_name);
     if constexpr (requires { Target::suffix; })
@@ -341,7 +341,8 @@ register_one(const Options &options, const Settings &settings,
         constexpr bool selectable = [] {
             if constexpr (requires { Target::compare_accuracy; })
                 return Target::compare_accuracy &&
-                       (std::same_as<dtype, float> || std::same_as<dtype, double>);
+                       (std::same_as<dtype, float> ||
+                        std::same_as<dtype, double>);
             return false;
         }();
         const bool all = options.accuracy == "all";
@@ -506,16 +507,42 @@ inline void add_context(const Options &options, const Settings &settings) {
     add("omp_proc_bind", env("OMP_PROC_BIND"));
     add("omp_places", env("OMP_PLACES"));
     add("omp_wait_policy", env("OMP_WAIT_POLICY"));
+    add("gomp_cpu_affinity", env("GOMP_CPU_AFFINITY"));
+    add("kmp_affinity", env("KMP_AFFINITY"));
+    add("kmp_hw_subset", env("KMP_HW_SUBSET"));
     if (options.probe_team) {
+        // /proc/self/status describes the leader only. Read each worker's
+        // allowed CPUs after binding, preserving duplicates and team order.
+        // The current CPU of an unbound thread can change while sampling.
+        std::vector<std::string> masks(
+            std::min(omp_get_max_threads(), omp_get_thread_limit()));
         int size = 0;
-#pragma omp parallel shared(size)
+#pragma omp parallel shared(size, masks)
         {
 #pragma omp single
             size = omp_get_num_threads();
+            try {
+                masks[omp_get_thread_num()] = proc_value(
+                    "/proc/thread-self/status", "Cpus_allowed_list:");
+            } catch (...) {
+                // Leave the entry empty. Exceptions cannot escape the team.
+            }
+        }
+        std::string placement;
+        for (int i = 0; i < size; ++i) {
+            if (masks[i].empty() || masks[i] == "unknown") {
+                placement = "unknown";
+                break;
+            }
+            if (i)
+                placement += '|';
+            placement += masks[i];
         }
         add("omp_probe_team", std::to_string(size));
+        add("omp_probe_affinity", placement);
     } else {
         add("omp_probe_team", "unmeasured");
+        add("omp_probe_affinity", "unmeasured");
     }
 #else
     add("openmp", "disabled");
@@ -539,8 +566,7 @@ template <typename... Targets>
         if (registered_count == 0) {
             std::cerr << "No benchmark combination matched dtype="
                       << options.dtype << ", backend=" << options.backend
-                      << ", accuracy=" << options.accuracy
-                      << '\n';
+                      << ", accuracy=" << options.accuracy << '\n';
             return EXIT_FAILURE;
         }
 

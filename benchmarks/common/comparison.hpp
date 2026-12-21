@@ -48,8 +48,14 @@ template <class Operation, bool Tiny> struct Comparison {
                 int order;
             };
             static constexpr std::array<Pair, 8> pairs{{
-                {-d, 0, -1}, {d, 0, 1}, {-T{0}, T{0}, 0}, {d, d, 0},
-                {d, -d, 1},  {-d, d, -1}, {-d, -d, 0},    {0, d, -1},
+                {-d, 0, -1},
+                {d, 0, 1},
+                {-T{0}, T{0}, 0},
+                {d, d, 0},
+                {d, -d, 1},
+                {-d, d, -1},
+                {-d, -d, 0},
+                {0, d, -1},
             }};
             return pairs[i % pairs.size()];
         };

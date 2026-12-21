@@ -29,7 +29,7 @@ template <core::extents_c Shape>
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto flatten(auto &&in) {
+[[nodiscard]] constexpr auto flatten(core::detail::data_operand auto &&in) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     return reshape<core::CopyMode::TRUE>(

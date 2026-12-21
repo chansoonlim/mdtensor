@@ -89,8 +89,9 @@ TEST(ReductionContract, StaticAxesAndShapesMatchOverloadResolution) {
     static_assert(!accepts_any_reduction<md::axes<0, 1, 0>>);
     static_assert(!accepts_any_reduction<
                   std::integer_sequence<int, std::numeric_limits<int>::min()>>);
-    static_assert(!accepts_any_reduction<
-                  std::index_sequence<std::numeric_limits<std::size_t>::max()>>);
+    static_assert(
+        !accepts_any_reduction<
+            std::index_sequence<std::numeric_limits<std::size_t>::max()>>);
     static_assert(!accepts_any_reduction<md::axes<-1>, Fixed<double, 3>>);
     static_assert(!accepts_any_reduction<md::axes<-1>, Keep>);
     static_assert(!accepts_any_reduction<md::axes<-1>, Row, true>);
@@ -167,13 +168,14 @@ TEST(ReductionContract, BooleanInitialUsesStoredTruth) {
     // NumPy 2.3.5 treats every nonzero seed (including NaN) as true.
     // Check both signs of zero and subnormal values even in flush modes.
     using L = std::numeric_limits<double>;
-    constexpr Fixed<double, 7> seeds{{0., -0., L::denorm_min(), -L::denorm_min(),
-                                      L::infinity(), -L::infinity(),
-                                      L::quiet_NaN()}};
+    constexpr Fixed<double, 7> seeds{{0., -0., L::denorm_min(),
+                                      -L::denorm_min(), L::infinity(),
+                                      -L::infinity(), L::quiet_NaN()}};
     constexpr Fixed<double, 1> zero{{0.}};
     constexpr Fixed<bool, 1> flags{{false}};
     constexpr Fixed<bool, 7, 1> rows{};
-    constexpr auto masked = md::sum<bool>(rows, last, std::nullopt, seeds, false);
+    constexpr auto masked =
+        md::sum<bool>(rows, last, std::nullopt, seeds, false);
     static_assert(!masked(1) && masked(2) && masked(6));
     const auto empty = md::full<bool>(md::dims<2>{7, 0}, false);
     const auto sums = md::sum<bool>(empty, last, std::nullopt, seeds);
@@ -615,13 +617,12 @@ TEST(ReductionContract, CompleteMaskedRowsBeforeKeptAxis) {
                 m(0, 1, 0) = k != 1;
                 m(0, 1, n - 1) = k != 2;
                 auto y = md::sum(a, axes, std::nullopt, std::nullopt, m);
-                const auto expected = rows == 2 || (rows == 4 && j == 0)
-                                          ? two[j][k]
-                                          : more[j][k];
+                const auto expected =
+                    rows == 2 || (rows == 4 && j == 0) ? two[j][k] : more[j][k];
                 EXPECT_EQ(y(0), expected);
                 Fixed<float, 2> copy{};
-                static_cast<void>(md::sum(a, axes, md::always_copy(copy),
-                                          std::nullopt, m));
+                static_cast<void>(
+                    md::sum(a, axes, md::always_copy(copy), std::nullopt, m));
                 EXPECT_EQ(copy(0), y(0));
                 if (rows == 2 && n == 2049) {
                     EXPECT_EQ(y(1), 2e38f);
@@ -910,8 +911,9 @@ TEST(ReductionContract,
             data, L::mapping<E>{}, SumReader<int>{&reads});
         const Fixed<bool, 2> mask{{true, false}};
         Fixed<int, 2> out{};
-        static_cast<void>(md::sum<int>(
-            md::exec::native, a, last, md::with_alias_mode<mode>(out), 0, mask));
+        static_cast<void>(md::sum<int>(md::exec::native, a, last,
+                                       md::with_alias_mode<mode>(out), 0,
+                                       mask));
         if (reads != 2 || out(0) != 1 || out(1) != 3)
             return false;
 
@@ -927,9 +929,8 @@ TEST(ReductionContract,
             return false;
         const auto scalar = md::submdspan(b, 0, 0);
         double total = 0;
-        static_cast<void>(md::sum(
-            md::exec::native, scalar, md::axes<>{},
-            md::with_alias_mode<mode>(total), 8., false));
+        static_cast<void>(md::sum(md::exec::native, scalar, md::axes<>{},
+                                  md::with_alias_mode<mode>(total), 8., false));
         const auto r = md::sum(md::exec::native, scalar, 8., false);
         return r == 8. && total == 8. && md::min(a, 9, false) == 9 &&
                md::all(a, false) && !md::any(a, false) && reads == 0;
@@ -1029,10 +1030,9 @@ template <typename T> struct SingleRead {
     auto offset(const T *p, std::size_t i) const { return p + i; }
 };
 
-template <class T, class E>
-auto once(const T *p, E e, int &count) {
-    using V = md::mdspan<const T, E, md::core::stdex::layout_right,
-                         SingleRead<T>>;
+template <class T, class E> auto once(const T *p, E e, int &count) {
+    using V =
+        md::mdspan<const T, E, md::core::stdex::layout_right, SingleRead<T>>;
     return V(p, typename V::mapping_type(e), SingleRead<T>{&count});
 }
 
@@ -1094,8 +1094,8 @@ TEST(ReductionContract, ValidateAndConsumeSameSelectedValue) {
     // noalias bypasses the usual overlap snapshot.
     seeds = 0;
     Fixed<bool, 2> dest{};
-    static_cast<void>(md::max(Fixed<bool, 2, 1>{}, last, md::noalias(dest),
-                              seed));
+    static_cast<void>(
+        md::max(Fixed<bool, 2, 1>{}, last, md::noalias(dest), seed));
     EXPECT_EQ(seeds, 1);
     EXPECT_TRUE(dest(0) && dest(1));
 }
@@ -1138,8 +1138,8 @@ TEST(ReductionContract, DeclaredDtypePrecedesSeedAndMaskPromotion) {
     EXPECT_EQ(md::sum<double>(values, 0., Scalar(&tiny)), 0.);
     EXPECT_EQ(md::sum<double>(values, last, std::nullopt, View(&init))(0),
               16777218.);
-    static_cast<void>(md::sum<double>(values, last, md::always_copy(out),
-                                      View(&init)));
+    static_cast<void>(
+        md::sum<double>(values, last, md::always_copy(out), View(&init)));
     EXPECT_EQ(out(0), 16777218.);
 }
 
@@ -1184,14 +1184,15 @@ struct MaskReader {
 TEST(ReductionContract, ThrowingScalarMaskReturnsToCaller) {
     const bool selected = true;
     const md::mdspan<const bool, md::dims<0>, md::core::stdex::layout_right,
-                     MaskReader> mask(&selected);
+                     MaskReader>
+        mask(&selected);
     Fixed<float, 2, 2> x{{1.f, 2.f, 3.f, 4.f}};
     Fixed<float, 2> out{{7.f, 9.f}};
     EXPECT_THROW(static_cast<void>(md::sum(x, 0, mask)), std::runtime_error);
 #ifdef MDTENSOR_USE_OPENMP
-    EXPECT_THROW(static_cast<void>(
-                     md::sum(md::exec::openmp, x, last, out, 0, mask)),
-                 std::runtime_error);
+    EXPECT_THROW(
+        static_cast<void>(md::sum(md::exec::openmp, x, last, out, 0, mask)),
+        std::runtime_error);
 #endif
     EXPECT_MD_EQ(out, (Fixed<float, 2>{{7.f, 9.f}}));
 }

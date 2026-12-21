@@ -37,8 +37,7 @@ concept ufunc_optional_input_c = nullopt_t_c<T> || arithmetic_tensor_c<T>;
 // but must never bind as an input, shape prototype or tolerance.
 template <class T>
 concept readable_operand_c =
-    arithmetic_tensor_c<T> ||
-    (!alias_output_c<T> && requires(T &operand) {
+    arithmetic_tensor_c<T> || (!alias_output_c<T> && requires(T &operand) {
         { operand.to_mdspan() } -> mdspan_c;
         requires arithmetic_md_c<decltype(operand.to_mdspan())>;
     });

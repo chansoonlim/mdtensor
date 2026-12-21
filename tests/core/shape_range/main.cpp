@@ -95,6 +95,25 @@ TEST(ShapeRange, ChecksSourceDimensionsBeforeConversion) {
     EXPECT_EQ(Narrow(C{}, 2.).container().size(), 40u);
 }
 
+TEST(ShapeRange, DenormalDimensionsRemainFractional) {
+    using Matrix = md::tensor<int, md::dims<2>>;
+    const auto check = []<class T>() {
+        const volatile T small = std::numeric_limits<T>::denorm_min();
+        const volatile T negative = -std::numeric_limits<T>::denorm_min();
+        const volatile T zero = T{};
+        EXPECT_THROW(static_cast<void>(Matrix(small, 2)),
+                     std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(Matrix(0, negative)),
+                     std::invalid_argument);
+        EXPECT_EQ(Matrix(zero, 2).extent(0), 0u);
+        EXPECT_EQ(Matrix(2, -zero).extent(1), 0u);
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
+}
+
 TEST(ShapeRange, ValidatesFixedAxesAndSuppliedCapacityBeforeMove) {
     using E = md::extents<std::size_t, 2, md::core::dyn>;
     using Matrix = md::tensor<int, E>;
@@ -241,9 +260,9 @@ TEST(ShapeRange, EmptyDenseSpanChecksForwardArithmetic) {
     EXPECT_THROW(static_cast<void>(Fixed{}), std::length_error);
     EXPECT_THROW(static_cast<void>(Padded(50000, 50000, 0)), std::length_error);
     std::vector<int> storage{42};
-    EXPECT_THROW(static_cast<void>(Right(E{50000, 50000, 0},
-                                         std::move(storage))),
-                 std::length_error);
+    EXPECT_THROW(
+        static_cast<void>(Right(E{50000, 50000, 0}, std::move(storage))),
+        std::length_error);
     ASSERT_EQ(storage.size(), 1u);
     EXPECT_EQ(storage.front(), 42);
     const Right x(50000, 0, 50000);
@@ -254,7 +273,8 @@ TEST(ShapeRange, EmptyDenseSpanChecksForwardArithmetic) {
 
     // Small integers promote to int, then narrow after each multiplication.
     using Narrow = md::tensor<int, md::dims<4, std::uint16_t>>;
-    static_assert(Narrow(256, 256, 65535, 0).mapping().required_span_size() == 0);
+    static_assert(Narrow(256, 256, 65535, 0).mapping().required_span_size() ==
+                  0);
     if constexpr (std::numeric_limits<int>::digits == 31) {
         EXPECT_THROW(static_cast<void>(Narrow(65535, 65535, 1, 0)),
                      std::length_error);

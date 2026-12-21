@@ -13,7 +13,8 @@
 
 namespace mdtensor {
 
-[[nodiscard]] constexpr bool array_equiv(auto &&in1, auto &&in2) {
+[[nodiscard]] constexpr bool array_equiv(core::readable_operand_c auto &&in1,
+                                         core::readable_operand_c auto &&in2) {
     if constexpr (core::always_cannot_broadcast(
                       std::index_sequence<0, 0>{},
                       std::integer_sequence<bool, true, true>{},

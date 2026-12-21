@@ -258,7 +258,8 @@ TEST(Denormal, SubnormalProductUsesOriginalRoundingBoundary) {
     md_test::for_each_denormal_mode([] {
         volatile float a = 0x1.6480e6p-5f, b = 0x1.babdfep-126f;
         volatile double c = -0x1.54a0a0932b253p-4, d = 0x1.1bea98ae0b4abp-1020;
-        EXPECT_EQ(bits(md::multiply(float(a), float(b))), bits(0x1.3447ap-130f));
+        EXPECT_EQ(bits(md::multiply(float(a), float(b))),
+                  bits(0x1.3447ap-130f));
         EXPECT_EQ(bits(md::multiply(double(c), double(d))),
                   bits(-0x0.5e716ddf1ab09p-1022));
     });
@@ -301,7 +302,8 @@ TEST(Denormal, ReusedTeamKeepsPartialRowsAndTails) {
             }
             const auto sum = md::add(md::exec::openmp, a, b);
             for (std::size_t i = 0; i < sum.size(); ++i)
-                EXPECT_EQ(bits(sum.data()[i]), bits(L::min() + L::denorm_min()));
+                EXPECT_EQ(bits(sum.data()[i]),
+                          bits(L::min() + L::denorm_min()));
         };
         run(md::dims<1>{37});
         run(md::dims<2>{3, 37});

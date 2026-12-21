@@ -29,7 +29,8 @@ double in_units(double x) {
     const auto bits = std::bit_cast<std::uint64_t>(x);
     const auto fraction = bits & 0x7fffffffffffffffULL;
     if (fraction < (1ULL << 52)) {
-        return static_cast<double>(fraction) * (bits >> 63 ? -0x1p-52 : 0x1p-52);
+        return static_cast<double>(fraction) *
+               (bits >> 63 ? -0x1p-52 : 0x1p-52);
     }
     return x * 0x1p1022;
 }

@@ -79,9 +79,9 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt})
     requires detail::square_call_c<dtype, decltype(in), out_t>
 {
-    return mdtensor::linalg::inv<dtype>(
-        exec::default_policy, std::forward<decltype(in)>(in),
-        std::forward<out_t>(out));
+    return mdtensor::linalg::inv<dtype>(exec::default_policy,
+                                        std::forward<decltype(in)>(in),
+                                        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

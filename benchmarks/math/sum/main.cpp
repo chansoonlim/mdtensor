@@ -40,7 +40,8 @@ template <std::size_t Rank> struct Target {
             }
         }();
         constexpr auto brank = decltype(shape)::rank() - 1;
-        constexpr auto value = std::floating_point<dtype> ? dtype(0.1) : dtype{1};
+        constexpr auto value =
+            std::floating_point<dtype> ? dtype(0.1) : dtype{1};
         const auto in = md::full<dtype>(shape, value);
         using acc_t = md::detail::sum_accumulator_t<void, decltype(in)>;
         auto out =
@@ -54,7 +55,8 @@ template <std::size_t Rank> struct Target {
         long double worst = 0;
         for (const auto x : out.container()) {
             const auto error = std::abs(x - expected);
-            if (!(error <= 32 * std::numeric_limits<acc_t>::epsilon() * expected))
+            if (!(error <=
+                  32 * std::numeric_limits<acc_t>::epsilon() * expected))
                 throw std::runtime_error("row sum mismatch");
             worst = std::max(worst, error);
         }

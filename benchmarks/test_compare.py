@@ -99,3 +99,36 @@ class CompareTests(unittest.TestCase):
         context["mdtensor.openmp"] = "disabled"
         serial = dict(context=context, benchmarks=[dict(self.row, threads=1)])
         self.assertEqual(check_conditions(serial, serial), "matched")
+
+    def test_worker_placement_is_ordered_and_includes_duplicates(self):
+        row = dict(self.row, label="selected=openmp", threads=1)
+        context = dict.fromkeys(CONTEXT + OPENMP, "1")
+        context.update({"mdtensor.affinity": "0", "mdtensor.omp_probe_team": "3",
+                        "mdtensor.omp_probe_affinity": "0|0|3-5,7"})
+        report = dict(context=context, benchmarks=[row])
+        self.assertEqual(check_conditions(report, report, strict=True), "matched")
+        for masks in ("0|3|3-5,7", "0|3-5,7|0"):
+            candidate = dict(report, context={**context, "mdtensor.omp_probe_affinity": masks})
+            with self.subTest(masks=masks), self.assertRaisesRegex(ValueError, "omp_probe_affinity"):
+                check_conditions(report, candidate)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(check_conditions(report, candidate, True), "mismatch")
+        for key in ("mdtensor.gomp_cpu_affinity", "mdtensor.kmp_affinity",
+                    "mdtensor.kmp_hw_subset", "mdtensor.omp_places"):
+            candidate = dict(report, context={**context, key: "unset"})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                check_conditions(report, candidate)
+
+    def test_unknown_placement_never_matches(self):
+        context = dict.fromkeys(CONTEXT + OPENMP, "1")
+        context["mdtensor.omp_probe_team"] = "2"
+        for masks in (None, "unknown", "unmeasured", "0", "0|", "0|unknown",
+                      "0|1|2", "0|3-1", "0|1-3,2"):
+            candidate = {**context, "mdtensor.omp_probe_affinity": masks}
+            if masks is None:
+                del candidate["mdtensor.omp_probe_affinity"]
+            report = dict(context=candidate, benchmarks=[dict(self.row, threads=1)])
+            with self.subTest(masks=masks), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(check_conditions(report, report), "unknown")
+                with self.assertRaisesRegex(ValueError, "omp_probe_affinity"):
+                    check_conditions(report, report, strict=True)

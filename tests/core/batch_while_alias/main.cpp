@@ -19,6 +19,8 @@
 #include "mdtensor/core/core.hpp"
 #include "mdtensor/creation/full.hpp"
 #include "mdtensor/creation/ones.hpp"
+#include "mdtensor/logic/allclose.hpp"
+#include "mdtensor/logic/array_equiv.hpp"
 #endif
 
 namespace {
@@ -88,6 +90,32 @@ TEST(BatchWhileAlias, OutputBatchShapeIsCheckedBeforeCallingKernel) {
                  std::invalid_argument);
     EXPECT_EQ(calls, 0);
     EXPECT_EQ(out(0), 42);
+}
+
+TEST(BatchWhileAlias, EmptyBatchStopsBeforeSlicingOuterDimensions) {
+    // An outer traversal would exceed the default constexpr step limit.
+    constexpr md::mdspan<const int, md::dims<2>> a(nullptr, 1000000, 0);
+    constexpr md::mdspan<const int, md::extents<std::size_t, 1000000, 0>> b(
+        nullptr);
+    static_assert(md::array_equal(a, b));
+    static_assert(md::array_equiv(a, 0));
+    static_assert(md::allclose(b, 1));
+    constexpr md::mdspan<const int, md::dims<2>> mismatch(nullptr, 2, 0);
+    static_assert(!md::array_equal(a, mismatch));
+    static_assert(!md::array_equiv(a, mismatch));
+    EXPECT_THROW((void)md::allclose(a, mismatch), std::invalid_argument);
+}
+
+TEST(BatchWhileAlias, EmptyKernelAxesStillVisitEveryRow) {
+    const md::mdspan<const int, md::dims<2>> input(nullptr, 3, 0);
+    int calls = 0;
+    EXPECT_TRUE(md::core::batch_while(
+        [&](const auto &row) {
+            ++calls;
+            return row.empty();
+        },
+        std::index_sequence<1>{}, std::integer_sequence<bool, true>{}, input));
+    EXPECT_EQ(calls, 3);
 }
 
 TEST(BatchWhileAlias, BroadcastInputPreservedAcrossRows) {

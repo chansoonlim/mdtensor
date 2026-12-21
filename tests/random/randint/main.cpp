@@ -333,8 +333,8 @@ TEST(Randint, ExplicitSizeUsesBroadcastPrefix) {
     int values[]{1, 2, 3, 9};
     md::mdspan<int, E> src(values);
     using View = md::mdspan<int, md::dims<2>, md::core::stdex::layout_stride>;
-    View dst(values + 1, View::mapping_type{md::dims<2>{2, 1},
-                                            std::array{2, 1}});
+    View dst(values + 1,
+             View::mapping_type{md::dims<2>{2, 1}, std::array{2, 1}});
     static_cast<void>(md::random::randint(dst.extents(), src, high, dst));
     EXPECT_EQ(dst(0, 0), 1);
     EXPECT_EQ(dst(1, 0), 2);

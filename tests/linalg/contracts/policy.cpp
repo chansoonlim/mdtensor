@@ -41,8 +41,8 @@ static_assert(fixed_products(accurate));
 // Use the same independent reference for every shape and policy.
 template <class T> void compare_rows(auto policy) {
     md_test::for_cases(0x3141u, 4, [&](auto &rng) {
-        for (const int n : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 31, 32, 33,
-                            257, 1024, 1025}) {
+        for (const int n :
+             {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 31, 32, 33, 257, 1024, 1025}) {
             SCOPED_TRACE(n);
             auto a = md::full(md::dims<2>{5, n}, T{});
             auto b = md::full(n, T{});
@@ -87,8 +87,8 @@ TEST(ProductPolicy, ShapesAndTailsAgainstIndependentReference) {
 
 TEST(ProductPolicy, WideningAndCancellationBeforeWritingOverlaps) {
     const volatile float large = 0x1p60f;
-    const Fixed<float, 4, 4> a{{large, 1, -large, .5f, 1, 2, 3, 4,
-                                0, 1, 0, 0, 0, 0, 0, 1}};
+    const Fixed<float, 4, 4> a{
+        {large, 1, -large, .5f, 1, 2, 3, 4, 0, 1, 0, 0, 0, 0, 0, 1}};
     const Fixed<float, 4> ones{{1, 1, 1, 1}};
     const auto check = [&](auto p) {
         auto out = ones;
@@ -117,6 +117,66 @@ TEST(ProductPolicy, MidpointAccuracyIsExplicit) {
     EXPECT_TRUE(d == 1.f || d == 0x1.000002p0f);
     EXPECT_EQ(md::dot(accurate, x, y), 0x1.000002p0f);
     EXPECT_EQ(md::dot(x, y), d);
+}
+
+// With 2^28 copies of 2^100 each binary32 lane stops advancing at
+// 2^124. Their sum looks ordinary at 2^126, but the exact sum overflows.
+// Test the dispatch boundary without walking the full broadcast row.
+using md::linalg::detail::fast_product_length;
+static_assert(fast_product_length<float>((1u << 23) - 2));
+static_assert(!fast_product_length<float>((1u << 23) - 1));
+static_assert(!fast_product_length<float>(1u << 28));
+static_assert(fast_product_length<double>(1u << 28));
+static_assert(!fast_product_length<double>(std::uint64_t{1} << 52));
+
+TEST(ProductPolicy, CheckRoundedLanesAtBothRangeBoundaries) {
+    md_test::for_each_denormal_mode([] {
+        const auto run = []<class T>(T head, T half, T u, T v) {
+            using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                         std::uint64_t>;
+            using Limits = std::numeric_limits<T>;
+            for (const T sign : {T{1}, T{-1}}) {
+                for (int first = 0; first < 4; ++first) {
+                    SCOPED_TRACE(first);
+                    const int n = first + 17;
+                    auto x = md::full(n, T{}), y = md::full(n, T{1});
+                    const md::mdspan<const T, md::dims<2>> row(x.data(), 1, n);
+                    const md::mdspan<const T, md::dims<2>> col(y.data(), n, 1);
+                    const auto check = [&](U expected) {
+                        const auto probe = [&](auto p) {
+                            for (T t : {md::dot(p, x, y),
+                                        md::matmul(p, row, col)(0, 0),
+                                        md::matvec(p, row, y)(0),
+                                        md::vecmat(p, x, col)(0)})
+                                EXPECT_EQ(std::bit_cast<U>(t), expected);
+                        };
+                        probe(fast);
+                        probe(balanced);
+                        probe(accurate);
+                    };
+                    // The predecessor of max() plus four half-ulps is
+                    // exactly 2^max_exponent. Each tie alone rounds down.
+                    x(first) = sign * head;
+                    for (int i = first + 4; i < n; i += 4)
+                        x(i) = sign * half;
+                    check(std::bit_cast<U>(sign * Limits::infinity()));
+
+                    // Subtract two half-units from the smallest normal.
+                    // A zero product or a discarded tie loses the change.
+                    x(first) = sign * Limits::min();
+                    for (int i = first + 4; i < n; i += 4) {
+                        x(i) = i <= first + 8 ? -sign * u : 0;
+                        y(i) = v;
+                    }
+                    check(std::bit_cast<U>(sign * Limits::min()) - 1);
+                }
+            }
+        };
+        const volatile float head = 0x1.fffffcp127f;
+        const volatile double wide = 0x1.ffffffffffffep1023;
+        run(head, 0x1p103f, 0x1p-75f, 0x1p-75f);
+        run(wide, 0x1p970, 0x1p-537, 0x1p-538);
+    });
 }
 
 TEST(ProductPolicy, PreserveRangeAndRequestedDtype) {

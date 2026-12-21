@@ -128,8 +128,7 @@ template <class Input, class Axes, bool Keep, class Out, class Mask, class Seed>
 template <class Input, class Axes, bool Keep, class Out, class Mask,
           class Seed = std::nullopt_t>
 concept reduction_shape_c =
-    reduction_input_c<Input, Axes::size()> &&
-    ufunc_optional_input_c<Mask> &&
+    reduction_input_c<Input, Axes::size()> && ufunc_optional_input_c<Mask> &&
     detail::valid_reduction_shapes<Input, Axes, Keep, Out, Mask, Seed>();
 
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,

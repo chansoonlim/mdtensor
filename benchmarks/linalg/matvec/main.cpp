@@ -25,8 +25,8 @@ struct Target {
         auto out = md::empty<dtype>(len);
 
         static_cast<void>(md::linalg::matvec(policy, in1, in2, out));
-        benchmarking::check_contraction(
-            state, len, len, 1, in1.data(), in2.data(), out.data());
+        benchmarking::check_contraction(state, len, len, 1, in1.data(),
+                                        in2.data(), out.data());
         benchmark::ClobberMemory();
 
         for (auto _ : state) {

@@ -223,7 +223,8 @@ struct CountedFloat {
 TEST(CopytoDtype, ValidateSelectedValuesBeforeWriting) {
     using E = md::extents<std::size_t, 3>;
     using L = md::core::stdex::layout_right;
-    const double values[]{200.25, std::numeric_limits<double>::infinity(), -2.5};
+    const double values[]{200.25, std::numeric_limits<double>::infinity(),
+                          -2.5};
     md::tensor<double, E> dst{{9., 9., 9.}};
     int reads = 0;
     const md::mdspan<const double, E, L, CountedFloat> src{

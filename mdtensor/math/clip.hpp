@@ -49,8 +49,7 @@ clip_ufunc(const core::arithmetic_c auto &in,
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::policy_c P,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           core::ufunc_optional_input_c min_t = std::nullopt_t,
           core::ufunc_optional_input_c max_t = std::nullopt_t,
           typename out_t = std::nullopt_t,
@@ -78,9 +77,9 @@ template <core::ufunc_dtype_c dtype = void,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-clip(const core::arithmetic_tensor_c auto &in,
-     const min_t &min = std::nullopt, const max_t &max = std::nullopt,
-     out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+clip(const core::arithmetic_tensor_c auto &in, const min_t &min = std::nullopt,
+     const max_t &max = std::nullopt, out_t &&out = out_t{std::nullopt},
+     const where_t &where = std::nullopt)
     requires core::ufunc_inputs_c<dtype, decltype(in), min_t, max_t> &&
              // With no bounds, NumPy uses positive, which has no bool loop.
              (!(core::nullopt_t_c<min_t> && core::nullopt_t_c<max_t> &&

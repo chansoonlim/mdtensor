@@ -60,8 +60,8 @@ template <core::detail::binary_float T> struct norm_block {
     static T square(T x) {
         constexpr T floor = std::numeric_limits<T>::min();
         constexpr T unit = sizeof(T) == 4 ? 2 * floor : 4 * floor;
-        constexpr T limit = sizeof(T) == 4 ? static_cast<T>(0x1p-63)
-                                           : static_cast<T>(0x1p-511);
+        constexpr T limit =
+            sizeof(T) == 4 ? static_cast<T>(0x1p-63) : static_cast<T>(0x1p-511);
         if (std::abs(x) < limit) {
             if (std::abs(x) <= floor)
                 return T{0};
@@ -129,29 +129,28 @@ template <core::floating_c calc_t,
     constexpr bool small =
         decltype(v)::static_extent(0) <= mdtensor::detail::sum_block_size;
     const detail::norm_squares<calc_t, decltype(v)> squares{v};
-    if constexpr (accuracy == core::Accuracy::FAST &&
-                  core::detail::binary_float<calc_t> &&
-                  core::detail::direct_view<decltype(v)>) {
-        if (detail::use_direct_norm<accuracy>(n)) {
-            calc_t total{};
-            for (std::size_t i = 0; i < n; ++i)
-                total += squares[i];
-            return sqrt(total);
-        }
-    }
-
     const auto sum = [&] {
+        if constexpr (accuracy == core::Accuracy::FAST &&
+                      core::detail::binary_float<calc_t> &&
+                      core::detail::direct_view<decltype(v)>) {
+            if (detail::use_direct_norm<accuracy>(n)) {
+                calc_t total{};
+                for (std::size_t i = 0; i < n; ++i)
+                    total += squares[i];
+                return total;
+            }
+        }
         return mdtensor::detail::pairwise_sum<calc_t, small>(squares, 0, n);
     };
     if constexpr (core::detail::binary_float<calc_t> &&
                   std::floating_point<typename decltype(v)::value_type>) {
-        if (core::detail::protect_subnormals()) {
-            using element_t = typename decltype(v)::element_type;
-            if constexpr (core::detail::direct_view<decltype(v)> &&
-                          !std::is_volatile_v<element_t>) {
+        if (!std::is_constant_evaluated()) {
+            if constexpr (core::detail::direct_view<decltype(v)>) {
                 const auto s = sum();
                 using limits = std::numeric_limits<calc_t>;
-                // At most n squares below min() can be lost.
+                // Even with gradual underflow, an FMA can bypass the
+                // separate rounding of a half-unit square. Only revisit
+                // direct rows where n tiny squares may affect the length.
                 if (!(s <= calc_t(n) * (limits::min() / limits::epsilon())))
                     return sqrt(s);
             }
@@ -189,8 +188,7 @@ template <typename dtype = void, core::policy_c P,
         return out_md;
 
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
-        decltype(in_mds)>;
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>, decltype(in_mds)>;
     // Reduce one vector at a time even for SIMD. A separate multiply and
     // sum would allocate both a tensor of squares and an initialization mask.
     core::batch<P::backend, policy>(
@@ -209,9 +207,9 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
     requires detail::factor_input_c<decltype(in)> &&
              detail::norm_inputs_c<dtype, decltype(core::to_mdspan(in)), out_t>
 {
-    return mdtensor::linalg::norm<dtype>(
-        exec::default_policy, std::forward<decltype(in)>(in),
-        std::forward<out_t>(out));
+    return mdtensor::linalg::norm<dtype>(exec::default_policy,
+                                         std::forward<decltype(in)>(in),
+                                         std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

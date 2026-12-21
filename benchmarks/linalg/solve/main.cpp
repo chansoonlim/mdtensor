@@ -19,7 +19,16 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks, center };
+enum class Case {
+    single,
+    multi,
+    dense,
+    tridiagonal,
+    mixed,
+    scaled,
+    blocks,
+    center
+};
 
 template <Case kind> struct Target {
     // Compare all policies on shared well-conditioned controls. The other
@@ -30,14 +39,22 @@ template <Case kind> struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     static constexpr auto suffix = [] {
         switch (kind) {
-        case Case::single: return "/single_rhs";
-        case Case::multi: return "/multi_rhs";
-        case Case::dense: return "/dense_control";
-        case Case::tridiagonal: return "/tridiagonal";
-        case Case::mixed: return "/mixed_rhs";
-        case Case::scaled: return "/scaled_columns";
-        case Case::blocks: return "/independent_blocks";
-        case Case::center: return "/scaled_center";
+        case Case::single:
+            return "/single_rhs";
+        case Case::multi:
+            return "/multi_rhs";
+        case Case::dense:
+            return "/dense_control";
+        case Case::tridiagonal:
+            return "/tridiagonal";
+        case Case::mixed:
+            return "/mixed_rhs";
+        case Case::scaled:
+            return "/scaled_columns";
+        case Case::blocks:
+            return "/independent_blocks";
+        case Case::center:
+            return "/scaled_center";
         }
     }();
 
@@ -88,8 +105,10 @@ template <Case kind> struct Target {
                     throw std::runtime_error("solve result out of range");
                 if constexpr (kind == Case::mixed) {
                     // A=(1-d)I+dJ, B=(1-b)I+bJ, where every entry of J is 1.
-                    const auto off = (b_off - d) / ((1 - d) * (1 + (n - 1) * d));
-                    const auto want = off + (i == j ? (1 - b_off) / (1 - d) : 0);
+                    const auto off =
+                        (b_off - d) / ((1 - d) * (1 + (n - 1) * d));
+                    const auto want =
+                        off + (i == j ? (1 - b_off) / (1 - d) : 0);
                     if (!(std::abs(value - want) <= tolerance * std::abs(want)))
                         throw std::runtime_error("solve mixed RHS mismatch");
                 } else if constexpr (!inverse) {
@@ -169,18 +188,20 @@ template <Case kind> struct Target {
                 } else if constexpr (kind == Case::mixed) {
                     a(i, j) = i == j ? 1 : d;
                 } else if constexpr (kind == Case::scaled ||
-                                     kind == Case::blocks || kind == Case::center) {
+                                     kind == Case::blocks ||
+                                     kind == Case::center) {
                     // 3TC with T=tridiag(1,diag,1). The center case weakens
                     // one column of the leading block next to a sensitive pair.
                     constexpr bool center = kind == Case::center;
                     constexpr T diag = center ? T{2 + 0x1p-9} : T{2.125};
                     auto &entry = a(i, column(j, n));
                     if (i < order(n) && j < order(n)) {
-                        const auto t = i == j ? diag
-                                      : i + 1 == j || j + 1 == i ? T{1} : T{0};
-                        const auto weight = center
-                            ? static_cast<T>(center_scale(j, n))
-                            : (j % 3 ? T{0.75} : T{1});
+                        const auto t = i == j                     ? diag
+                                       : i + 1 == j || j + 1 == i ? T{1}
+                                                                  : T{0};
+                        const auto weight =
+                            center ? static_cast<T>(center_scale(j, n))
+                                   : (j % 3 ? T{0.75} : T{1});
                         entry = 3 * t * weight;
                     } else if (i >= order(n) && j >= order(n)) {
                         entry = i + 1 == n && j + 1 == n ? 1 - d : 1;
@@ -208,9 +229,7 @@ template <Case kind> struct Target {
             }
         }
 
-        const auto solve = [&] {
-            return md::linalg::solve(policy, a, b, x);
-        };
+        const auto solve = [&] { return md::linalg::solve(policy, a, b, x); };
         if (!solve().second)
             throw std::runtime_error("solve rejected a nonsingular system");
         validate<T, policy.accuracy>(state, a, b, x, n, k);

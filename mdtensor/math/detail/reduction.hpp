@@ -115,8 +115,8 @@ constexpr void with_reduction_inputs(const auto &values, const auto &mask,
     // An output alias tag changes overlap handling, never how often a
     // broadcast seed is read. Stabilize custom and volatile seeds at their
     // original shape. Direct views still take the allocation-free path.
-    if constexpr (!core::detail::direct_view<
-                      decltype(core::to_const_mdspan(initial))>) {
+    if constexpr (!core::detail::direct_view<decltype(core::to_const_mdspan(
+                      initial))>) {
         core::detail::with_stable_input(core::to_const_mdspan(initial), seeded);
     } else {
         seeded(initial);

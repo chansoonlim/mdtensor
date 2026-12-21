@@ -219,7 +219,7 @@ inline void parallel_elementwise_loop(auto &op, const auto &first,
             } else {
                 for (auto i = begin; i < end; ++i)
                     simd_loop<Rank - 1>(kernel, submdspan_from_left(first, i),
-                                       submdspan_from_left(rest, i)...);
+                                        submdspan_from_left(rest, i)...);
             }
         };
         if constexpr (requires { op.gradual; }) {
@@ -236,15 +236,16 @@ inline void parallel_elementwise_loop(auto &op, const auto &first,
 
 // Keep a branch-free SIMD loop when the calling thread already supports
 // gradual underflow. OpenMP workers can have different floating modes.
-template <class Guarded, class Native>
-struct fp_kernel : Guarded {
+template <class Guarded, class Native> struct fp_kernel : Guarded {
     Native gradual;
 };
 
 template <class T, class Op> constexpr auto arithmetic_kernel(Op op) {
     auto guarded = [op](auto &&...xs) { op.template operator()<true>(xs...); };
     if constexpr (binary_float<T>) {
-        auto native = [op](auto &&...xs) { op.template operator()<false>(xs...); };
+        auto native = [op](auto &&...xs) {
+            op.template operator()<false>(xs...);
+        };
         return fp_kernel{guarded, native};
     } else {
         return guarded;
@@ -288,6 +289,8 @@ constexpr void run_builtin(auto &op, const Shape &shape,
 
 template <typename A, typename B>
 [[nodiscard]] constexpr bool strided_outputs_overlap(const A &a, const B &b) {
+    if (a.empty() || b.empty())
+        return false;
     // In constant expressions only same-type object identity is needed.
     // Ordering pointers into different arrays is not a constant expression.
     if (std::is_constant_evaluated()) {
@@ -377,7 +380,8 @@ template <bool Elementwise, typename In, typename Out>
 // the mask axes along which that coordinate broadcasts. Stop on the first
 // selected use, without allocating an expanded input or a second bitmap.
 template <class In, class Tmp, class Mask>
-constexpr void snapshot_selected(const In &in, const Tmp &tmp, const Mask &mask) {
+constexpr void snapshot_selected(const In &in, const Tmp &tmp,
+                                 const Mask &mask) {
     const auto shape = broadcast_extents(in.extents(), mask.extents());
     constexpr auto rank = decltype(shape)::rank();
     constexpr auto lead = rank - In::rank();
@@ -405,13 +409,27 @@ constexpr void snapshot_selected(const In &in, const Tmp &tmp, const Mask &mask)
         }
     };
 
+    // Follow the same offset_policy chain as batch_impl_native. A single
+    // in(i...) can bypass a checked conversion introduced by a slice.
+    // Delay even the offsets until the mask selects this coordinate.
+    const auto read = [&]<class V>(auto &self, const V &view,
+                                   auto &dst) -> void {
+        if constexpr (V::rank() == 0) {
+            snapshot_element(view(), dst);
+        } else {
+            const auto i = index[In::rank() - V::rank()];
+            self(self, submdspan_from_left(view, i), dst);
+        }
+    };
+
     const auto expanded = broadcast_to(mask, shape);
+    if (expanded.empty())
+        return;
     const auto copy = [&](auto &self, std::size_t axis) -> void {
         if (axis == In::rank()) {
             if (selected(selected, expanded)) {
-                std::apply(
-                    [&](auto... i) { snapshot_element(in(i...), tmp(i...)); },
-                    index);
+                std::apply([&](auto... i) { read(read, in, tmp(i...)); },
+                           index);
             }
             return;
         }
@@ -440,7 +458,8 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
         }
     }
 
-    if constexpr (Masked && arithmetic_md_c<Mask> && (!Full || direct_view<In>)) {
+    if constexpr (Masked && arithmetic_md_c<Mask> &&
+                  (!Full || direct_view<In>)) {
         // C++20 cannot memcpy an indeterminate element at compile time.
         // A broadcast input is needed if any corresponding mask entry is true.
         // Explicit elementwise ALWAYS_COPY still stages all custom reads.
@@ -450,9 +469,10 @@ constexpr void snapshot_input(const In &in, const Tmp &tmp, const Mask &mask) {
         }
     }
 
-    batch_impl_native<In::rank(), false>(
-        [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in,
-        tmp);
+    if (!in.empty())
+        batch_impl_native<In::rank(), false>(
+            [](const auto &src, auto &dst) { snapshot_element(src, dst); }, in,
+            tmp);
 }
 
 // A selected proxy read can throw even if the operation itself is total.
@@ -537,8 +557,8 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
             constexpr bool full = Elementwise && Mode == AliasMode::ALWAYS_COPY;
             const auto stage = [&](const auto &src, const auto &tmp) {
                 if constexpr (mask_first && i != last) {
-                    snapshot_input<true, full>(
-                        src, tmp, std::get<0>(std::tie(ready...)));
+                    snapshot_input<true, full>(src, tmp,
+                                               std::get<0>(std::tie(ready...)));
                 } else {
                     snapshot_input<Masked && i != last, full>(
                         src, tmp, std::get<last>(views));
@@ -651,6 +671,15 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
     }
 }
 
+// A leading broadcast axis or an adjusted mapping origin can introduce
+// extra offsets. Normalize an unstable built-in reader at its source rank
+// so these offsets cannot change the value on a fresh or noalias path.
+template <std::size_t Rank, class View>
+inline constexpr bool stage_before_broadcast =
+    (View::rank() < Rank || !zero_origin_layout<typename View::layout_type>) &&
+    is_read_only_accessor<typename View::accessor_type> &&
+    !stable_offset<typename View::accessor_type>;
+
 // User callbacks may read an input after writing the corresponding output.
 // Only library kernels with a read-before-write contract can omit that copy.
 template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
@@ -666,6 +695,11 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
         const auto result = broadcast(ranks, flags, args...);
         const auto &views = std::get<0>(result);
         const auto &bexts = std::get<1>(result);
+        // Check only the validated batch axes. Empty kernel axes still
+        // receive one call per batch, e.g. for a reduction identity.
+        for (std::size_t i = 0; i < bexts.rank(); ++i)
+            if (bexts.extent(i) == 0)
+                return;
         const auto apply = [&](const auto &...items) {
             if constexpr (Builtin) {
                 static_assert(Elementwise && !Escape);
@@ -691,7 +725,19 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
         }
     };
 
-    with_safe_ios<Elementwise, mode, Masked>(
+    constexpr auto stage = [] {
+        if constexpr (Elementwise && Masked && !Escape &&
+                      mode == AliasMode::NO_ALIAS) {
+            constexpr auto rank =
+                std::max({decltype(to_mdspan(ios))::rank()...});
+            if constexpr (((input && stage_before_broadcast<
+                                         rank, decltype(to_mdspan(ios))>) ||
+                           ...))
+                return AliasMode::AUTO;
+        }
+        return mode;
+    }();
+    with_safe_ios<Elementwise, stage, Masked>(
         flags, run, std::forward<decltype(ios)>(ios)...);
     if constexpr (Escape) {
         return completed;
@@ -765,11 +811,11 @@ constexpr View alias_output<Mode, View>::operator=(const Src &src) const {
     // Validate each original source value, not each broadcast use. A custom
     // integer reader can itself throw while narrowing to its declared dtype.
     using T = typename View::value_type;
-    constexpr bool convert = integral_c<T> && !bool_c<T> &&
-                             floating_md_c<decltype(in)>;
-    constexpr bool stage = !detail::direct_view<decltype(in)> &&
-                           (convert ||
-                            detail::checked_integer_input<decltype(in)>);
+    constexpr bool convert =
+        integral_c<T> && !bool_c<T> && floating_md_c<decltype(in)>;
+    constexpr bool stage =
+        !detail::direct_view<decltype(in)> &&
+        (convert || detail::checked_integer_input<decltype(in)>);
     const auto assign = [&](const auto &values) {
         if constexpr (convert) {
             if (!detail::batch_impl_native<decltype(in)::rank(), true>(

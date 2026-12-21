@@ -74,9 +74,8 @@ TEST(AliasCost, DirectTaggedConversionNeedsNoScratch) {
     const auto direct = measure([&] { md::noalias(out) = source; });
     EXPECT_EQ(out(4095), -1);
     EXPECT_EQ(direct.calls, 0u);
-    const auto automatic = measure([&] {
-        md::with_alias_mode<md::AliasMode::AUTO>(out) = source;
-    });
+    const auto automatic = measure(
+        [&] { md::with_alias_mode<md::AliasMode::AUTO>(out) = source; });
     EXPECT_EQ(out(4095), -1);
     EXPECT_EQ(automatic.calls, 0u);
 
@@ -133,9 +132,8 @@ TEST(AliasCost, DirectFactorizationsNeedNoInputSnapshot) {
     for (std::size_t i = 0; i < 32; ++i)
         for (std::size_t j = 0; j < 32; ++j)
             input(i, j) = i == j ? 4. : 0.;
-    const auto large = measure([&] {
-        ok = md::linalg::cholesky(input, true, output).second;
-    });
+    const auto large =
+        measure([&] { ok = md::linalg::cholesky(input, true, output).second; });
     EXPECT_EQ(large.calls, 0u);
     EXPECT_TRUE(ok);
     EXPECT_EQ(output(31, 31), 2.);
@@ -145,18 +143,16 @@ TEST(AliasCost, RepeatedScalarUsesOneLocalValue) {
     md::tensor<int, md::dims<2>> out(2048, 1024);
     out(0, 0) = 1;
     const auto repeated = md::broadcast_to(out(0, 0), out.extents());
-    const auto automatic = measure([&] {
-        static_cast<void>(md::add(repeated, 1, out));
-    });
+    const auto automatic =
+        measure([&] { static_cast<void>(md::add(repeated, 1, out)); });
     EXPECT_EQ(out(2047, 1023), 2);
     EXPECT_EQ(automatic.calls, 0u);
     RecordProperty("scalar_snapshot_bytes", static_cast<int>(automatic.bytes));
 
     // Check that we really instrumented a dynamic snapshot and that
     // explicitly requesting a full copy still copies the whole input.
-    const auto forced = measure([&] {
-        static_cast<void>(md::add(repeated, 1, md::always_copy(out)));
-    });
+    const auto forced = measure(
+        [&] { static_cast<void>(md::add(repeated, 1, md::always_copy(out))); });
     EXPECT_EQ(out(2047, 1023), 3);
     EXPECT_GE(forced.bytes, out.size() * sizeof(int));
 }

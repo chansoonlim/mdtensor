@@ -1418,8 +1418,7 @@ TEST(Cholesky, TinyEntriesPreserveDefiniteness) {
         const T cross = upper ? l(0, 1) : l(1, 0);
         return !md::linalg::cholesky(a, upper).second && ok &&
                cross == l(0, 0) / 2 && l(0, 0) * l(0, 0) == t &&
-               l(1, 1) / l(0, 0) > T{0.86} &&
-               l(1, 1) / l(0, 0) < T{0.87};
+               l(1, 1) / l(0, 0) > T{0.86} && l(1, 1) / l(0, 0) < T{0.87};
     };
     static_assert(check(0x1p-126f, 0x1p-127f, -0x1.8p-127f, false));
     static_assert(check(0x1p-1022, 0x1p-1023, -0x1.8p-1023, true));
@@ -1497,9 +1496,11 @@ TEST(CholeskyPolicy, SinglePrecisionReconstructionAndBatchValidity) {
     using Batch = md::tensor<float, md::dims<3>>;
     // Strictly diagonally dominant ordinary input, followed by an exact
     // singular matrix and a positive diagonal outside the direct range.
-    const Batch a{{4, 1, 2, 1, 5, -1, 2, -1, 8,
-                   4, 1, 1, 1, 1, 1, 1, 1, 1,
-                   0x1p-60f, 0, 0, 0, 1, 0, 0, 0, 1}, 3, 3, 3};
+    const Batch a{{4, 1, 2, 1, 5,        -1, 2, -1, 8, 4, 1, 1, 1, 1,
+                   1, 1, 1, 1, 0x1p-60f, 0,  0, 0,  1, 0, 0, 0, 1},
+                  3,
+                  3,
+                  3};
     const auto check = [&](auto policy) {
         Batch out(3, 3, 3);
         const auto [l, ok] =
@@ -1528,6 +1529,37 @@ TEST(CholeskyPolicy, SinglePrecisionReconstructionAndBatchValidity) {
     check(md::exec::fast);
     check(md::exec::balanced);
     check(md::exec::accurate);
+}
+
+TEST(CholeskyPolicy, RescaleTinyUpdatesBeforeDividing) {
+    // Let h*l = 1. Eliminating the first two pivots creates an update
+    // e*l^4 smaller than min(), but the next pivot root recovers a normal
+    // e*l^(7/2). Corrections to the first three roots round away.
+    md_test::for_each_denormal_mode([] {
+        const auto run = []<class T>(T h, T l, T power) {
+            using Matrix = md::tensor<T, md::extents<std::size_t, 4, 4>>;
+            // Include the smallest normal factor in each dtype.
+            constexpr T edge = sizeof(T) == 4 ? 0x1p-14 : 0x1p-126;
+            for (const T e : {T{0x1p-4}, T{-0x1p-8}, T{0x1p-12}, edge}) {
+                const Matrix a{
+                    {h, l, l, 0, l, h, 0, e, l, 0, l, 0, 0, e, 0, l}};
+                const auto check = [&](auto policy, bool upper) {
+                    const auto [f, ok] = md::linalg::cholesky(policy, a, upper);
+                    ASSERT_TRUE(ok);
+                    EXPECT_EQ(upper ? f(2, 3) : f(3, 2), power * e);
+                };
+                for (const bool upper : {false, true}) {
+                    check(md::exec::fast, upper);
+                    check(md::exec::balanced, upper);
+                    check(md::exec::accurate, upper);
+                }
+            }
+        };
+        const volatile float h = 0x1p32f;
+        const volatile double k = 0x1p256;
+        run(h, 0x1p-32f, 0x1p-112f);
+        run(k, 0x1p-256, 0x1p-896);
+    });
 }
 
 TEST(CholeskyPolicy, ZeroPrefixesPreserveBandedFactors) {

@@ -54,7 +54,8 @@ TYPED_TEST(BinaryContract, MasksOutputsAndOverlap) {
         md_test::for_each_policy([]<auto Exec>() {
             for (std::size_t n : {0, 1, 31, 32, 33, 65})
                 for (bool broadcast : {false, true})
-                    md_test::check_binary_contract<TypeParam, Exec>(n, broadcast);
+                    md_test::check_binary_contract<TypeParam, Exec>(n,
+                                                                    broadcast);
         });
     };
     if constexpr (std::floating_point<typename TypeParam::left> ||

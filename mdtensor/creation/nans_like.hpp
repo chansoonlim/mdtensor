@@ -24,17 +24,16 @@ template <core::ufunc_dtype_c dtype = void, core::policy_c P,
 
     return mdtensor::full_like<value_t>(
         policy, std::forward<decltype(in)>(in),
-        std::numeric_limits<value_t>::quiet_NaN(),
-        std::forward<out_t>(out));
+        std::numeric_limits<value_t>::quiet_NaN(), std::forward<out_t>(out));
 }
 
 template <core::ufunc_dtype_c dtype = void,
           detail::creation_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto nans_like(detail::creation_source_c auto &&in,
                                        out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::nans_like<dtype>(
-        exec::default_policy, std::forward<decltype(in)>(in),
-        std::forward<out_t>(out));
+    return mdtensor::nans_like<dtype>(exec::default_policy,
+                                      std::forward<decltype(in)>(in),
+                                      std::forward<out_t>(out));
 }
 
 } // namespace mdtensor

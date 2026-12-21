@@ -31,11 +31,12 @@ struct Target {
 
         // Round the step once in the input dtype. The final endpoint is
         // exact for len > 1. Check every lane outside the timed loop.
-        const volatile dtype intervals = static_cast<dtype>(len > 1 ? len - 1 : 1);
+        const volatile dtype intervals =
+            static_cast<dtype>(len > 1 ? len - 1 : 1);
         const volatile dtype step = dtype{1} / intervals;
         for (std::size_t i = 0; i < len; ++i) {
-            const dtype expected = i && i + 1 == len ? dtype{1}
-                                                     : static_cast<dtype>(i) * step;
+            const dtype expected =
+                i && i + 1 == len ? dtype{1} : static_cast<dtype>(i) * step;
             if (out(i) != expected)
                 throw std::runtime_error("linspace mismatch at index " +
                                          std::to_string(i));

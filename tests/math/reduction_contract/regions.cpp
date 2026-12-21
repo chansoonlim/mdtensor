@@ -189,11 +189,11 @@ TEST(NumericReduction, PreserveNaNsAndZeroTies) {
 TEST(NumericReduction, EmptyOutputStillValidatesInputs) {
     const auto empty = md::ones<int>(md::dims<2>{3, 0});
     const auto wrong = md::ones<int>(md::dims<1>{2});
-    EXPECT_THROW(static_cast<void>(md::sum<int>(
-                     policy, empty, first, std::nullopt, wrong)),
+    EXPECT_THROW(static_cast<void>(
+                     md::sum<int>(policy, empty, first, std::nullopt, wrong)),
                  std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(md::max<int>(
-                     policy, empty, first, std::nullopt, wrong)),
+    EXPECT_THROW(static_cast<void>(
+                     md::max<int>(policy, empty, first, std::nullopt, wrong)),
                  std::invalid_argument);
     const auto both = md::ones<int>(md::dims<2>{0, 0});
     EXPECT_THROW(static_cast<void>(md::min<int>(policy, both, first)),
@@ -259,8 +259,7 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
 #pragma omp single
         {
             regions = 0;
-            static_cast<void>(
-                md::sum<float>(policy, x, md::axes<2>{}, out));
+            static_cast<void>(md::sum<float>(policy, x, md::axes<2>{}, out));
         }
     }
     EXPECT_EQ(regions.load(), 0u);
@@ -274,8 +273,8 @@ namespace {
 template <class T> struct OrderedAccess {
     using element_type = T;
     using data_handle_type = T *;
-    using reference = std::conditional_t<std::is_const_v<T>,
-                                         std::remove_const_t<T>, T &>;
+    using reference =
+        std::conditional_t<std::is_const_v<T>, std::remove_const_t<T>, T &>;
     using offset_policy = OrderedAccess;
 
     bool fail = false;
@@ -288,8 +287,7 @@ template <class T> struct OrderedAccess {
     T *offset(T *p, std::size_t i) const { return p + i; }
 };
 
-template <class T, class E>
-auto ordered(T *p, E shape, bool fail = false) {
+template <class T, class E> auto ordered(T *p, E shape, bool fail = false) {
     using V = md::mdspan<T, E, md::core::stdex::layout_right, OrderedAccess<T>>;
     return V(p, typename V::mapping_type(shape), OrderedAccess<T>{fail});
 }
@@ -320,10 +318,10 @@ TEST(NumericReduction, CustomFloatingOperandsStayOrdered) {
     static_cast<void>(md::sum(policy, x, last, dst, 7.f, false));
     EXPECT_EQ(out(7), 7.f);
     ASSERT_EQ(regions.load(), 0u);
-    EXPECT_THROW(static_cast<void>(md::sum(
-                     policy, ordered(x.data(), shape, true), last,
-                     md::noalias(out))),
-                 std::runtime_error);
+    EXPECT_THROW(
+        static_cast<void>(md::sum(policy, ordered(x.data(), shape, true), last,
+                                  md::noalias(out))),
+        std::runtime_error);
     EXPECT_EQ(regions.load(), 0u);
 }
 

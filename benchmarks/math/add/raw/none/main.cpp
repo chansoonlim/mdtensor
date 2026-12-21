@@ -15,12 +15,12 @@ struct Target {
     static constexpr auto kernel(std::size_t) { return "kernel=raw_serial"; }
 
     template <typename dtype> static inline void run(benchmark::State &state) {
-        raw_add::measure<dtype>(
-            state, [](const dtype *a, const dtype *b, dtype *out, std::size_t n) {
-                for (std::size_t i = 0; i < n; ++i) {
-                    out[i] = raw_add::sum(a[i], b[i]);
-                }
-            });
+        raw_add::measure<dtype>(state, [](const dtype *a, const dtype *b,
+                                          dtype *out, std::size_t n) {
+            for (std::size_t i = 0; i < n; ++i) {
+                out[i] = raw_add::sum(a[i], b[i]);
+            }
+        });
     }
 };
 

@@ -46,6 +46,6 @@ int main(int argc, char **argv) {
     settings.defaults.dtype = "ps";
     settings.defaults.range_end = 10'000'000;
 
-    return benchmarking::run<Target<false>, Target<true>>(
-        argc, argv, std::move(settings));
+    return benchmarking::run<Target<false>, Target<true>>(argc, argv,
+                                                          std::move(settings));
 }

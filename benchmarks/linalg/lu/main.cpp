@@ -40,7 +40,8 @@ template <bool tiny> struct Target {
             for (std::size_t j = 0; j < n; ++j) {
                 const T lower = i == j ? 1 : i % 2 && j + 1 == i ? T{0.5} : 0;
                 const T upper = i == j ? (i % 2 ? T{1.5} : T{2}) * t
-                                : i % 2 == 0 && i + 1 == j ? t : 0;
+                                : i % 2 == 0 && i + 1 == j ? t
+                                                           : 0;
                 if (pl(i, j) != lower || u(i, j) != upper)
                     throw std::runtime_error("LU factor mismatch");
             }
@@ -61,6 +62,6 @@ int main(int argc, char **argv) {
     settings.defaults.range_start = 8;
     settings.defaults.range_step = 2;
     settings.defaults.range_end = 64;
-    return benchmarking::run<Target<false>, Target<true>>(
-        argc, argv, std::move(settings));
+    return benchmarking::run<Target<false>, Target<true>>(argc, argv,
+                                                          std::move(settings));
 }

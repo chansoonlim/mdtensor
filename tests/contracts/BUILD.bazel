@@ -9,3 +9,8 @@ mdtensor_cc_test(
     name = "policy",
     srcs = ["policy.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "access",
+    srcs = ["access.cpp"],
+)

@@ -3,6 +3,8 @@
 // solutions. Neither policy uses another library solve as its reference.
 #include "tests/common/gtest.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <limits>
@@ -143,8 +145,8 @@ TEST(SolvePolicy, ProportionalColumnHasTwoStructuralZeros) {
     const auto check = [&](auto policy) {
         // Exactly half the middle column and a perturbed control.
         for (float tail : {0.f, .125f}) {
-            const V b{{.625f + .125f * tail, -.1875f + 1.5f * tail,
-                       .5f * tail}};
+            const V b{
+                {.625f + .125f * tail, -.1875f + 1.5f * tail, .5f * tail}};
             const auto [x, ok] = md::linalg::solve(policy, a, b);
             ASSERT_TRUE(ok);
             EXPECT_NEAR(x(0), tail, 1e-6);
@@ -247,5 +249,115 @@ TEST(SolvePolicy, LateRetryUsesOriginalAliasedInputs) {
     EXPECT_EQ(inv(1, 0), 0.);
     EXPECT_EQ(inv(0, 1), -.5 * t);
     EXPECT_EQ(inv(1, 1), t);
+}
+
+TEST(SolvePolicy, PivotedCancellationPreservesEveryComponent) {
+    // Two equal columns in the leading block cancel. Elimination may
+    // replace their exact difference by a tiny nonzero entry in U.
+    using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    using V = md::tensor<double, md::extents<std::size_t, 4>>;
+    const M base{{11. / 16, 0, 11. / 16, 0, 15. / 16, 1, 15. / 16, -0x1p-29, 0,
+                  0, 1, 0, 0, 0, -0x1p-28, 1}};
+    for (double d : {1., 0x1p-57, 0x1p12}) {
+        // x[0] + x[2] = 0, x[2] = 1/d, x[3] = x[2]*2^-28
+        // and x[1] = x[3]*2^-29. The RHS is exactly e_2.
+        const V expected{{-1 / d, 0x1p-57 / d, 1 / d, 0x1p-28 / d}};
+        std::array<int, 4> rows{0, 1, 2, 3}, cols = rows;
+        do {
+            do {
+                M a{}, rhs{};
+                V b{};
+                int column = 0;
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 4; ++j)
+                        a(i, j) = d * base(rows[i], cols[j]);
+                    if (rows[i] == 2)
+                        column = i;
+                    rhs(i, i) = 1;
+                }
+                b(column) = 1;
+                // A FAST success must still recover the small component.
+                // Permutations can change lost low bits into exact zeros.
+                const auto [xf, accepted] =
+                    md::linalg::solve(md::exec::fast, a, b);
+                const auto [x, ok] = md::linalg::solve(a, b);
+                const auto [y, solved] = md::linalg::solve(a, rhs, rhs);
+                const auto [inv, valid] = md::linalg::inv(a);
+                ASSERT_TRUE(ok && solved && valid);
+                for (int j = 0; j < 4; ++j) {
+                    const double target = expected(cols[j]);
+                    if (accepted) {
+                        EXPECT_NEAR(xf(j) / target, 1., 1e-6);
+                    }
+                    EXPECT_NEAR(x(j) / target, 1., 1e-13);
+                    EXPECT_NEAR(y(j, column) / target, 1., 1e-13);
+                    EXPECT_NEAR(inv(j, column) / target, 1., 1e-13);
+                }
+            } while (std::next_permutation(cols.begin(), cols.end()));
+        } while (std::next_permutation(rows.begin(), rows.end()));
+    }
+}
+
+TEST(SolvePolicy, IndependentEquationsAndStructuralZerosNeedNoRetry) {
+    const auto check = []<typename T> {
+        using M = md::tensor<T, md::extents<std::size_t, 4, 4>>;
+        for (T coupling : {T{0}, T{.5}}) {
+            const M a{{2, coupling, 0, 0, coupling, 2, 0, 0, 0, 0, 2, coupling,
+                       0, 0, coupling, 2}};
+            M x{};
+            const auto identity = [](auto i, auto j) { return i == j; };
+            ASSERT_TRUE((md::linalg::detail::bounded_solve_columns<T, 4, true>(
+                a.to_mdspan(), x.to_mdspan(), identity)));
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) {
+                    if (i / 2 != j / 2) {
+                        EXPECT_EQ(x(i, j), T{0});
+                    }
+                    EXPECT_NEAR(2 * x(i, j) + coupling * x(i ^ 1, j), T(i == j),
+                                4 * std::numeric_limits<T>::epsilon());
+                }
+            }
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
+
+TEST(SolvePolicy, SmallComponentRecoversAcrossManyExponentRanges) {
+    // First two equations couple x0, x1+x2 and x3. A scaled unit RHS
+    // fixes x2 and hence x0. Solving the remaining two equations gives
+    // x3 = -(26/365)*2^-590 even when x1+x2 rounds to zero.
+    using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    using V = md::tensor<double, md::extents<std::size_t, 4>>;
+    constexpr double s = 0x1p-300, t = 0x1p-745;
+    const M a{{.25 * t, .4375 * s, .4375 * s, -.5625 * s, -1.125 * t,
+               -1.5625 * s, -1.5625 * s, -1.25 * s, s, 0, -t, 0, 0, 0, s, 0}};
+    const V b{{0, 0, 0, 1}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    const auto [inv, valid] = md::linalg::inv(a);
+    ASSERT_TRUE(ok && valid);
+    constexpr double expected = -(26. / 365) * 0x1p-590;
+    EXPECT_NEAR(x(3) / expected, 1., 1e-12);
+    EXPECT_NEAR(inv(3, 3) / expected, 1., 1e-12);
+}
+
+TEST(SolvePolicy, DenseColumnsUseOriginalInputsWithAliasedDestinations) {
+    // (I + J)^-1 = I - J/5 for the 4x4 all-ones matrix J.
+    using M = md::tensor<double, md::extents<std::size_t, 4, 4>>;
+    M a{}, b{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            a(i, j) = 1 + (i == j);
+            b(i, j) = i == j;
+        }
+    const auto [x, ok] = md::linalg::solve(a, b, b);
+    const auto [inv, valid] = md::linalg::inv(a, a);
+    ASSERT_TRUE(ok && valid);
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            const double expected = (i == j) - .2;
+            EXPECT_NEAR(x(i, j), expected, 1e-14);
+            EXPECT_NEAR(inv(i, j), expected, 1e-14);
+        }
 }
 } // namespace

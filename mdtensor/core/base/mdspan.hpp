@@ -26,9 +26,17 @@ template <typename T, typename E, typename L, typename C>
 inline constexpr bool borrowed_wrapper<mdarray<T, E, L, C>> =
     std::ranges::enable_borrowed_range<C>;
 
+// A selector is never a scalar. An adapter returning an owner instead of
+// a view can leave a dangling input or redirect writes to a temporary.
+template <class T>
+concept view_source =
+    !policy_c<T> && (!requires(T &x) { x.to_mdspan(); } ||
+                     requires(T &x) { { x.to_mdspan() } -> mdspan_c; });
+
 template <typename T>
-concept borrowed_source = std::is_lvalue_reference_v<T> || mdspan_c<T> ||
-                          borrowed_wrapper<std::remove_cvref_t<T>>;
+concept borrowed_source =
+    view_source<T> && (std::is_lvalue_reference_v<T> || mdspan_c<T> ||
+                       borrowed_wrapper<std::remove_cvref_t<T>>);
 
 // Eager operations may use views of temporaries until the call returns.
 // Function objects keep these helpers out of argument-dependent lookup,
@@ -133,11 +141,11 @@ template <typename Accessor> struct read_only_accessor {
     // preflight as a checked read on the original view.
     static constexpr bool checks_integer =
         integral_c<element_type> && !bool_c<element_type> &&
-        (!stable_offset<Accessor> ||
-         requires {
-             { proxy_result::type(std::declval<typename Accessor::reference>()) }
-                 -> std::floating_point;
-         });
+        (!stable_offset<Accessor> || requires {
+            {
+                proxy_result::type(std::declval<typename Accessor::reference>())
+            } -> std::floating_point;
+        });
 
     [[no_unique_address]] Accessor base;
 
@@ -165,9 +173,8 @@ template <class A>
 inline constexpr bool is_read_only_accessor<read_only_accessor<A>> = true;
 
 template <class V>
-concept checked_integer_input = requires {
-    requires V::accessor_type::checks_integer;
-};
+concept checked_integer_input =
+    requires { requires V::accessor_type::checks_integer; };
 
 // Public borrowed views and arbitrary batch callbacks retain the reference
 // type of an already const view. Built-ins normalize proxies and wider reads

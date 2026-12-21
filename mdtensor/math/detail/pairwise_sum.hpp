@@ -42,8 +42,7 @@ template <typename Calc, bool Protect>
 // Wider leaves use more independent vectors to bound the
 // length of each serial chain without changing the accumulator precision.
 template <core::floating_c Calc, bool single_block = false,
-          bool Protect = false, std::size_t block = sum_block_size,
-          typename T>
+          bool Protect = false, std::size_t block = sum_block_size, typename T>
 #if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
 __attribute__((optimize("no-associative-math")))
 #endif
@@ -56,8 +55,8 @@ pairwise_sum(const T &data, std::size_t first, std::size_t n) {
         static_assert(block >= 16);
         if (n > block) {
             const std::size_t mid = n / 2 / 8 * 8;
-            const auto left = pairwise_sum<Calc, false, Protect, block>(
-                data, first, mid);
+            const auto left =
+                pairwise_sum<Calc, false, Protect, block>(data, first, mid);
             const auto right = pairwise_sum<Calc, false, Protect, block>(
                 data, first + mid, n - mid);
             return sum_pair<Protect>(left, right);
@@ -67,8 +66,9 @@ pairwise_sum(const T &data, std::size_t first, std::size_t n) {
     // A negative-zero initial and only negative zeros must retain the sign.
     Calc total = -Calc{0};
     if (n >= 8) {
-        constexpr std::size_t lanes =
-            block >= 1024 ? 32 : block >= 256 ? 16 : 8;
+        constexpr std::size_t lanes = block >= 1024  ? 32
+                                      : block >= 256 ? 16
+                                                     : 8;
         std::array<Calc, lanes> part{};
         part.fill(-Calc{0});
         for (; i + part.size() <= n; i += part.size()) {

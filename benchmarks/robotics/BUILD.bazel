@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+_OPTIONS = ["-O2", "-march=native", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+_DEPS = ["//:mdtensor", "@google_benchmark//:benchmark"]
+
+# Use a single thread to sample the latency of individual calls.
+cc_binary(
+    name = "latency",
+    srcs = ["latency.cpp"],
+    copts = _OPTIONS,
+    deps = _DEPS,
+)
+
+# Keep GNU ld instrumentation out of the timing binary.
+cc_binary(
+    name = "allocations",
+    srcs = ["latency.cpp"],
+    copts = _OPTIONS + ["-DMDTENSOR_COUNT_ALLOCATIONS"],
+    linkopts = ["-Wl,--wrap=_Znwm", "-Wl,--wrap=_Znam"],
+    tags = ["manual"],
+    deps = _DEPS,
+)

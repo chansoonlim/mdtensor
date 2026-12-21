@@ -43,16 +43,15 @@ maximum_ufunc(const core::arithmetic_c auto &in1,
             return;
         }
     }
-    const auto selected = core::cmp_greater(in1_casted, in2_casted)
-                              ? in1_casted
-                              : in2_casted;
+    const auto selected =
+        core::cmp_greater(in1_casted, in2_casted) ? in1_casted : in2_casted;
     core::detail::store_result(out, selected);
 }
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 maximum(P, const core::arithmetic_tensor_c auto &in1,
@@ -68,8 +67,7 @@ maximum(P, const core::arithmetic_tensor_c auto &in1,
         std::forward<out_t>(out), where, in1, in2);
 }
 
-template <core::ufunc_dtype_c dtype = void,
-          typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto maximum(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,

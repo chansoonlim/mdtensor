@@ -47,8 +47,8 @@ Errors solve(const Matrix<N> &a, const Vector<N> &b, const Vector<N> &x,
     std::array<long double, N> y{};
     for (std::size_t i = 0; i < N; ++i) {
         y[i] = std::ldexp(static_cast<long double>(actual[i]), -k);
-        result.forward = std::max(
-            result.forward, relative(y[i] - x[i], std::abs(x[i])));
+        result.forward =
+            std::max(result.forward, relative(y[i] - x[i], std::abs(x[i])));
     }
     for (std::size_t i = 0; i < N; ++i) {
         long double residual = b[i], scale = std::abs(b[i]);

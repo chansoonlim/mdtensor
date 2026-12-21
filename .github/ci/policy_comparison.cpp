@@ -24,7 +24,8 @@ double compare(auto policy, std::string_view operation, std::size_t count,
             ok[i] = kernel(i);
         const auto elapsed = Clock::now() - start;
         // The driver reads each distinct output and flag after every call.
-        return std::chrono::duration<double, std::nano>(elapsed).count() / count;
+        return std::chrono::duration<double, std::nano>(elapsed).count() /
+               count;
     };
 
     using Matrix = View<const T, N, N>;
@@ -36,21 +37,24 @@ double compare(auto policy, std::string_view operation, std::size_t count,
         return measure([&](auto i) {
             return md::linalg::solve(policy, Matrix(a + i * N * N),
                                      Vector(b + i * N),
-                                     md::noalias(View<T, N>(out + i * N))).second;
+                                     md::noalias(View<T, N>(out + i * N)))
+                .second;
         });
     if (operation == "inv")
         return measure([&](auto i) {
-            return md::linalg::inv(policy, Matrix(a + i * N * N), dest(i)).second;
+            return md::linalg::inv(policy, Matrix(a + i * N * N), dest(i))
+                .second;
         });
     if (operation == "cholesky")
         return measure([&](auto i) {
             return md::linalg::cholesky(policy, Matrix(a + i * N * N), false,
-                                        dest(i)).second;
+                                        dest(i))
+                .second;
         });
     if (operation == "matmul")
         return measure([&](auto i) {
-            (void)md::matmul(policy, Matrix(a + i * N * N), Matrix(b + i * N * N),
-                             dest(i));
+            (void)md::matmul(policy, Matrix(a + i * N * N),
+                             Matrix(b + i * N * N), dest(i));
             return true;
         });
     if (operation == "matvec")
@@ -91,21 +95,27 @@ extern "C" double run_policy(int bits, int order, const char *policy_name,
     const std::string_view mode{policy_name};
     const auto run = [&]<class T, std::size_t N>() {
         const auto invoke = [&](auto policy) {
-            return compare<T, N>(policy, operation, count,
-                                 static_cast<const T *>(a),
-                                 static_cast<const T *>(b),
-                                 static_cast<T *>(out), ok);
+            return compare<T, N>(
+                policy, operation, count, static_cast<const T *>(a),
+                static_cast<const T *>(b), static_cast<T *>(out), ok);
         };
-        if (mode == "fast") return invoke(md::exec::fast);
-        if (mode == "balanced") return invoke(md::exec::balanced);
-        if (mode == "accurate") return invoke(md::exec::accurate);
+        if (mode == "fast")
+            return invoke(md::exec::fast);
+        if (mode == "balanced")
+            return invoke(md::exec::balanced);
+        if (mode == "accurate")
+            return invoke(md::exec::accurate);
         return -1.;
     };
     try {
-        if (order == 6 && bits == 32) return run.operator()<float, 6>();
-        if (order == 7 && bits == 32) return run.operator()<float, 7>();
-        if (order == 6 && bits == 64) return run.operator()<double, 6>();
-        if (order == 7 && bits == 64) return run.operator()<double, 7>();
+        if (order == 6 && bits == 32)
+            return run.operator()<float, 6>();
+        if (order == 7 && bits == 32)
+            return run.operator()<float, 7>();
+        if (order == 6 && bits == 64)
+            return run.operator()<double, 6>();
+        if (order == 7 && bits == 64)
+            return run.operator()<double, 7>();
     } catch (...) {
         // An unexpected exception must fail the driver, not count as a
         // legitimate numerical rejection or unwind across the C boundary.

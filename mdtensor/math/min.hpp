@@ -16,21 +16,20 @@
 
 namespace mdtensor {
 
-template <typename dtype = void, bool keepdims = false,
-          core::policy_c P, std::integral axes_t, axes_t... axes,
-          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
+template <typename dtype = void, bool keepdims = false, core::policy_c P,
+          std::integral axes_t, axes_t... axes, typename out_t = std::nullopt_t,
+          typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-min(P, const core::arithmetic_tensor_c auto &in,
-    std::integer_sequence<axes_t, axes...> dims,
-    out_t &&out = out_t{std::nullopt},
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
-    requires(core::ufunc_dtype_c<dtype> &&
-             core::ufunc_output_c<
-                 out_t, core::calc_type_t<dtype, decltype(in)>> &&
-             core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
-                                     out_t, where_t, initial_t>)
+[[nodiscard]] constexpr auto min(P, const core::arithmetic_tensor_c auto &in,
+                                 std::integer_sequence<axes_t, axes...> dims,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
+    requires(
+        core::ufunc_dtype_c<dtype> &&
+        core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>> &&
+        core::reduction_shape_c<decltype(in), decltype(dims), keepdims, out_t,
+                                where_t, initial_t>)
 {
     return detail::reduce_extreme<false, false, dtype, keepdims, P::backend>(
         in, dims, std::forward<out_t>(out), initial, where);
@@ -40,50 +39,48 @@ template <typename dtype = void, core::policy_c P,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires core::ufunc_dtype_c<dtype>
-[[nodiscard]] constexpr auto
-min(P execution, const core::arithmetic_tensor_c auto &in,
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto min(P execution,
+                                 const core::arithmetic_tensor_c auto &in,
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t, initial_t>
 {
-    return mdtensor::min<dtype>(
-        execution, in, axes<>{}, std::nullopt, initial, where);
+    return mdtensor::min<dtype>(execution, in, axes<>{}, std::nullopt, initial,
+                                where);
 }
 
-template <typename dtype = void, bool keepdims = false,
-          std::integral axes_t, axes_t... axes,
-          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
+template <typename dtype = void, bool keepdims = false, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
+          typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-min(const core::arithmetic_tensor_c auto &in,
-    std::integer_sequence<axes_t, axes...> dims,
-    out_t &&out = out_t{std::nullopt},
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
-    requires(core::ufunc_dtype_c<dtype> &&
-             core::ufunc_output_c<
-                 out_t, core::calc_type_t<dtype, decltype(in)>> &&
-             core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
-                                     out_t, where_t, initial_t>)
+[[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
+                                 std::integer_sequence<axes_t, axes...> dims,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
+    requires(
+        core::ufunc_dtype_c<dtype> &&
+        core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>> &&
+        core::reduction_shape_c<decltype(in), decltype(dims), keepdims, out_t,
+                                where_t, initial_t>)
 {
-    return mdtensor::min<dtype, keepdims>(
-        exec::default_policy, in, dims, std::forward<out_t>(out), initial,
-        where);
+    return mdtensor::min<dtype, keepdims>(exec::default_policy, in, dims,
+                                          std::forward<out_t>(out), initial,
+                                          where);
 }
 
 template <typename dtype = void, typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires core::ufunc_dtype_c<dtype>
-[[nodiscard]] constexpr auto
-min(const core::arithmetic_tensor_c auto &in,
-    const initial_t &initial = std::nullopt,
-    const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto min(const core::arithmetic_tensor_c auto &in,
+                                 const initial_t &initial = std::nullopt,
+                                 const where_t &where = std::nullopt)
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t, initial_t>
 {
-    return mdtensor::min<dtype>(
-        exec::default_policy, in, axes<>{}, std::nullopt, initial, where);
+    return mdtensor::min<dtype>(exec::default_policy, in, axes<>{},
+                                std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

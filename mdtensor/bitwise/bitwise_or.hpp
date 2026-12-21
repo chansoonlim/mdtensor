@@ -36,11 +36,11 @@ bitwise_or_ufunc(const core::integral_c auto &in1,
 
 template <core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-bitwise_or(P, const core::integral_tensor_c auto &in1,
-           const core::integral_tensor_c auto &in2,
-           out_t &&out = out_t{std::nullopt},
-           const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto bitwise_or(P,
+                                        const core::integral_tensor_c auto &in1,
+                                        const core::integral_tensor_c auto &in2,
+                                        out_t &&out = out_t{std::nullopt},
+                                        const where_t &where = std::nullopt)
     requires core::integral_c<
                  core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
              core::ufunc_output_c<

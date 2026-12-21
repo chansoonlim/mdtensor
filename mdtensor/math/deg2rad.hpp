@@ -18,8 +18,8 @@
 
 namespace mdtensor {
 
-template <core::floating_ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::floating_ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 deg2rad(P, const core::arithmetic_tensor_c auto &in,

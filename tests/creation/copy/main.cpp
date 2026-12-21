@@ -88,8 +88,8 @@ TEST(CopyDtype, DefinedTruncationAtIntegerBoundaries) {
     static_assert(wide(4) == 0 && wide(5) == (std::uint64_t{1} << 63));
     EXPECT_EQ(md::copy<std::int8_t>(200.25), -56);
     EXPECT_EQ(md::copy<int>(std::numeric_limits<double>::max()), 0);
-    EXPECT_THROW(static_cast<void>(md::copy<int>(
-                     std::numeric_limits<double>::infinity())),
+    EXPECT_THROW(static_cast<void>(
+                     md::copy<int>(std::numeric_limits<double>::infinity())),
                  std::invalid_argument);
 }
 

@@ -33,13 +33,12 @@ positive_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 positive(P, const core::arithmetic_tensor_c auto &in,
-         out_t &&out = out_t{std::nullopt},
-         const where_t &where = std::nullopt)
+         out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
     requires core::ufunc_inputs_c<dtype, decltype(in)> &&
              (!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) &&
              core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
@@ -50,8 +49,7 @@ positive(P, const core::arithmetic_tensor_c auto &in,
         std::forward<out_t>(out), where, in);
 }
 
-template <core::ufunc_dtype_c dtype = void,
-          typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto positive(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},

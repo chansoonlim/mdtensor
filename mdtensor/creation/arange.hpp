@@ -18,6 +18,7 @@
 #include <type_traits>
 
 #include "../core/base/checked_cast.hpp"
+#include "detail/arguments.hpp"
 #include "detail/sequence.hpp"
 #include "empty.hpp"
 
@@ -242,8 +243,8 @@ template <typename A, typename B, typename S>
 
         if (n <= 0) {
             // A positive nonzero quotient may have underflowed to zero.
-            const bool forward = core::cmp_less(delta, T{0}) ==
-                                 core::cmp_less(step, 0);
+            const bool forward =
+                core::cmp_less(delta, T{0}) == core::cmp_less(step, 0);
             return n == 0 && core::detail::truth(delta) && forward ? 1 : 0;
         }
 
@@ -271,7 +272,7 @@ template <typename Step> constexpr auto arange_unit() {
 
 template <typename dtype = void, core::extents_c exts_t,
           core::arithmetic_c start_t = int, core::arithmetic_c step_t = int,
-          typename out_t = std::nullopt_t>
+          detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto arange(exts_t &&exts, start_t &&start = start_t{0},
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {
@@ -429,7 +430,7 @@ template <typename dtype = void, core::extents_c exts_t,
 template <typename dtype = void, core::arithmetic_c start_t,
           core::arithmetic_c stop_t,
           typename step_t = detail::arange_default_step,
-          typename out_t = std::nullopt_t>
+          detail::generator_output_c out_t = std::nullopt_t>
     requires(core::arithmetic_c<step_t> ||
              std::same_as<step_t, detail::arange_default_step>)
 [[nodiscard]] constexpr auto
@@ -467,7 +468,7 @@ template <typename dtype = void, core::arithmetic_c stop_t>
 
 template <std::size_t num, typename dtype = void,
           core::arithmetic_c start_t = int, core::arithmetic_c step_t = int,
-          typename out_t = std::nullopt_t>
+          detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto arange(start_t &&start = start_t{0},
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {

@@ -72,8 +72,8 @@ constexpr void rand_ufunc(core::arithmetic_c auto &&out, auto &&engine) {
 
 template <std::floating_point value_t = double,
           typename EngineType = default_random_engine_t,
-          typename shape_t = core::extents<std::uint8_t>,
-          typename out_t = std::nullopt_t>
+          core::shape_c shape_t = core::extents<std::uint8_t>,
+          mdtensor::detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto rand(shape_t &&shape = shape_t{},
                                   out_t &&out = out_t{std::nullopt},
                                   const seed_t seed = make_random_seed()) {

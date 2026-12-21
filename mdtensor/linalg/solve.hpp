@@ -24,14 +24,13 @@ template <core::floating_c calc_t,
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
 
     return detail::solve_columns<calc_t, decltype(b_mds)::static_extent(0),
-                                 accuracy>(
-        a_mds, x_mds, [&](auto i, auto col) {
-            if constexpr (decltype(b_mds)::rank() == 1) {
-                return b_mds(i);
-            } else {
-                return b_mds(i, col);
-            }
-        });
+                                 accuracy>(a_mds, x_mds, [&](auto i, auto col) {
+        if constexpr (decltype(b_mds)::rank() == 1) {
+            return b_mds(i);
+        } else {
+            return b_mds(i, col);
+        }
+    });
 }
 
 } // namespace ufunc

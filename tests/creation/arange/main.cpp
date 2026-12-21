@@ -8,8 +8,8 @@
  */
 
 #include "tests/common/gtest.hpp"
-#include <bit>
 #include "tests/common/property.hpp"
+#include <bit>
 
 #include <cmath>
 #include <cstddef>

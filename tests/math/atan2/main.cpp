@@ -11,9 +11,9 @@
 
 #include <cfenv>
 #include <concepts>
-#include <numbers>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"

@@ -28,9 +28,9 @@ template <typename T>
 concept eye_offset_c = is_eye_offset_v<std::remove_cvref_t<T>>;
 
 template <typename Shape>
-concept eye_shape_c = (core::integral_c<Shape> && !core::bool_c<Shape>) ||
-                      (core::extents_c<Shape> &&
-                       std::remove_cvref_t<Shape>::rank() >= 2);
+concept eye_shape_c =
+    (core::integral_c<Shape> && !core::bool_c<Shape>) ||
+    (core::extents_c<Shape> && std::remove_cvref_t<Shape>::rank() >= 2);
 
 } // namespace detail
 namespace ufunc {
@@ -95,8 +95,8 @@ template <std::size_t N, core::arithmetic value_t = std::int8_t,
           detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(P policy, const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::eye<value_t>(policy, core::extents<std::size_t, N, N>{},
-                                  k, std::forward<out_t>(out));
+    return mdtensor::eye<value_t>(policy, core::extents<std::size_t, N, N>{}, k,
+                                  std::forward<out_t>(out));
 }
 
 template <core::arithmetic value_t = std::int8_t,
@@ -104,9 +104,9 @@ template <core::arithmetic value_t = std::int8_t,
           detail::eye_shape_c Shape, detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::eye<value_t>(
-        exec::default_policy, std::forward<Shape>(shape), k,
-        std::forward<out_t>(out));
+    return mdtensor::eye<value_t>(exec::default_policy,
+                                  std::forward<Shape>(shape), k,
+                                  std::forward<out_t>(out));
 }
 
 template <std::size_t N, core::arithmetic value_t = std::int8_t,

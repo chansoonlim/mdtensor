@@ -12,10 +12,10 @@ namespace md = mdtensor;
 template <class T>
 auto view(const T *data, const int *dims, const int *strides) {
     using V = md::mdspan<const T, md::dims<4>, md::core::stdex::layout_stride>;
-    return V(data, typename V::mapping_type{
-                       md::dims<4>{dims[0], dims[1], dims[2], dims[3]},
-                       std::array{strides[0], strides[1], strides[2],
-                                  strides[3]}});
+    return V(data,
+             typename V::mapping_type{
+                 md::dims<4>{dims[0], dims[1], dims[2], dims[3]},
+                 std::array{strides[0], strides[1], strides[2], strides[3]}});
 }
 
 extern "C" void sums(const float *data, const bool *mask, const int *layout,
@@ -47,9 +47,11 @@ void divide(const T *data, const T *divisors, int rows, int cols, T *out) {
     }
 }
 
-extern "C" void ratios32(const float *x, const float *d, int n, int k, float *y) {
+extern "C" void ratios32(const float *x, const float *d, int n, int k,
+                         float *y) {
     divide(x, d, n, k, y);
 }
-extern "C" void ratios64(const double *x, const double *d, int n, int k, double *y) {
+extern "C" void ratios64(const double *x, const double *d, int n, int k,
+                         double *y) {
     divide(x, d, n, k, y);
 }

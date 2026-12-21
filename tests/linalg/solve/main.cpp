@@ -69,8 +69,8 @@ TEST(Solve, LongDoubleStaticSystem) {
     constexpr Fixed<long double, 2, 2> a{{1, 1, 1, 2}};
     constexpr Fixed<long double, 2> b{{3, 5}};
     constexpr auto result = md::linalg::solve(a, b);
-    static_assert(std::same_as<typename decltype(result.first)::value_type,
-                               long double>);
+    static_assert(
+        std::same_as<typename decltype(result.first)::value_type, long double>);
     static_assert(result.second && result.first(0) == 1 &&
                   result.first(1) == 2);
 }
@@ -924,8 +924,8 @@ TEST(Solve, ExactFloatRowsAvoidCorrection) {
     // before the unit terms cancel even when accumulating in binary64.
     using md::linalg::detail::float_residual_if_exact;
     constexpr auto exact = [](double t) {
-        return float_residual_if_exact(
-            2, 1., [=](int j) { return j ? 1. : t; });
+        return float_residual_if_exact(2, 1.,
+                                       [=](int j) { return j ? 1. : t; });
     };
     static_assert(exact(0.) == 0 && exact(.5) == -.5);
     static_assert(!exact(0x1p-298));
@@ -936,8 +936,7 @@ TEST(Solve, ExactFloatRowsAvoidCorrection) {
     // never drop a second loss in the accumulation of the tails.
     constexpr auto check = [](double middle, double last) {
         const double terms[] = {0x1p-60, middle, last, 1.};
-        return float_residual_if_exact(
-            4, 1., [&](int j) { return terms[j]; });
+        return float_residual_if_exact(4, 1., [&](int j) { return terms[j]; });
     };
     static_assert(check(0., -0x1p-60) == 0);
     static_assert(!check(0x1p-298, -0x1p-60));
@@ -1060,11 +1059,11 @@ TEST(Solve, FloatInverseProbeCancellation) {
         a(3, 3) = 1 + e;
         a(4, 4) = 1 - e;
         a(3, 4) = a(4, 3) = -.5f;
-        const Fixed<float, 5> b{{u, -v, d * t, .125f + (t + e) / 4,
-                                  .125f + (t - e) / 4}};
+        const Fixed<float, 5> b{
+            {u, -v, d * t, .125f + (t + e) / 4, .125f + (t - e) / 4}};
         const auto [x, ok] = md::linalg::solve(a, b);
-        return ok && x(0) == 1 && x(1) == -1 && x(2) == t &&
-               x(3) == .25f && x(4) == .25f;
+        return ok && x(0) == 1 && x(1) == -1 && x(2) == t && x(3) == .25f &&
+               x(4) == .25f;
     };
     static_assert(check(0x1p-17f, 0));
     static_assert(check(0x1p-15f, 0x1p-6f));
@@ -1192,8 +1191,8 @@ TEST(Solve, OpposingFloatGroups) {
         for (int i = 0; i < n; ++i)
             a(row(i), col(i)) = 1;
         for (int i = m; i < n - pad; ++i)
-            b(row(i)) = expected(col(i)) = i < m + 4 ? (i % 2 ? u : 1)
-                                                      : 0x1p-8f;
+            b(row(i)) = expected(col(i)) =
+                i < m + 4 ? (i % 2 ? u : 1) : 0x1p-8f;
         for (int i = m - 1; i >= 0; --i) {
             const float sign = s[i % 4], h = (n + i) / 256.f;
             auto &v = expected(col(i));
@@ -1207,8 +1206,8 @@ TEST(Solve, OpposingFloatGroups) {
             }
             // The control terms sum to zero. In the last group the
             // products d*u and -d*u also cancel before rounding.
-            b(row(i)) = v + sign * (next < m ? -4 * h * expected(col(next))
-                                              : 1);
+            b(row(i)) =
+                v + sign * (next < m ? -4 * h * expected(col(next)) : 1);
         }
         // These entries remove the initial singleton columns without
         // changing b, since the first four components sum to zero.
@@ -2238,8 +2237,7 @@ TEST(Solve, SubnormalCoefficientsAndRightHandSides) {
         }
         // The first row contains only subnormals. Swap the variables
         // and exercise the pivot search at the smallest nonzero scale.
-        const auto [y, valid] =
-            md::linalg::solve(M{{v, v, t, 0}}, V{{v, -t}});
+        const auto [y, valid] = md::linalg::solve(M{{v, v, t, 0}}, V{{v, -t}});
         ASSERT_TRUE(valid);
         EXPECT_EQ(y(0), -1);
         EXPECT_EQ(y(1), 2);

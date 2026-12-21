@@ -160,9 +160,8 @@ template <typename D, typename A, typename B, typename Out>
 }
 
 template <typename D, typename A, typename B, typename Out>
-concept solve_call_c =
-    core::ufunc_dtype_c<D> && solve_inputs_c<A, B> &&
-    solve_output_matches<D, A, B, Out>();
+concept solve_call_c = core::ufunc_dtype_c<D> && solve_inputs_c<A, B> &&
+                       solve_output_matches<D, A, B, Out>();
 
 template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
@@ -212,8 +211,8 @@ inline T lu_update(T value, T q, T row) {
                         : value;
         return a - left * right;
     };
-    if (eq && er && (eq + er > bias + 2 * limits::digits ||
-                     fp_magnitude(value) >= upper))
+    if (eq && er &&
+        (eq + er > bias + 2 * limits::digits || fp_magnitude(value) >= upper))
         return ordinary(q, row);
 
     const T term = core::detail::fp_product(q, row);
@@ -316,8 +315,8 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
                 // of one is the smallest normal exponent.
                 const auto low = exponent(column_min) - exponent(best) - 1;
                 protect = low + exponent(row) <= 2 * limits::digits ||
-                          best >= core::detail::fp_magnitude(
-                                      value_t{1} / limits::min());
+                          best >= core::detail::fp_magnitude(value_t{1} /
+                                                             limits::min());
             }
             if (protect) {
                 for (index_t j = i + 1; j < m; ++j) {

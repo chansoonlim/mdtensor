@@ -403,15 +403,13 @@ TEST(SumRows, StagesOverlappingInputMaskAndBroadcastInitial) {
     Fixed<int, 3, 3> x{{1, 4, 2, 3, 7, 5, 2, 0, 1}};
     auto out = md::submdspan(x, 2, md::full_extent);
     auto initial = md::submdspan(out, md::slice<0, 1>{});
-    static_cast<void>(
-        md::sum<int>(row_policy, x, last, out, initial, out));
+    static_cast<void>(md::sum<int>(row_policy, x, last, out, initial, out));
     EXPECT_MD_EQ(out, (Fixed<int, 3>{{5, 10, 5}}));
 }
 
 TEST(SumRows, FloatingBatchesPreserveSlices) {
     constexpr Fixed<float, 1, 2, 2, 2> a{{1, 2, 3, 4, 5, 6, 7, 8}};
-    constexpr auto sums =
-        md::sum<float, true>(row_policy, a, md::axes<1, 3>{});
+    constexpr auto sums = md::sum<float, true>(row_policy, a, md::axes<1, 3>{});
     STATIC_ASSERT_MD_EQ(sums, (Fixed<float, 1, 1, 2, 1>{{14, 22}}));
 
     // The final row supplies a broadcast mask and a seed. Its first eight
@@ -428,10 +426,9 @@ TEST(SumRows, FloatingBatchesPreserveSlices) {
     auto out = md::submdspan(x, md::full_extent, 7, md::slice<0, 8>{});
     const auto mask = md::submdspan(x, 0, 7, md::full_extent);
     const auto seed = md::submdspan(mask, md::slice<0, 1>{});
-    const auto ref = md::sum<float>(
-        md::exec::native, x, last, std::nullopt, seed, mask);
-    static_cast<void>(
-        md::sum<float>(row_policy, x, last, out, seed, mask));
+    const auto ref =
+        md::sum<float>(md::exec::native, x, last, std::nullopt, seed, mask);
+    static_cast<void>(md::sum<float>(row_policy, x, last, out, seed, mask));
     for (int i = 0; i < 8; ++i)
         EXPECT_EQ(out(0, i), ref(0, i));
 }
@@ -486,6 +483,41 @@ TEST(SumRows, DensePoliciesCoverEveryVectorTail) {
     };
     check.template operator()<float>();
     check.template operator()<double>();
+}
+
+TEST(SumRows, CancellationDependsOnTheReductionTree) {
+    // A pair of equal and opposite powers of two leaves a unit residual.
+    // In a 16-lane leaf the unit is rounded away before cancellation.
+    // Keep both trees within the scale-aware budget, without requiring a
+    // runtime implementation to lose the unit if it can recover it.
+    const auto check = []<class T>() {
+        constexpr T scale =
+            T(std::uint64_t{1} << std::numeric_limits<T>::digits);
+        constexpr auto make = [](T h) {
+            Fixed<T, 129> x{};
+            x(0) = h;
+            x(8) = -h;
+            x(16) = T{1};
+            return x;
+        };
+        static_assert(md::sum(make(scale)) == T{1});
+        volatile T input = scale;
+        const auto x = make(input);
+        EXPECT_EQ(md::sum(md::exec::accurate, x), T{1});
+        EXPECT_EQ(md::sum(x, std::nullopt, true), T{1});
+        EXPECT_EQ(md::sum(x, T{}), T{1});
+        const T value = md::sum(x);
+        EXPECT_EQ(value, md::sum(md::exec::balanced, x));
+        for (const T y : {value, md::sum(md::exec::fast, x)})
+            EXPECT_TRUE(y == T{} || y == T{1}) << y;
+        if constexpr (std::is_same_v<T, float>) {
+            EXPECT_EQ(md::sum<double>(x), 1.);
+        }
+    };
+    md_test::for_each_denormal_mode([&] {
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
 }
 
 TEST(SumRows, DensePolicyErrorBudgetAndOverflowRetry) {
@@ -561,8 +593,8 @@ TEST(SumRows, SkipLeadingSingletonsBeforeSplitting) {
     for (int i = 0; i < 512; ++i)
         src(0, 0, i, 0) = i;
     const auto check = [&]<md::Backend backend>() {
-        const auto sums = md::sum<void, true>(
-            md::exec::accurate.on<backend>(), src, md::axes<-1>{});
+        const auto sums = md::sum<void, true>(md::exec::accurate.on<backend>(),
+                                              src, md::axes<-1>{});
         static_assert(decltype(sums)::static_extent(0) == 1);
         static_assert(decltype(sums)::static_extent(3) == 1);
         for (int i = 0; i < 512; ++i) {
@@ -640,8 +672,8 @@ struct CountingMask {
 
 TEST(SumRows, ReadRunTerminatorOnce) {
     using E = md::extents<std::size_t, 5>;
-    using Mask = md::mdspan<const bool, E, md::core::stdex::layout_right,
-                            CountingMask>;
+    using Mask =
+        md::mdspan<const bool, E, md::core::stdex::layout_right, CountingMask>;
     const bool use[]{true, false, true, false, true};
     int reads = 0;
     const Mask mask(use, Mask::mapping_type(E{}), CountingMask{&reads});
@@ -672,7 +704,8 @@ TEST(SumAxes, CheckEveryOutputOfPaddedMaskedSlices) {
         for (std::size_t i = 0; i < y.size(); ++i)
             EXPECT_EQ(y(i), expected[i]) << i;
     };
-    verify(md::axes<0, 2, 3>{}, std::array{50331700.f, 83886112.f, -50331612.f});
+    verify(md::axes<0, 2, 3>{},
+           std::array{50331700.f, 83886112.f, -50331612.f});
     verify(md::axes<1, 2, 3>{}, std::array{33554488.f, 50331724.f});
     verify(md::axes<0, 1, 3>{},
            std::array{16777256.f, -16777184.f, 16777248.f, 67108896.f});

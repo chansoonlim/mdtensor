@@ -56,22 +56,19 @@ template <class T>
 concept can_factor = requires(const T &a) { md::linalg::lu(a); };
 
 template <class Out>
-concept can_solve_dynamic = requires(const Matrix &a,
-                                     const md::tensor<double, md::dims<1>> &b,
-                                     Out &x) {
-    md::linalg::solve(a, b, x);
-};
+concept can_solve_dynamic =
+    requires(const Matrix &a, const md::tensor<double, md::dims<1>> &b,
+             Out &x) { md::linalg::solve(a, b, x); };
 template <class Out>
-concept can_invert_dynamic = requires(
-    const md::tensor<double, md::extents<std::size_t, md::dyn, 2>> &a, Out &x) {
-    md::linalg::inv(md::exec::fast, a, x);
-};
+concept can_invert_dynamic =
+    requires(const md::tensor<double, md::extents<std::size_t, md::dyn, 2>> &a,
+             Out &x) { md::linalg::inv(md::exec::fast, a, x); };
 
 template <class P, class L, class U>
-concept can_lu_dynamic = requires(
-    const md::tensor<double, md::dims<2>> &a, P &p, L &l, U &u) {
-    md::linalg::lu(md::exec::native, a, std::tie(p, l, u));
-};
+concept can_lu_dynamic =
+    requires(const md::tensor<double, md::dims<2>> &a, P &p, L &l, U &u) {
+        md::linalg::lu(md::exec::native, a, std::tie(p, l, u));
+    };
 
 TEST(LinalgAlias, FactorizationOutputConstraints) {
     using WrongRows = md::tensor<double, md::extents<std::size_t, 3>>;
@@ -199,9 +196,10 @@ TEST(LinalgAlias, ExplicitNoAliasWithSeparateOutputs) {
     const Matrix a{{0, 1, 1, 0}};
     Vector indices{};
     Matrix l{}, u{}, x{};
-    auto outputs = std::tuple{md::noalias(indices), md::noalias(l),
-                              md::noalias(u)};
-    static_cast<void>(md::linalg::lu<false, true>(md::exec::native, a, outputs));
+    auto outputs =
+        std::tuple{md::noalias(indices), md::noalias(l), md::noalias(u)};
+    static_cast<void>(
+        md::linalg::lu<false, true>(md::exec::native, a, outputs));
     EXPECT_EQ(indices(0), 1);
     EXPECT_EQ(indices(1), 0);
     const auto [inv, valid] = md::linalg::inv(a, md::noalias(x));
@@ -236,7 +234,8 @@ TEST(LinalgAlias, LuChecksEveryBatchBeforeWritingTaggedOutputs) {
         EXPECT_MD_EQ(u, 9.);
     };
 
-    const auto full = std::tuple{md::noalias(p), md::noalias(l), md::noalias(u)};
+    const auto full =
+        std::tuple{md::noalias(p), md::noalias(l), md::noalias(u)};
     EXPECT_THROW((void)md::linalg::lu(md::exec::fast, input, full),
                  std::invalid_argument);
     check();
@@ -244,9 +243,9 @@ TEST(LinalgAlias, LuChecksEveryBatchBeforeWritingTaggedOutputs) {
     auto pl = std::tie(l, u);
     auto tagged = md::noalias(u);
     auto indices = std::tie(i, l, tagged);
-    EXPECT_THROW((void)md::linalg::lu_p_indices(md::exec::balanced, input,
-                                               indices),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        (void)md::linalg::lu_p_indices(md::exec::balanced, input, indices),
+        std::invalid_argument);
     check();
     EXPECT_THROW((void)md::linalg::lu<true>(input, pl), std::invalid_argument);
     check();
@@ -292,8 +291,8 @@ struct Observed {
 };
 
 template <class E> auto observed(E shape, Observed accessor) {
-    using View = md::mdspan<const double, E, md::core::stdex::layout_right,
-                            Observed>;
+    using View =
+        md::mdspan<const double, E, md::core::stdex::layout_right, Observed>;
     return View(accessor.base, typename View::mapping_type(shape), accessor);
 }
 
@@ -302,7 +301,8 @@ TEST(LinalgAlias, SolversUseValidatedValuesAcrossPolicies) {
     const double a[] = {2}, rhs[] = {8, 16};
     md::tensor<double, A> inverse{};
     md::tensor<double, Shape> x{};
-    for (double again : {2., 4., std::numeric_limits<double>::quiet_NaN(), 0.}) {
+    for (double again :
+         {2., 4., std::numeric_limits<double>::quiet_NaN(), 0.}) {
         SCOPED_TRACE(again);
         md_test::for_each_output(inverse, [&](auto &&...out) {
             int reads = 0;
@@ -348,8 +348,10 @@ TEST(LinalgAlias, CholeskyReadsOnlySelectedTriangleOnce) {
         md_test::for_each_output(result, [&](auto &&...out) {
             int reads[8]{};
             const int skip = upper ? 2 : 1;
-            const auto src = observed(md::dims<3>{2, 2, 2}, {data, reads, skip});
-            const auto [factor, valid] = md::linalg::cholesky(src, upper, out...);
+            const auto src =
+                observed(md::dims<3>{2, 2, 2}, {data, reads, skip});
+            const auto [factor, valid] =
+                md::linalg::cholesky(src, upper, out...);
             for (int k : {0, 1}) {
                 ASSERT_TRUE(valid(k));
                 EXPECT_EQ(factor(k, 0, 0), k + 2);

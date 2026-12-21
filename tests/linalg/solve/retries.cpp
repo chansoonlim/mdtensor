@@ -423,8 +423,7 @@ TEST(SolveRetries, ScaledNeighbourColumns) {
             return i % 3 == 0 ? 1.f : i % 3 == 1 ? .75f : r;
         };
         Matrix a(n, n), q(n, k);
-        a(row(m), col(m)) = a(row(m + 1), col(m)) =
-            a(row(m), col(m + 1)) = 1;
+        a(row(m), col(m)) = a(row(m + 1), col(m)) = a(row(m), col(m + 1)) = 1;
         a(row(m + 1), col(m + 1)) = 1 - 0x1p-24f;
         for (int i = 0; i < m; ++i) {
             const auto scale = shift && i % 2 == 0 ? .5f : 1.f;
@@ -465,8 +464,8 @@ TEST(SolveRetries, MixedPairAndSmallUniformComponents) {
         for (int j = 0; j < m; ++j)
             a(i, j) = 3 * sign(i, j);
         for (int c = 0; c < k; ++c)
-            b(i, c) = (i ? 0 : m) - (1 - h) * sign(i, c) -
-                      2 * sign(i, (c + 1) % m);
+            b(i, c) =
+                (i ? 0 : m) - (1 - h) * sign(i, c) - 2 * sign(i, (c + 1) % m);
     }
     a(m, m) = a(m + 1, m + 1) = a(m + 2, m + 2) = 1;
     a(m, m + 1) = -0x1p-25f;
@@ -510,9 +509,9 @@ TEST(SolveRetries, MixedRightHandSideAndStarInverse) {
             for (int j = 0; j < n; ++j) {
                 double want = (i == j ? (1 - b) / (1 - d) : 0) + tail;
                 if (star)
-                    want = !i && !j ? 1 / denom
-                         : !i || !j ? -d / denom
-                                    : (i == j) + d * d / denom;
+                    want = !i && !j   ? 1 / denom
+                           : !i || !j ? -d / denom
+                                      : (i == j) + d * d / denom;
                 if (x(i, j) != float(want))
                     return false;
             }
@@ -559,8 +558,7 @@ TEST(SolveRetries, CancellingTails) {
                 for (int j = 0; j < m; ++j)
                     a(d + i, d + j) = j ? sign(i, j) : .5f;
                 for (int c = 0; c < k; ++c)
-                    q(d + i, c) =
-                        i == c ? 0x1p-19f : sign(i, (i >> 1) & 0x15);
+                    q(d + i, c) = i == c ? 0x1p-19f : sign(i, (i >> 1) & 0x15);
             }
             check(a, q, 1);
             EXPECT_EQ(counts.residuals, 0);

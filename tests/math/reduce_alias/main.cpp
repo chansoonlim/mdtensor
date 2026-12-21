@@ -154,8 +154,7 @@ TEST(ReduceAlias, ExplicitModes) {
     tensor<bool, 2> mask{};
     static_cast<void>(md::all(b, rows, md::always_copy(mask)));
     EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, false}}));
-    static_cast<void>(
-        md::any(md::exec::native, b, rows, md::noalias(mask)));
+    static_cast<void>(md::any(md::exec::native, b, rows, md::noalias(mask)));
     EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, true}}));
 }
 
@@ -169,7 +168,7 @@ TEST(ReduceAlias, ParallelStridedOutputsShareInputMaskAndSeed) {
     // The first output supplies the seed and the second controls selection
     // for all three slices. Only the odd-indexed elements are selected.
     static_cast<void>(md::sum<int, true>(policy, x, md::axes<-1, 0>{}, out,
-                                                  out(0, 0, 0), mask));
+                                         out(0, 0, 0), mask));
     EXPECT_MD_EQ(out, (tensor<int, 1, 3, 1>{{17, 21, 25}}));
 }
 
@@ -178,12 +177,12 @@ TEST(ReduceAlias, ParallelExtremaRejectBeforeWritingAnySlice) {
     tensor<int, 2, 3> x{{1, 2, 3, 4, 5, 6}};
     auto out = md::submdspan(x, 1, md::full_extent);
     const tensor<bool, 2, 3> mask{{true, true, false, true, false, false}};
-    EXPECT_THROW(static_cast<void>(md::min<int>(
-                     policy, x, rows, out, std::nullopt, mask)),
+    EXPECT_THROW(static_cast<void>(
+                     md::min<int>(policy, x, rows, out, std::nullopt, mask)),
                  std::runtime_error);
     EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
-    EXPECT_THROW(static_cast<void>(md::max<int>(
-                     policy, x, rows, out, std::nullopt, mask)),
+    EXPECT_THROW(static_cast<void>(
+                     md::max<int>(policy, x, rows, out, std::nullopt, mask)),
                  std::runtime_error);
     EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
 }
@@ -193,8 +192,7 @@ TEST(ReduceAlias, ParallelSharedInputAndMask) {
     auto out = md::submdspan(a, 2, md::full_extent);
     out(2) = 0;
 
-    static_cast<void>(
-        md::sum<int>(md::exec::openmp, a, rows, out, 0, out));
+    static_cast<void>(md::sum<int>(md::exec::openmp, a, rows, out, 0, out));
 
     for (std::size_t i = 0; i < out.extent(0); i++) {
         EXPECT_EQ(out(i), i == 2 ? 0 : 3);

@@ -33,10 +33,10 @@ less_ufunc(const core::arithmetic_c auto &in1,
 
 template <core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-less(P, const core::arithmetic_tensor_c auto &in1,
-     const core::arithmetic_tensor_c auto &in2,
-     out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto less(P, const core::arithmetic_tensor_c auto &in1,
+                                  const core::arithmetic_tensor_c auto &in2,
+                                  out_t &&out = out_t{std::nullopt},
+                                  const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
     return core::detail::apply_elementwise<bool, P::backend>(

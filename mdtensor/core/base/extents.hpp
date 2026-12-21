@@ -32,6 +32,9 @@ template <std::integral value_t>
     return dextents<index_t, 1>{static_cast<index_t>(shape)};
 }
 
+template <class T>
+concept shape_c = requires(const T &shape) { core::to_extents(shape); };
+
 // A derived shape can combine individually small axes into a much larger
 // dense result. Keep its static dimensions, widening only the index type.
 template <std::size_t Rank, typename... Indices>

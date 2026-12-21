@@ -14,5 +14,6 @@ template <std::size_t N, Variant V = Variant::ordinary>
 bool solve_system(const std::array<std::array<double, N>, N> &a,
                   const std::array<double, N> &b, std::array<double, N> &out);
 
-template <Variant V = Variant::ordinary>
-bool inverse3(const Mat3 &a, Mat3 &out);
+template <std::size_t N, Variant V = Variant::ordinary>
+bool inverse_system(const std::array<std::array<double, N>, N> &a,
+                    std::array<std::array<double, N>, N> &out);

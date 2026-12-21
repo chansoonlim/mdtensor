@@ -38,8 +38,7 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
     if constexpr (core::detail::binary_float<calc_t>) {
         if (!std::is_constant_evaluated() && !core::detail::fp_negative(x) &&
             core::detail::tiny_ratio_possible(y, x)) {
-            core::detail::store_result(
-                out, core::detail::tiny_ratio(y, x));
+            core::detail::store_result(out, core::detail::tiny_ratio(y, x));
             return;
         }
         // Only apply a common shift when it fits. At a larger exponent
@@ -61,9 +60,9 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
             }
             if (ax <= inf && ay <= inf) {
                 constexpr auto pi = std::numbers::pi_v<calc_t>;
-                const calc_t angle = ay > limit ? pi / 2
+                const calc_t angle = ay > limit                     ? pi / 2
                                      : core::detail::fp_negative(x) ? pi
-                                                                   : calc_t{};
+                                                                    : calc_t{};
                 using U = core::detail::fp_uint<calc_t>;
                 const U sign = std::bit_cast<U>(y) ^ ay;
                 out = std::bit_cast<calc_t>(std::bit_cast<U>(angle) | sign);
@@ -76,13 +75,13 @@ atan2_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <core::floating_ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::floating_ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-atan2(P, const core::arithmetic_tensor_c auto &in1,
-      const core::arithmetic_tensor_c auto &in2,
-      out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto atan2(P, const core::arithmetic_tensor_c auto &in1,
+                                   const core::arithmetic_tensor_c auto &in2,
+                                   out_t &&out = out_t{std::nullopt},
+                                   const where_t &where = std::nullopt)
     requires core::ufunc_output_c<
         out_t, core::floating_calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {

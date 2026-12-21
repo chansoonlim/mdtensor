@@ -30,8 +30,8 @@ valid_reduction_axes(std::integer_sequence<T, axes...>) {
     if constexpr (sizeof...(axes) > Rank) {
         return false;
     } else if constexpr (requires {
-                             typename std::index_sequence<
-                                 normalize_index(axes, Rank - 1)...>;
+                             typename std::index_sequence<normalize_index(
+                                 axes, Rank - 1)...>;
                          }) {
         std::array<bool, Rank> seen{};
         for (const auto i : std::array<std::size_t, sizeof...(axes)>{

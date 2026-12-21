@@ -153,7 +153,8 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 #else
         const auto scaled = product;
 #endif
-        const tol_t bound = static_cast<tol_t>(atol) + static_cast<tol_t>(scaled);
+        const tol_t bound =
+            static_cast<tol_t>(atol) + static_cast<tol_t>(scaled);
         out = distance <= bound;
         return;
     }
@@ -178,9 +179,8 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 
     // Match the separate NumPy ufuncs. The tolerances do not widen x - y,
     // and atol does not widen the product rtol * abs(y).
-    const auto distance =
-        absolute(mdtensor::detail::close_add(
-            x, -core::detail::fp_cast<diff_t>(y)));
+    const auto distance = absolute(
+        mdtensor::detail::close_add(x, -core::detail::fp_cast<diff_t>(y)));
     const auto product = mdtensor::detail::close_product(
         core::detail::fp_cast<scale_t>(rtol),
         core::detail::fp_cast<scale_t>(absolute(y)));
@@ -190,9 +190,9 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 #else
     const auto scaled = product;
 #endif
-    const auto tolerance = mdtensor::detail::close_add(
-        core::detail::fp_cast<tol_t>(atol),
-        core::detail::fp_cast<tol_t>(scaled));
+    const auto tolerance =
+        mdtensor::detail::close_add(core::detail::fp_cast<tol_t>(atol),
+                                    core::detail::fp_cast<tol_t>(scaled));
     out = core::cmp_less_equal(distance, tolerance);
 }
 
@@ -204,8 +204,7 @@ template <core::policy_c P,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 isclose(P, detail::close_operand_c auto &&in1,
-        detail::close_operand_c auto &&in2,
-        rtol_t &&rtol = rtol_t{1e-05},
+        detail::close_operand_c auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
         atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
         const bool equal_nan = false)
     requires core::ufunc_output_c<out_t, bool>
@@ -215,9 +214,8 @@ isclose(P, detail::close_operand_c auto &&in1,
         using ref_t = detail::close_reference_t<
             typename std::remove_cvref_t<decltype(y)>::value_type>;
         const auto op = [equal_nan]<bool protect>(
-                            const auto &left, const auto &right,
-                            const auto &rt, const auto &at, auto &dst,
-                            const auto &) {
+                            const auto &left, const auto &right, const auto &rt,
+                            const auto &at, auto &dst, const auto &) {
             ufunc::isclose_ufunc<protect>(left, right, dst, rt, at, equal_nan);
         };
         return core::detail::apply_elementwise<bool, P::backend>(
@@ -231,11 +229,9 @@ template <detail::tolerance_c rtol_t = detail::default_tolerance,
           detail::tolerance_c atol_t = detail::default_tolerance,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-isclose(detail::close_operand_c auto &&in1,
-        detail::close_operand_c auto &&in2,
-        rtol_t &&rtol = rtol_t{1e-05},
-        atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
-        const bool equal_nan = false)
+isclose(detail::close_operand_c auto &&in1, detail::close_operand_c auto &&in2,
+        rtol_t &&rtol = rtol_t{1e-05}, atol_t &&atol = atol_t{1e-08},
+        out_t &&out = out_t{std::nullopt}, const bool equal_nan = false)
     requires core::ufunc_output_c<out_t, bool>
 {
     return mdtensor::isclose(

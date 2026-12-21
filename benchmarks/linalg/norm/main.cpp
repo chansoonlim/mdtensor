@@ -32,8 +32,10 @@ template <bool tiny> struct Target {
 
         // Normal inputs and results with a subnormal, exactly representable
         // square. Avoid squaring in the reference calculation.
-        constexpr int exponent = (std::numeric_limits<dtype>::min_exponent - 1) / 2;
-        const dtype scale = tiny ? std::ldexp(dtype{1}, exponent - 7) : dtype{1};
+        constexpr int exponent =
+            (std::numeric_limits<dtype>::min_exponent - 1) / 2;
+        const dtype scale =
+            tiny ? std::ldexp(dtype{1}, exponent - 7) : dtype{1};
         const auto in = md::full(md::dims<1>{len}, scale);
         const auto actual = md::linalg::norm(policy, in);
         const auto expected = std::sqrt(static_cast<long double>(len)) * scale;
@@ -41,8 +43,9 @@ template <bool tiny> struct Target {
               8 * std::numeric_limits<dtype>::epsilon() * expected))
             throw std::runtime_error("norm result mismatch");
         state.counters["relative_error"] =
-            expected ? static_cast<double>(std::abs(actual - expected) / expected)
-                     : 0.;
+            expected
+                ? static_cast<double>(std::abs(actual - expected) / expected)
+                : 0.;
 
         benchmark::ClobberMemory();
 
@@ -67,6 +70,6 @@ int main(int argc, char **argv) {
     settings.defaults.range_step = 10;
     settings.defaults.range_end = 100;
 
-    return benchmarking::run<Target<false>, Target<true>>(
-        argc, argv, std::move(settings));
+    return benchmarking::run<Target<false>, Target<true>>(argc, argv,
+                                                          std::move(settings));
 }

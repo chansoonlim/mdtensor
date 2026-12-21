@@ -33,10 +33,9 @@ template <core::ufunc_dtype_c dtype = void,
 [[nodiscard]] constexpr auto full_like(detail::creation_source_c auto &&in,
                                        detail::creation_source_c auto &&val,
                                        out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::full_like<dtype>(exec::default_policy,
-                                      std::forward<decltype(in)>(in),
-                                      std::forward<decltype(val)>(val),
-                                      std::forward<out_t>(out));
+    return mdtensor::full_like<dtype>(
+        exec::default_policy, std::forward<decltype(in)>(in),
+        std::forward<decltype(val)>(val), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor

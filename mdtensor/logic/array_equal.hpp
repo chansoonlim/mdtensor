@@ -28,7 +28,8 @@ constexpr bool array_equal_ufunc(auto &&in1, auto &&in2) {
 
 } // namespace ufunc
 
-[[nodiscard]] constexpr bool array_equal(auto &&in1, auto &&in2,
+[[nodiscard]] constexpr bool array_equal(core::readable_operand_c auto &&in1,
+                                         core::readable_operand_c auto &&in2,
                                          const bool equal_nan = false) {
     const auto in1_mds = core::detail::kernel_input(in1);
     const auto in2_mds = core::detail::kernel_input(in2);

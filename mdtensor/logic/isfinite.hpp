@@ -46,8 +46,7 @@ template <core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 isfinite(P, const core::arithmetic_tensor_c auto &in,
-         out_t &&out = out_t{std::nullopt},
-         const where_t &where = std::nullopt)
+         out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
     return core::detail::apply_elementwise<bool, P::backend>(

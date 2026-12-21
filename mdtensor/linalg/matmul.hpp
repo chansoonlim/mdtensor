@@ -122,16 +122,16 @@ template <typename dtype = void, core::policy_c P,
     constexpr bool is_in2_mds_1d = (decltype(in2_mds)::rank() == 1);
 
     if constexpr (is_in1_mds_1d && is_in2_mds_1d) {
-        return mdtensor::linalg::dot<dtype>(
-            exec, in1_mds, in2_mds, std::forward<out_t>(out));
+        return mdtensor::linalg::dot<dtype>(exec, in1_mds, in2_mds,
+                                            std::forward<out_t>(out));
 
     } else if constexpr (is_in1_mds_1d && !is_in2_mds_1d) {
-        return mdtensor::linalg::vecmat<dtype>(
-            exec, in1_mds, in2_mds, std::forward<out_t>(out));
+        return mdtensor::linalg::vecmat<dtype>(exec, in1_mds, in2_mds,
+                                               std::forward<out_t>(out));
 
     } else if constexpr (!is_in1_mds_1d && is_in2_mds_1d) {
-        return mdtensor::linalg::matvec<dtype>(
-            exec, in1_mds, in2_mds, std::forward<out_t>(out));
+        return mdtensor::linalg::matvec<dtype>(exec, in1_mds, in2_mds,
+                                               std::forward<out_t>(out));
 
     } else {
         using calc_t =
@@ -180,12 +180,13 @@ template <typename dtype = void, core::policy_c P,
                                                                 end, a, b, dst);
                         } else {
                             for (auto i = begin; i < end; ++i) {
-                                detail::matmul_row<calc_t, P::accuracy>(
-                                    a, b, dst, i);
+                                detail::matmul_row<calc_t, P::accuracy>(a, b,
+                                                                        dst, i);
                             }
                         }
                     };
-                constexpr std::integer_sequence<bool, true, true, false> flags{};
+                constexpr std::integer_sequence<bool, true, true, false>
+                    flags{};
                 const auto staged = [&](auto &&...args) {
                     const auto views = core::broadcast(ranks, flags, args...);
                     const auto &items = std::get<0>(views);

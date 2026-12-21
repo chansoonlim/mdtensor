@@ -73,9 +73,8 @@ template <core::detail::binary_float T>
         return fp_negative(x) != fp_negative(y) ? y : x;
     }
     const T divisor = scale_up_64(y);
-    const T dividend = fp_magnitude(x) > fp_magnitude(upper)
-                           ? std::fmod(x, divisor)
-                           : x;
+    const T dividend =
+        fp_magnitude(x) > fp_magnitude(upper) ? std::fmod(x, divisor) : x;
     const T r = std::fmod(scale_up_64(dividend), divisor);
     if (r == 0)
         return std::copysign(T{0}, y);
@@ -118,8 +117,8 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
                  core::detail::fp_magnitude(in2_casted) <
                      core::detail::fp_magnitude(low))) {
                 core::detail::store_result(
-                    out, mdtensor::detail::small_remainder(in1_casted,
-                                                           in2_casted));
+                    out,
+                    mdtensor::detail::small_remainder(in1_casted, in2_casted));
                 return;
             }
         }
@@ -131,7 +130,8 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
             if constexpr (core::detail::binary_float<calc_t>) {
                 using U = core::detail::fp_uint<calc_t>;
                 constexpr U sign = U{1} << (std::numeric_limits<U>::digits - 1);
-                out = std::bit_cast<calc_t>(std::bit_cast<U>(in2_casted) & sign);
+                out =
+                    std::bit_cast<calc_t>(std::bit_cast<U>(in2_casted) & sign);
             } else {
                 out = std::copysign(calc_t{0}, in2_casted);
             }
@@ -150,17 +150,18 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
-    requires(!core::bool_c<dtype>) && core::ufunc_inputs_c<dtype, in1_t, in2_t>
-[[nodiscard]] constexpr auto
-remainder(P, const in1_t &in1, const in2_t &in2,
-          out_t &&out = out_t{std::nullopt},
-          const where_t &where = std::nullopt)
-    requires core::ufunc_output_c<
-        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+    requires(!core::bool_c<dtype>) &&
+            core::ufunc_inputs_c<dtype, in1_t, in2_t>
+            [[nodiscard]] constexpr auto
+            remainder(P, const in1_t &in1, const in2_t &in2,
+                      out_t &&out = out_t{std::nullopt},
+                      const where_t &where = std::nullopt)
+                requires core::ufunc_output_c<
+                    out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
 {
     using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
     return core::detail::apply_elementwise<calc_t, P::backend>(
@@ -168,17 +169,16 @@ remainder(P, const in1_t &in1, const in2_t &in2,
         std::forward<out_t>(out), where, in1, in2);
 }
 
-template <core::ufunc_dtype_c dtype = void,
-          typename out_t = std::nullopt_t,
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
     requires(!core::bool_c<dtype>) && core::ufunc_inputs_c<dtype, in1_t, in2_t>
-[[nodiscard]] constexpr auto
-remainder(const in1_t &in1, const in2_t &in2,
-          out_t &&out = out_t{std::nullopt},
-          const where_t &where = std::nullopt)
-    requires core::ufunc_output_c<
-        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+                                  [[nodiscard]] constexpr auto
+                                  remainder(const in1_t &in1, const in2_t &in2,
+                                            out_t &&out = out_t{std::nullopt},
+                                            const where_t &where = std::nullopt)
+                requires core::ufunc_output_c<
+                    out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
 {
     return mdtensor::remainder<dtype>(exec::default_policy, in1, in2,
                                       std::forward<out_t>(out), where);

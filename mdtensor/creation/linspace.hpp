@@ -145,8 +145,8 @@ constexpr void with_linspace_samples(F first, F last, Index num, bool endpoint,
         const F index = static_cast<F>(i);
         const F factor = scaled ? linspace_ratio(index, divisor) : index;
         const F width = scaled ? delta : step;
-        const F offset = preserve ? core::detail::fp_product(factor, width)
-                                  : factor * width;
+        const F offset =
+            preserve ? core::detail::fp_product(factor, width) : factor * width;
 
         // Match NumPy's separate multiply and add for every dtype. Fusing
         // them can make a symmetric midpoint nonzero even before flooring.
@@ -265,8 +265,8 @@ template <std::int64_t axis = 0, core::ufunc_dtype_c dtype = void,
         const auto with_samples = [=](auto a, auto b, const auto &line,
                                       auto run) {
             with_precision(a, b, [&](auto lo, auto hi) {
-                detail::with_linspace_samples<result_t>(
-                    lo, hi, num, endpoint, scale_index, line, run);
+                detail::with_linspace_samples<result_t>(lo, hi, num, endpoint,
+                                                        scale_index, line, run);
             });
         };
         if constexpr (core::integral_c<result_t>) {
@@ -309,11 +309,10 @@ template <std::int64_t axis = 0, core::ufunc_dtype_c dtype = void,
 template <std::size_t num, std::int64_t axis = 0,
           core::ufunc_dtype_c dtype = void, core::policy_c P,
           detail::creation_output_c out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto linspace(P policy,
-                                      detail::creation_source_c auto &&start,
-                                      detail::creation_source_c auto &&stop,
-                                      const bool endpoint = true,
-                                      out_t &&out = out_t{std::nullopt}) {
+[[nodiscard]] constexpr auto
+linspace(P policy, detail::creation_source_c auto &&start,
+         detail::creation_source_c auto &&stop, const bool endpoint = true,
+         out_t &&out = out_t{std::nullopt}) {
     return mdtensor::linspace<axis, dtype>(
         policy, core::extents<std::size_t, num>{},
         std::forward<decltype(start)>(start),

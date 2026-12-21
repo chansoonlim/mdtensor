@@ -61,8 +61,7 @@ struct Policy final {
     static constexpr Accuracy accuracy = A;
     static constexpr Backend backend = B;
 
-    template <Backend Next>
-    [[nodiscard]] constexpr auto on() const noexcept {
+    template <Backend Next> [[nodiscard]] constexpr auto on() const noexcept {
         return Policy<A, Next>{};
     }
 

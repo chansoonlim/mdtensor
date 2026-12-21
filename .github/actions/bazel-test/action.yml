@@ -49,7 +49,9 @@ runs:
     - name: Check benchmark conditions, repetitions and dispatch
       if: inputs.compiler == 'gcc' && inputs.mode == 'opt' && inputs.headers == 'modular'
       shell: bash
-      run: python3 -B .github/ci/check_repetitions.py "$RUNNER_TEMP/mdtensor-ci/benchmark-reports"
+      run: |
+        python3 -B .github/ci/check_repetitions.py "$RUNNER_TEMP/mdtensor-ci/benchmark-reports"
+        python3 -B .github/ci/check_robotics.py "$RUNNER_TEMP/mdtensor-ci/benchmark-reports"
 
     # Only main pushes populate caches. Modular opt owns the shared
     # repositories for each compiler, and GCC owns the common downloads.

@@ -42,7 +42,7 @@ expand_strided_view(const View &view, const Shape &shape, Axes positions) {
 
 template <std::integral axes_t, axes_t... axes>
 [[nodiscard]] constexpr auto
-expand_dims(detail::borrowed_source auto &&in,
+expand_dims(detail::borrowed_input auto &&in,
             std::integer_sequence<axes_t, axes...> positions) {
     const auto view = to_mdspan(std::forward<decltype(in)>(in));
     using view_t = decltype(view);
@@ -67,7 +67,7 @@ expand_dims(detail::borrowed_source auto &&in,
 }
 
 template <std::int64_t... axes>
-[[nodiscard]] constexpr auto expand_dims(detail::borrowed_source auto &&in) {
+[[nodiscard]] constexpr auto expand_dims(detail::borrowed_input auto &&in) {
     return core::expand_dims(std::forward<decltype(in)>(in),
                              std::integer_sequence<std::int64_t, axes...>{});
 }

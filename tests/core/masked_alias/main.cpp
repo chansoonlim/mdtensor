@@ -127,8 +127,8 @@ template <md::AliasMode mode> constexpr bool selected_inputs() {
         return false;
 
     static_cast<void>(md::absolute(in, dst, where));
-    if (out(0, 0) != 2 || out(0, 1) != 9 || out(0, 2) != 9 ||
-        out(1, 0) != 2 || out(1, 1) != 9 || out(1, 2) != 6)
+    if (out(0, 0) != 2 || out(0, 1) != 9 || out(0, 2) != 9 || out(1, 0) != 2 ||
+        out(1, 1) != 9 || out(1, 2) != 6)
         return false;
     // AUTO stages each distinct selected coordinate once per operation.
     if (mode == md::AliasMode::AUTO && reads != 4)
@@ -137,7 +137,8 @@ template <md::AliasMode mode> constexpr bool selected_inputs() {
     const auto scalar = checked(data, md::extents<std::size_t>{}, data, reads);
     const md::tensor<int, Row> none{{0, 0}};
     md::tensor<int, Row> row{{8, 7}};
-    static_cast<void>(md::absolute(scalar, md::with_alias_mode<mode>(row), none));
+    static_cast<void>(
+        md::absolute(scalar, md::with_alias_mode<mode>(row), none));
     return row(0) == 8 && row(1) == 7;
 }
 
@@ -204,8 +205,8 @@ constexpr bool repeated_alias() {
     md::core::detail::with_safe_ios<true, md::AliasMode::AUTO>(
         std::integer_sequence<bool, true, false>{}, inspect, repeated, out);
     static_cast<void>(md::add(repeated, 1, out, mask));
-    return compact && out(0, 0) == 2 && out(0, 1) == 9 &&
-           out(1, 0) == 2 && out(1, 1) == 2;
+    return compact && out(0, 0) == 2 && out(0, 1) == 9 && out(1, 0) == 2 &&
+           out(1, 1) == 2;
 }
 
 TEST(MaskedAlias, SingleRepeatedAddressNeedsOneSnapshotValue) {
@@ -239,9 +240,11 @@ TEST(MaskedAlias, CustomAccessAfterValidationAndExplicitSnapshot) {
                  std::invalid_argument);
     EXPECT_EQ(reads, 0u);
     const auto row = checked(data, Row{}, data, reads);
-    EXPECT_THROW(md::copyto(md::always_copy(out), row, none), std::runtime_error);
-    EXPECT_THROW(static_cast<void>(md::absolute(row, md::always_copy(out), none)),
+    EXPECT_THROW(md::copyto(md::always_copy(out), row, none),
                  std::runtime_error);
+    EXPECT_THROW(
+        static_cast<void>(md::absolute(row, md::always_copy(out), none)),
+        std::runtime_error);
     EXPECT_EQ(out(0), 8);
     EXPECT_EQ(out(1), 7);
 }

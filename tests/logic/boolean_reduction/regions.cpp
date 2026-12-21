@@ -62,8 +62,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
         // A broadcast mask uses the general slice path, which must also
         // form just one team. Excluding every value leaves the identity.
         regions = 0;
-        static_cast<void>(
-            md::any(policy, x, md::axes<1>{}, out, false));
+        static_cast<void>(md::any(policy, x, md::axes<1>{}, out, false));
         EXPECT_EQ(regions.load(), expected);
         for (int j = 0; j < n; ++j)
             EXPECT_FALSE(out(j));

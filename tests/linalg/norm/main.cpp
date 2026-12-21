@@ -191,8 +191,7 @@ TEST(Norm, ReduceOnlyLastAxis) {
     const md::tensor<double, md::dims<2>> expected{
         {1.4142135623730951, 5., 0., 20.}, 2, 2};
     EXPECT_MD_NEAR(md::linalg::norm(x), expected, 1e-14);
-    EXPECT_MD_NEAR((md::linalg::norm(md::exec::simd, x)), expected,
-                   1e-14);
+    EXPECT_MD_NEAR((md::linalg::norm(md::exec::simd, x)), expected, 1e-14);
 }
 
 TEST(Norm, WiderOutputPreservesFloatCalculation) {
@@ -233,8 +232,7 @@ TEST(Norm, LongFloatVectors) {
         const md::mdspan<const float, md::dims<1>> x(data.data(), n);
         static_assert(std::is_same_v<decltype(md::linalg::norm(x)), float>);
         EXPECT_MD_ALLCLOSE(md::linalg::norm(x), expected);
-        EXPECT_MD_ALLCLOSE((md::linalg::norm(md::exec::simd, x)),
-                           expected);
+        EXPECT_MD_ALLCLOSE((md::linalg::norm(md::exec::simd, x)), expected);
     };
     check(4096, 6.4f);
     check(65536, 25.6f);
@@ -326,8 +324,8 @@ TEST(Norm, TinySquaresPreserveNormalLengths) {
         const M m{{x, T{0}, 3 * x, 4 * x}};
         const auto y = md::linalg::norm(m);
         return md::linalg::norm(v) == x &&
-               md::linalg::norm(md::exec::simd, v) == x &&
-               y(0) == x && y(1) == 5 * x;
+               md::linalg::norm(md::exec::simd, v) == x && y(0) == x &&
+               y(1) == 5 * x;
     };
     static_assert(check(0x1p-70f) && check(0x1p-520));
     md_test::for_each_denormal_mode([&] {
@@ -355,6 +353,37 @@ TEST(Norm, TinySquaresPreserveNormalLengths) {
             data, L::mapping<E>{}, ScaledReader{&reads});
         EXPECT_EQ(md::linalg::norm(reader), 10 * x);
         EXPECT_EQ(reads, 2u);
+    });
+}
+
+TEST(Norm, RoundHalfUnitSquaresBeforeAccumulation) {
+    // In binary32, a*a rounds to one subnormal unit, b*b to zero.
+    // An FMA with that first unit instead rounds 1.5 to two units.
+    md_test::for_each_denormal_mode([] {
+        const volatile float a = 0x1.6a09e6p-75f, b = 0x1p-75f;
+        for (const int n : {2, 9, 17, 65, 129}) {
+            SCOPED_TRACE(n);
+            std::vector<float> data(n);
+            data.front() = a;
+            data.back() = -b;
+            const md::mdspan<const float, md::dims<1>> x(data.data(), n);
+            const auto check = [&](auto policy) {
+                EXPECT_EQ(md::linalg::norm(policy, x), a);
+                auto half = data;
+                for (auto &v : half)
+                    v *= .5f;
+                using E = md::dims<1>;
+                using L = md::core::stdex::layout_right;
+                std::size_t reads = 0;
+                const md::mdspan<const float, E, L, ScaledReader> reader(
+                    half.data(), L::mapping<E>{E{n}}, ScaledReader{&reads});
+                EXPECT_EQ(md::linalg::norm(policy, reader), a);
+                EXPECT_EQ(reads, data.size());
+            };
+            check(md::exec::fast);
+            check(md::exec::balanced);
+            check(md::exec::accurate);
+        }
     });
 }
 

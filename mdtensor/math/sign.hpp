@@ -64,10 +64,11 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
     // Read the bits once. Both signs of zero compare equal, even though
     // the sign of any nonzero subnormal must survive DAZ.
-    if constexpr (core::detail::binary_float<std::remove_cvref_t<decltype(in)>>) {
+    if constexpr (core::detail::binary_float<
+                      std::remove_cvref_t<decltype(in)>>) {
         const int magnitude = core::detail::fp_magnitude(in) != 0;
         out = static_cast<calc_t>(core::detail::fp_negative(in) ? -magnitude
-                                                              : magnitude);
+                                                                : magnitude);
     } else {
         out = static_cast<calc_t>(core::cmp_greater(in, 0) -
                                   core::cmp_less(in, 0));
@@ -76,12 +77,12 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <typename dtype = detail::default_sign_dtype,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <typename dtype = detail::default_sign_dtype, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto
-sign(P, const core::arithmetic_tensor_c auto &in,
-     out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto sign(P, const core::arithmetic_tensor_c auto &in,
+                                  out_t &&out = out_t{std::nullopt},
+                                  const where_t &where = std::nullopt)
     requires detail::sign_dtype_c<dtype, decltype(in)> &&
              core::ufunc_output_c<out_t,
                                   detail::sign_calc_t<dtype, decltype(in)>>
@@ -96,8 +97,8 @@ sign(P, const core::arithmetic_tensor_c auto &in,
                           !(core::floating_c<decltype(x)> &&
                             core::integral_c<calc_t>)) {
                 if (core::detail::where_enabled(mask)) {
-                    ufunc::sign_ufunc<calc_t>(core::detail::fp_cast<calc_t>(x), dst,
-                                              std::nullopt);
+                    ufunc::sign_ufunc<calc_t>(core::detail::fp_cast<calc_t>(x),
+                                              dst, std::nullopt);
                 }
             } else {
                 ufunc::sign_ufunc<calc_t>(x, dst, mask);

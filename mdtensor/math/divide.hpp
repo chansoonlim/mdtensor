@@ -26,7 +26,7 @@ template <core::floating_c T>
 [[nodiscard]] constexpr T divide_quotient(T x, T y) noexcept {
 #if defined(__clang__) && __clang_major__ >= 12
 #pragma float_control(precise, on)
-#elif defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||        \
+#elif defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||         \
     defined(__FAST_MATH__) || defined(_M_FP_FAST)
     // A shared reciprocal may overflow, flush to zero or round max()
     // to infinity. In those ranges a zero numerator can instead divide
@@ -64,19 +64,17 @@ divide_ufunc(const core::arithmetic_c auto &in1,
     if constexpr (protect && core::detail::binary_float<calc_t>) {
         if (!std::is_constant_evaluated()) {
             if (core::detail::tiny_ratio_possible(x, y)) {
-                core::detail::store_result(
-                    out, core::detail::tiny_ratio(x, y));
+                core::detail::store_result(out, core::detail::tiny_ratio(x, y));
                 return;
             }
             if (core::detail::subnormal(y)) {
                 out = mdtensor::detail::divide_quotient(
-                    core::detail::scale_up_64(x),
-                    core::detail::scale_up_64(y));
+                    core::detail::scale_up_64(x), core::detail::scale_up_64(y));
                 return;
             }
             if (core::detail::subnormal(x)) {
-                out = core::detail::scale_down_64(
-                    core::detail::scale_up_64(x) / y);
+                out = core::detail::scale_down_64(core::detail::scale_up_64(x) /
+                                                  y);
                 return;
             }
         }
@@ -86,8 +84,8 @@ divide_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <core::floating_ufunc_dtype_c dtype = void,
-          core::policy_c P, typename out_t = std::nullopt_t,
+template <core::floating_ufunc_dtype_c dtype = void, core::policy_c P,
+          typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 divide(P, const core::arithmetic_tensor_c auto &in1,

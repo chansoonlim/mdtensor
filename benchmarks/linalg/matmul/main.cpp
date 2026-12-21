@@ -38,16 +38,15 @@ template <std::size_t Rank> struct Target {
                 return md::dims<2>{len, len};
             }
         }();
-        const auto in1 =
-            benchmarking::contraction_input<dtype>(shape, 1);
+        const auto in1 = benchmarking::contraction_input<dtype>(shape, 1);
         const auto in2 =
             benchmarking::contraction_input<dtype>(md::dims<2>{len, len}, 2);
         auto out = md::empty<dtype>(shape);
 
         static_cast<void>(md::linalg::matmul(policy, in1, in2, out));
-        benchmarking::check_contraction(
-            state, len ? out.size() / len : 0, len, len, in1.data(),
-            in2.data(), out.data());
+        benchmarking::check_contraction(state, len ? out.size() / len : 0, len,
+                                        len, in1.data(), in2.data(),
+                                        out.data());
         benchmark::ClobberMemory();
 
         for (auto _ : state) {

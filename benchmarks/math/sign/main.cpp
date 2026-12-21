@@ -26,8 +26,7 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(
-                md::sign(policy, in, out));
+            static_cast<void>(md::sign(policy, in, out));
             benchmark::ClobberMemory();
         }
 

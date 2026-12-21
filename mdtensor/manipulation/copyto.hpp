@@ -26,8 +26,9 @@ constexpr void copyto_ufunc(auto &&dst, auto &&src, auto &&where) {
         if (!core::detail::truth(where))
             return;
     }
-    using target = std::conditional_t<std::is_void_v<dtype>,
-                                      std::remove_cvref_t<decltype(dst)>, dtype>;
+    using target =
+        std::conditional_t<std::is_void_v<dtype>,
+                           std::remove_cvref_t<decltype(dst)>, dtype>;
     if constexpr (core::bool_c<target>) {
         dst = core::detail::truth(src);
     } else if constexpr (core::integral_c<target> &&
@@ -98,17 +99,17 @@ constexpr void copy_values(const Dst &dst_mds, const Src &src_mds,
 #else
     constexpr bool preflight = !Fresh;
 #endif
-    if constexpr (preflight && core::integral_c<dtype> && !core::bool_c<dtype> &&
-                  core::floating_md_c<decltype(in)>) {
+    if constexpr (preflight && core::integral_c<dtype> &&
+                  !core::bool_c<dtype> && core::floating_md_c<decltype(in)>) {
         // Validate selected lanes before writing or starting an OpenMP team.
         // A custom reader or mask can change on access. Stage it once even
-        // for noalias, which excludes overlap but does not promise repeatability.
+        // for noalias, which excludes overlap but does not promise
+        // repeatability.
         constexpr auto no_alias = core::AliasMode::NO_ALIAS;
         constexpr bool direct = core::detail::direct_view<decltype(in)> &&
-                                 core::detail::direct_view<Mask>;
-        constexpr auto stage = policy == no_alias && !direct
-                                   ? core::AliasMode::AUTO
-                                   : policy;
+                                core::detail::direct_view<Mask>;
+        constexpr auto stage =
+            policy == no_alias && !direct ? core::AliasMode::AUTO : policy;
         const auto run = [&](const auto &out, const auto &values,
                              const auto &selection) {
             if (!core::masked_batch_while<no_alias>(
@@ -118,16 +119,17 @@ constexpr void copy_values(const Dst &dst_mds, const Src &src_mds,
                     std::integer_sequence<bool, true, true>{}, values,
                     selection))
                 throw std::invalid_argument("Nonfinite integer conversion");
-            core::elementwise_batch<backend, no_alias, true>(
-                copy, roles{}, out, values, selection);
+            core::elementwise_batch<backend, no_alias, true>(copy, roles{}, out,
+                                                             values, selection);
         };
         core::detail::with_safe_ios<true, stage, true>(roles{}, run, dst_mds,
-                                                      in, mask);
+                                                       in, mask);
     } else {
         constexpr auto stage =
-            core::detail::checked_input_policy<policy, Fresh, decltype(in), Mask>;
+            core::detail::checked_input_policy<policy, Fresh, decltype(in),
+                                               Mask>;
         core::elementwise_batch<backend, stage, true>(copy, roles{}, dst_mds,
-                                                     in, mask);
+                                                      in, mask);
     }
 }
 
@@ -145,8 +147,8 @@ constexpr void copyto(P, core::ufunc_destination_c auto &&dst,
                       core::arithmetic_tensor_c auto &&src,
                       where_t &&where = where_t{std::nullopt})
     requires core::same_kind_cast_c<
-        core::calc_type_t<dtype, decltype(src)>,
-        typename core::output_view_t<decltype(dst)>::value_type> &&
+                 core::calc_type_t<dtype, decltype(src)>,
+                 typename core::output_view_t<decltype(dst)>::value_type> &&
              (detail::copy_shape<true>(detail::copy_extents_t<decltype(dst)>{},
                                        detail::copy_extents_t<decltype(src)>{},
                                        detail::copy_extents_t<where_t>{}))
@@ -159,7 +161,7 @@ constexpr void copyto(P, core::ufunc_destination_c auto &&dst,
         throw std::invalid_argument("Incompatible copyto shapes.");
     constexpr auto policy = core::alias_mode_v<decltype(dst)>;
     detail::copy_values<dtype, P::backend, policy, false>(dst_mds, src_mds,
-                                                         mask);
+                                                          mask);
 }
 
 template <core::ufunc_dtype_c dtype = void,
@@ -168,16 +170,14 @@ constexpr void copyto(core::ufunc_destination_c auto &&dst,
                       core::arithmetic_tensor_c auto &&src,
                       where_t &&where = where_t{std::nullopt})
     requires requires {
-        mdtensor::copyto<dtype>(exec::default_policy,
-                                std::forward<decltype(dst)>(dst),
-                                std::forward<decltype(src)>(src),
-                                std::forward<where_t>(where));
+        mdtensor::copyto<dtype>(
+            exec::default_policy, std::forward<decltype(dst)>(dst),
+            std::forward<decltype(src)>(src), std::forward<where_t>(where));
     }
 {
-    mdtensor::copyto<dtype>(exec::default_policy,
-                            std::forward<decltype(dst)>(dst),
-                            std::forward<decltype(src)>(src),
-                            std::forward<where_t>(where));
+    mdtensor::copyto<dtype>(
+        exec::default_policy, std::forward<decltype(dst)>(dst),
+        std::forward<decltype(src)>(src), std::forward<where_t>(where));
 }
 
 } // namespace mdtensor

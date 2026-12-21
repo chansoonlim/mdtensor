@@ -14,8 +14,7 @@ namespace benchmarking {
 
 // Mixed signs and fractional products exercise rounding even at small sizes.
 // Keep the original integer workload to check modular arithmetic exactly.
-template <typename T>
-auto contraction_input(const auto &shape, unsigned seed) {
+template <typename T> auto contraction_input(const auto &shape, unsigned seed) {
     if constexpr (std::is_floating_point_v<T>) {
         auto values = input<T>(shape, seed);
         for (auto &x : values.container())
@@ -45,8 +44,8 @@ void check_contraction(benchmark::State &state, std::size_t m, std::size_t k,
             for (std::size_t j = 0; j < n; ++j) {
                 long double sum = 0, scale = 0;
                 for (std::size_t p = 0; p < k; ++p) {
-                    const auto term = static_cast<long double>(a[row * k + p]) *
-                                      b[p * n + j];
+                    const auto term =
+                        static_cast<long double>(a[row * k + p]) * b[p * n + j];
                     sum += term;
                     scale += std::abs(term);
                 }

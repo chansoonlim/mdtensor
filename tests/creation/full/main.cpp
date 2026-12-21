@@ -152,7 +152,8 @@ TEST(FullShape, SourceSingletonsAndValidationBeforeAccess) {
     int reads = 0;
     const View two(data, L::mapping<E>(E{2}), CountedValue{&reads});
     const View one(data, L::mapping<E>(E{1}), CountedValue{&reads});
-    EXPECT_THROW(static_cast<void>(md::full(3, two, out)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::full(3, two, out)),
+                 std::invalid_argument);
     EXPECT_THROW(static_cast<void>(md::full(3, two)), std::invalid_argument);
     const md::mdspan<int, E> empty(data, 0);
     static_cast<void>(md::full(0, one, empty));
@@ -160,15 +161,12 @@ TEST(FullShape, SourceSingletonsAndValidationBeforeAccess) {
 }
 
 namespace {
-template <class T> concept FullShapeArg = requires(T t) {
-    md::full(md::exec::fast, t, 1);
-};
-template <class T> concept FillTarget = requires(T &t) {
-    md::fill(md::exec::native, t, 1);
-};
-template <class T> concept CopyDtype = requires {
-    md::copy<T>(md::exec::balanced, 1);
-};
+template <class T>
+concept FullShapeArg = requires(T t) { md::full(md::exec::fast, t, 1); };
+template <class T>
+concept FillTarget = requires(T &t) { md::fill(md::exec::native, t, 1); };
+template <class T>
+concept CopyDtype = requires { md::copy<T>(md::exec::balanced, 1); };
 static_assert(FullShapeArg<unsigned> && !FullShapeArg<md::Policy<>>);
 static_assert(FillTarget<int> && !FillTarget<md::Policy<>>);
 static_assert(CopyDtype<double> && !CopyDtype<md::Policy<>>);
@@ -183,8 +181,8 @@ TEST(CreationPolicy, KeepStaticShapeAndTaggedDestinations) {
         static_cast<void>(md::full(policy, E{}, row, md::noalias(out)));
         if (out(0) != 1 || out(2) != 3)
             return false;
-        static_cast<void>(md::full_like(policy, row, out(1),
-                                        md::always_copy(out)));
+        static_cast<void>(
+            md::full_like(policy, row, out(1), md::always_copy(out)));
         if (out(0) != 2 || out(2) != 2)
             return false;
         const auto copy = md::copy<double>(policy, out);

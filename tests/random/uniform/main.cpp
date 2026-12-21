@@ -141,21 +141,20 @@ TEST(Uniform, ValidateDestinationBeforeReadingIntervals) {
     using Fixed = md::extents<std::size_t, 2, 1>;
     const md::tensor<int, md::extents<std::size_t, 3>> large{{1, 2, 3}};
     md::tensor<double, Fixed> fixed{{8., 8.}};
-    EXPECT_THROW(static_cast<void>(
-                     md::random::uniform(Fixed{}, 0, large, fixed)),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        static_cast<void>(md::random::uniform(Fixed{}, 0, large, fixed)),
+        std::invalid_argument);
     EXPECT_MD_EQ(fixed, 8.);
     const md::tensor<int, md::extents<std::size_t, 1, 3>> higher{{1, 2, 3}};
-    EXPECT_THROW(static_cast<void>(md::random::uniform(
-                     3, 0, higher, md::always_copy(reals))),
+    EXPECT_THROW(static_cast<void>(
+                     md::random::uniform(3, 0, higher, md::always_copy(reals))),
                  std::invalid_argument);
     md::tensor<double, md::extents<std::size_t, 3>> vector{{8., 8., 8.}};
     EXPECT_THROW(static_cast<void>(md::random::uniform(3, 0, higher, vector)),
                  std::invalid_argument);
     EXPECT_MD_EQ(vector, 8.);
     static_cast<void>(md::random::uniform(3, 2., 2., md::noalias(reals)));
-    static_cast<void>(
-        md::random::randint(3, 0, 1, md::always_copy(integers)));
+    static_cast<void>(md::random::randint(3, 0, 1, md::always_copy(integers)));
     EXPECT_MD_EQ(reals, 2.);
     EXPECT_MD_EQ(integers, 0);
 }
@@ -166,10 +165,10 @@ TEST(Uniform, PreserveTinyRanges) {
         constexpr auto seed = md::random::seed_t{31};
         constexpr T t = std::numeric_limits<T>::min();
         const volatile T a = t;
-        const auto regular = md::random::uniform<T, Engine>(
-            16, T{1}, T{2}, std::nullopt, seed);
-        const auto tiny = md::random::uniform<T, Engine>(
-            16, T(a), 2 * a, std::nullopt, seed);
+        const auto regular =
+            md::random::uniform<T, Engine>(16, T{1}, T{2}, std::nullopt, seed);
+        const auto tiny =
+            md::random::uniform<T, Engine>(16, T(a), 2 * a, std::nullopt, seed);
         for (int i = 0; i < 16; ++i)
             EXPECT_EQ(tiny(i) / t, regular(i));
     };
@@ -200,8 +199,8 @@ TEST(Uniform, ReuseValidatedBounds) {
     using E = md::extents<std::size_t, 2>;
     using L = md::core::stdex::layout_right;
     int bounds[]{1, 1}, reads[2]{};
-    const md::mdspan<const int, E, L, OnceReader> hi(
-        bounds, L::mapping<E>{}, OnceReader{bounds, reads});
+    const md::mdspan<const int, E, L, OnceReader> hi(bounds, L::mapping<E>{},
+                                                     OnceReader{bounds, reads});
     md::tensor<double, E> out{{9, 9}};
     static_cast<void>(md::random::uniform(E{}, 1, hi, md::noalias(out)));
     EXPECT_MD_EQ(out, 1.);

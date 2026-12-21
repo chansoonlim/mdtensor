@@ -35,7 +35,8 @@ constexpr void with_dot_operand(const View &v, auto &&run) {
                         return core::integer_castable<Calc>(x);
                     },
                     values)) {
-                throw std::invalid_argument("dot operand outside integer range");
+                throw std::invalid_argument(
+                    "dot operand outside integer range");
             }
             run(values);
         });
@@ -145,8 +146,8 @@ template <typename dtype = void, core::policy_c P,
                 return v;
             }
         };
-        constexpr bool binary = std::same_as<calc_t, float> ||
-                                std::same_as<calc_t, double>;
+        constexpr bool binary =
+            std::same_as<calc_t, float> || std::same_as<calc_t, double>;
         bool protect = binary && core::detail::protect_subnormals();
 #ifdef MDTENSOR_USE_OPENMP
         // Workers may have different floating-point modes. Use the safe
@@ -154,14 +155,15 @@ template <typename dtype = void, core::policy_c P,
         constexpr auto rank = decltype(shape)::rank();
         if constexpr (binary && rank > 0) {
             if (!std::is_constant_evaluated() && !protect)
-                protect = core::detail::select_elementwise_backend(
-                              backend, shape.extent(0), shape.extent(rank - 1),
-                              core::extents_size(shape)) == core::Backend::OPENMP;
+                protect =
+                    core::detail::select_elementwise_backend(
+                        backend, shape.extent(0), shape.extent(rank - 1),
+                        core::extents_size(shape)) == core::Backend::OPENMP;
         }
 #endif
         const auto multiply = [=](typename decltype(a)::value_type x,
-                                  typename decltype(b)::value_type y,
-                                  auto &dst, const auto &where) {
+                                  typename decltype(b)::value_type y, auto &dst,
+                                  const auto &where) {
             if constexpr (binary) {
                 if (protect) {
                     const auto product = detail::scalar_product(
@@ -174,11 +176,13 @@ template <typename dtype = void, core::policy_c P,
             }
             mdtensor::ufunc::multiply_ufunc<calc_t>(x, y, dst, where);
         };
-        detail::with_dot_operands<calc_t>(a, b, [&](const auto &x, const auto &y) {
-            static_cast<void>(
-                core::detail::apply_elementwise<calc_t, backend, policy>(
-                    multiply, result, std::nullopt, operand(x), operand(y)));
-        });
+        detail::with_dot_operands<calc_t>(
+            a, b, [&](const auto &x, const auto &y) {
+                static_cast<void>(
+                    core::detail::apply_elementwise<calc_t, backend, policy>(
+                        multiply, result, std::nullopt, operand(x),
+                        operand(y)));
+            });
 
         return result;
 

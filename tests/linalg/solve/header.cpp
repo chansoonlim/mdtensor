@@ -19,11 +19,11 @@ using namespace mdtensor;
 #if defined(__GLIBCXX__)
 // libstdc++ exposes the global C function via <cmath>. This call
 // silently changed from double to float with the public tensor overload.
-static_assert(std::is_same_v<decltype(sqrt(static_cast<unsigned short>(2))),
-                             double>);
+static_assert(
+    std::is_same_v<decltype(sqrt(static_cast<unsigned short>(2))), double>);
 #endif
 using namespace std;
-static_assert(std::is_same_v<decltype(sqrt(static_cast<unsigned short>(2))),
-                             double>);
+static_assert(
+    std::is_same_v<decltype(sqrt(static_cast<unsigned short>(2))), double>);
 } // namespace
 #endif

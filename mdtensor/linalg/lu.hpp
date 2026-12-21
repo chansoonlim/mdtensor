@@ -169,11 +169,11 @@ template <class View> struct lu_sizes {
     static constexpr auto k = m == dyn || n == dyn ? dyn : std::min(m, n);
 };
 
-template <class... Out>
-[[nodiscard]] consteval bool lu_tags_compatible() {
+template <class... Out> [[nodiscard]] consteval bool lu_tags_compatible() {
     constexpr auto has = [](core::AliasMode mode) {
-        return ((core::alias_output_c<Out> &&
-                 core::alias_mode_v<Out> == mode) || ...);
+        return (
+            (core::alias_output_c<Out> && core::alias_mode_v<Out> == mode) ||
+            ...);
     };
     return !(has(core::AliasMode::NO_ALIAS) &&
              has(core::AliasMode::ALWAYS_COPY));
@@ -184,8 +184,7 @@ using lu_element_t = decltype(std::get<I>(std::declval<Tuple>()));
 
 // A dynamic input dimension can be fixed by any supplied factor. Unify
 // those dimensions across the tuple before checking k = min(m, n).
-template <class Out>
-constexpr std::size_t lu_axis(std::size_t axis) {
+template <class Out> constexpr std::size_t lu_axis(std::size_t axis) {
     if constexpr (core::nullopt_t_c<Out>)
         return core::dyn;
     else
@@ -214,9 +213,9 @@ template <class View, bool Indices, class P, class L, class U>
         !match(m, lu_axis<L>(row)) || !match(n, lu_axis<U>(row + 1)) ||
         !match(k, lu_axis<U>(row)))
         return false;
-    if (k != core::dyn && (k > m || k > n ||
-                           (m != core::dyn && n != core::dyn &&
-                            k != std::min(m, n))))
+    if (k != core::dyn &&
+        (k > m || k > n ||
+         (m != core::dyn && n != core::dyn && k != std::min(m, n))))
         return false;
     return lu_tags_compatible<P, L, U>();
 }
@@ -238,8 +237,9 @@ template <bool Permute, bool Indices, class D, class View, class Tuple>
         using calc_t = factorization_type_t<D, View>;
         using sizes = lu_sizes<View>;
         using index_t = typename View::index_type;
-        using batch = core::slice_extents_from_left_t<
-            View::rank() - 2, typename View::extents_type>;
+        using batch =
+            core::slice_extents_from_left_t<View::rank() - 2,
+                                            typename View::extents_type>;
         using l = core::extents<index_t, sizes::m, sizes::k>;
         using u = core::extents<index_t, sizes::k, sizes::n>;
         using L = lu_element_t<Tuple, Permute ? 0 : 1>;
@@ -253,9 +253,9 @@ template <bool Permute, bool Indices, class D, class View, class Tuple>
             return lu_factors_match<View, false, std::nullopt_t, L, U>();
         } else {
             using P = lu_element_t<Tuple, 0>;
-            using p = std::conditional_t<
-                Indices, core::extents<index_t, sizes::m>,
-                core::extents<index_t, sizes::m, sizes::m>>;
+            using p =
+                std::conditional_t<Indices, core::extents<index_t, sizes::m>,
+                                   core::extents<index_t, sizes::m, sizes::m>>;
             using shape = decltype(core::compose_extents(batch{}, p{}));
             if constexpr (!factor_output_c<P, bool, shape>) {
                 return false;
@@ -273,8 +273,7 @@ template <bool Permute, bool Indices, class D, class View, class Tuple>
 
 template <bool Permute, bool Indices, class D, class In, class Tuple>
 concept lu_call_c =
-    !(Permute && Indices) && core::ufunc_dtype_c<D> &&
-    factor_input_c<In> &&
+    !(Permute && Indices) && core::ufunc_dtype_c<D> && factor_input_c<In> &&
     core::arithmetic_md_c<decltype(core::to_mdspan(std::declval<In>()))> &&
     (decltype(core::to_mdspan(std::declval<In>()))::rank() >= 2) &&
     lu_outputs_match<Permute, Indices, D,
@@ -354,8 +353,7 @@ template <typename calc_t, core::extents_c p_exts_t>
 // Snapshot the source for any always_copy request. Skip overlap checks
 // only when every supplied destination promises to be disjoint. A fresh
 // slot has no prior storage and contributes NO_ALIAS to this decision.
-template <class Input>
-[[nodiscard]] constexpr auto lu_outputs(auto &&outputs) {
+template <class Input> [[nodiscard]] constexpr auto lu_outputs(auto &&outputs) {
     if constexpr (core::nullopt_t_c<decltype(outputs)>) {
         constexpr auto policy = core::alias_mode_v<std::nullopt_t>;
         return std::pair{std::integral_constant<core::AliasMode, policy>{},
@@ -368,10 +366,12 @@ template <class Input>
                 // conversions. Finish those before any batch writes.
                 using enum core::AliasMode;
                 constexpr auto mode = [] {
-                    if constexpr (((core::alias_mode_v<Out> == NO_ALIAS) && ...))
+                    if constexpr (((core::alias_mode_v<Out> == NO_ALIAS) &&
+                                   ...))
                         return NO_ALIAS;
                     else if constexpr (((core::alias_mode_v<Out> ==
-                                         ALWAYS_COPY) || ...))
+                                         ALWAYS_COPY) ||
+                                        ...))
                         return ALWAYS_COPY;
                     else
                         return AUTO;
@@ -391,10 +391,8 @@ template <class Input>
 template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_p_indices(P, auto &&in,
-             out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<false, true, dtype, decltype(in),
-                               out_tuple_t>
+lu_p_indices(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, true, dtype, decltype(in), out_tuple_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
@@ -436,8 +434,7 @@ lu_p_indices(P, auto &&in,
 template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<false, true, dtype, decltype(in),
-                               out_tuple_t>
+    requires detail::lu_call_c<false, true, dtype, decltype(in), out_tuple_t>
 {
     return mdtensor::linalg::lu_p_indices<dtype>(
         exec::default_policy, std::forward<decltype(in)>(in),
@@ -447,10 +444,8 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
 template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_full(P, auto &&in,
-        out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<false, false, dtype, decltype(in),
-                               out_tuple_t>
+lu_full(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, false, dtype, decltype(in), out_tuple_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
@@ -492,8 +487,7 @@ lu_full(P, auto &&in,
 template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<false, false, dtype, decltype(in),
-                               out_tuple_t>
+    requires detail::lu_call_c<false, false, dtype, decltype(in), out_tuple_t>
 {
     return mdtensor::linalg::lu_full<dtype>(
         exec::default_policy, std::forward<decltype(in)>(in),
@@ -503,10 +497,8 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
 template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_permute_l(P, auto &&in,
-             out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<true, false, dtype, decltype(in),
-                               out_tuple_t>
+lu_permute_l(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<true, false, dtype, decltype(in), out_tuple_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
@@ -547,8 +539,7 @@ lu_permute_l(P, auto &&in,
 template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
-    requires detail::lu_call_c<true, false, dtype, decltype(in),
-                               out_tuple_t>
+    requires detail::lu_call_c<true, false, dtype, decltype(in), out_tuple_t>
 {
     return mdtensor::linalg::lu_permute_l<dtype>(
         exec::default_policy, std::forward<decltype(in)>(in),
@@ -556,11 +547,9 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
 }
 
 template <bool permute_l = false, bool p_indices = false, typename dtype = void,
-          core::policy_c P,
-          typename out_tuple_t = std::nullopt_t>
+          core::policy_c P, typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu(P exec, auto &&in,
-   out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+lu(P exec, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
     requires detail::lu_call_c<permute_l, p_indices, dtype, decltype(in),
                                out_tuple_t>
 {

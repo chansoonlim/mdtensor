@@ -26,7 +26,7 @@ namespace mdtensor::core::detail {
 constexpr bool protect_subnormals() {
     if (std::is_constant_evaluated())
         return false;
-#if defined(__SSE__) && (defined(__i386__) || defined(__x86_64__)) && \
+#if defined(__SSE__) && (defined(__i386__) || defined(__x86_64__)) &&          \
     (defined(__GNUC__) || defined(__clang__))
     return (__builtin_ia32_stmxcsr() & ((1u << 6) | (1u << 15))) != 0;
 #else
@@ -41,10 +41,10 @@ concept binary_float =
      (sizeof(T) == 8 && std::numeric_limits<T>::digits == 53));
 
 template <binary_float T>
-using fp_uint = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+using fp_uint =
+    std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
 
-template <binary_float T>
-constexpr fp_uint<T> fp_magnitude(T x) noexcept {
+template <binary_float T> constexpr fp_uint<T> fp_magnitude(T x) noexcept {
     constexpr auto mask = std::numeric_limits<fp_uint<T>>::max() >> 1;
     return std::bit_cast<fp_uint<T>>(x) & mask;
 }
@@ -65,15 +65,18 @@ constexpr bool truth(const T &x) noexcept(noexcept(static_cast<bool>(x))) {
 
 template <class T> constexpr bool subnormal(T x) noexcept {
     if constexpr (binary_float<T>)
-        return fp_magnitude(x) - 1 < fp_magnitude(std::numeric_limits<T>::min()) - 1;
+        return fp_magnitude(x) - 1 <
+               fp_magnitude(std::numeric_limits<T>::min()) - 1;
     else
         return false;
 }
 
 // Convert a nonnegative count of minimum subnormal units back to bits,
 // rounding ties to even. A carry may produce the smallest normal value.
-template <binary_float T, std::floating_point F, class Residual = std::nullptr_t>
-constexpr T fp_from_units(F units, bool negative, Residual residual = {}) noexcept {
+template <binary_float T, std::floating_point F,
+          class Residual = std::nullptr_t>
+constexpr T fp_from_units(F units, bool negative,
+                          Residual residual = {}) noexcept {
     using U = fp_uint<T>;
     constexpr U sign = U{1} << (std::numeric_limits<U>::digits - 1);
     auto n = static_cast<U>(units);
@@ -109,7 +112,8 @@ constexpr To fp_cast(From x) noexcept(noexcept(static_cast<To>(x))) {
                 return fp_negative(x) ? -v : v;
             }
         } else if constexpr (binary_float<To> &&
-                             src::min_exponent < dst::min_exponent - dst::digits) {
+                             src::min_exponent <
+                                 dst::min_exponent - dst::digits) {
             if (!std::is_constant_evaluated() &&
                 std::abs(x) < static_cast<From>(dst::min())) {
                 constexpr From unit = dst::denorm_min();
@@ -181,7 +185,8 @@ template <std::floating_point T> constexpr T fp_product(T a, T b) noexcept {
             constexpr T step = std::numeric_limits<T>::denorm_min() * T{0x1p64};
             const T units = std::abs(product) / step;
             return fp_from_units<T>(units, fp_negative(product), [=] {
-                return std::fma(std::abs(small) / step, std::abs(large), -units);
+                return std::fma(std::abs(small) / step, std::abs(large),
+                                -units);
             });
         }
     }

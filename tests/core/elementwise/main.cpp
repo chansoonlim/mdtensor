@@ -29,8 +29,8 @@
 #include "mdtensor/logic/allclose.hpp"
 #include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/array_equiv.hpp"
-#include "mdtensor/logic/less.hpp"
 #include "mdtensor/logic/equal.hpp"
+#include "mdtensor/logic/less.hpp"
 #include "mdtensor/logic/logical_not.hpp"
 #include "mdtensor/manipulation/copyto.hpp"
 #include "mdtensor/manipulation/flatten.hpp"
@@ -318,12 +318,82 @@ TEST(Elementwise, OffsetPolicyKeepsDeclaredDtype) {
 
         if constexpr (std::is_const_v<T>) {
             md::core::batch(
-                [](auto v) { static_assert(std::same_as<decltype(v), double>); },
+                [](auto v) {
+                    static_assert(std::same_as<decltype(v), double>);
+                },
                 x);
         }
     };
     check.template operator()<const std::int64_t>();
     check.template operator()<std::int64_t>();
+}
+
+TEST(Elementwise, MaskedSnapshotsUseTheSameSlicesAsFullReads) {
+    using I = std::int64_t;
+    using E = md::extents<std::size_t, 2>;
+    using V = md::mdspan<const I, E, md::core::stdex::layout_right,
+                         SliceReader<const I>>;
+    constexpr I n = I{1} << 60;
+    I data[]{n + 1, n + 1};
+    const V input(data, V::mapping_type{}, SliceReader<const I>{});
+    const md::tensor<bool, E> all{{true, true}};
+    const md::tensor<I, E> y{{n + 1, n + 1}};
+    md::tensor<bool, E> out{};
+    md::tensor<I, E> copied{};
+    const auto check = [&](const auto &mask) {
+        const auto compare = [&](auto &&dst) {
+            // Each slice exposes double, rounding n + 1 to n.
+            data[1] = n + 1;
+            out(0) = out(1) = true;
+            const auto result = md::equal(input, y, dst, mask);
+            EXPECT_FALSE(result(0));
+            EXPECT_FALSE(result(1));
+
+            data[1] = std::numeric_limits<I>::max();
+            out(0) = out(1) = true;
+            EXPECT_THROW((void)md::equal(input, y, dst, mask),
+                         std::invalid_argument);
+            EXPECT_TRUE(out(0));
+            EXPECT_TRUE(out(1));
+        };
+        compare(std::nullopt);
+        compare(out);
+        compare(md::noalias(out));
+        compare(md::always_copy(out));
+        const auto copy = [&](auto &&dst) {
+            data[1] = n + 1;
+            md::copyto(dst, input, mask);
+            EXPECT_MD_EQ(copied, n);
+            data[1] = std::numeric_limits<I>::max();
+            copied(0) = copied(1) = 9;
+            EXPECT_THROW(md::copyto(dst, input, mask), std::invalid_argument);
+            EXPECT_MD_EQ(copied, 9);
+        };
+        copy(copied);
+        copy(md::noalias(copied));
+        copy(md::always_copy(copied));
+    };
+    check(true);
+    check(all);
+}
+
+TEST(Elementwise, BroadcastKeepsTheOriginalScalarReader) {
+    // A scalar has no slice in its original shape. Expanding it must
+    // preserve the low bit just as a snapshot at the original rank does.
+    using I = std::int64_t;
+    using E = md::extents<std::size_t, 2>;
+    using V = md::mdspan<const I, md::extents<std::size_t>,
+                         md::core::stdex::layout_right, SliceReader<const I>>;
+    constexpr I n = (I{1} << 60) + 1;
+    const V scalar(&n, V::mapping_type{}, SliceReader<const I>{});
+    const md::tensor<I, E> y{{n, n}};
+    md::tensor<bool, E> out{};
+    md_test::for_each_output(out, [&](auto &&...dst) {
+        out(0) = out(1) = false;
+        const auto result = md::equal(scalar, y, dst...);
+        EXPECT_TRUE(result(0));
+        EXPECT_TRUE(result(1));
+    });
 }
 
 TEST(Elementwise, ConvertWidenedReadsBeforeUsingOrStaging) {
@@ -341,13 +411,13 @@ TEST(Elementwise, ConvertWidenedReadsBeforeUsingOrStaging) {
 
     const double large[]{0x1p63};
     const auto invalid = read_as<std::int64_t, double>(large);
-    EXPECT_THROW(static_cast<void>(md::equal(invalid, 0)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::equal(invalid, 0)),
+                 std::invalid_argument);
     EXPECT_NO_THROW(
         static_cast<void>(md::equal(invalid, 0, std::nullopt, false)));
 #ifdef MDTENSOR_USE_OPENMP
-    EXPECT_THROW(
-        static_cast<void>(md::isclose(md::exec::openmp, invalid, 0)),
-        std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::isclose(md::exec::openmp, invalid, 0)),
+                 std::invalid_argument);
 #endif
 }
 
@@ -381,7 +451,8 @@ TEST(Elementwise, NormalizeSelectedReadsBeforeIntegerNarrowing) {
         md::tensor<int, E> out{{9, 9}};
         EXPECT_THROW(md::copyto(out, input), std::invalid_argument);
         EXPECT_MD_EQ(out, 9);
-        EXPECT_THROW(md::copyto(md::noalias(out), input), std::invalid_argument);
+        EXPECT_THROW(md::copyto(md::noalias(out), input),
+                     std::invalid_argument);
         EXPECT_MD_EQ(out, 9);
         EXPECT_THROW(md::noalias(out) = input, std::invalid_argument);
         EXPECT_MD_EQ(out, 9);
@@ -398,7 +469,8 @@ TEST(Elementwise, NormalizeSelectedReadsBeforeIntegerNarrowing) {
         using Mask = md::mdspan<const int, E, Layout, CountingAccessor>;
         std::size_t reads = 0;
         const int choices[]{1, 0};
-        const Mask mask(choices, Layout::mapping<E>{}, CountingAccessor{&reads});
+        const Mask mask(choices, Layout::mapping<E>{},
+                        CountingAccessor{&reads});
         static_cast<void>(md::add(input, 1, md::noalias(out), mask));
         EXPECT_EQ(reads, 2u);
         EXPECT_MD_EQ(out, (decltype(out){{4, 9}}));
@@ -489,8 +561,7 @@ TEST(Elementwise, LargeMaskedAndShiftedInputs) {
     using V = md::mdspan<int, md::dims<1>>;
     V src(data.data(), n), out(data.data() + 1, n);
     static_cast<void>(md::add(src, 2, out));
-    static_cast<void>(
-        md::add(md::exec::simd, out, 1, out, V(mask.data(), n)));
+    static_cast<void>(md::add(md::exec::simd, out, 1, out, V(mask.data(), n)));
     for (std::size_t i = 0; i < n; ++i) {
         ASSERT_EQ(out(i), static_cast<int>(i) + 2 + mask[i]);
     }

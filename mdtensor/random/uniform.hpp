@@ -70,9 +70,10 @@ constexpr void uniform_ufunc(core::arithmetic_c auto &&out,
 
 template <std::floating_point value_t = double,
           typename EngineType = default_random_engine_t,
-          typename shape_t = core::extents<std::uint8_t>,
-          typename low_t = value_t, typename high_t = value_t,
-          typename out_t = std::nullopt_t>
+          core::shape_c shape_t = core::extents<std::uint8_t>,
+          core::readable_operand_c low_t = value_t,
+          core::readable_operand_c high_t = value_t,
+          mdtensor::detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         high_t &&high = high_t{1}, out_t &&out = out_t{std::nullopt},
@@ -83,8 +84,8 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
     // Rank zero is the existing omitted-size sentinel. An explicit
     // size must be the output shape, even along singleton dimensions.
     const auto size = core::to_extents(shape);
-    const auto grid = core::broadcast_extents(size, low_mds.extents(),
-                                              high_mds.extents());
+    const auto grid =
+        core::broadcast_extents(size, low_mds.extents(), high_mds.extents());
     if constexpr (decltype(size)::rank() != 0) {
         if (!core::is_same_extents(size, grid)) {
             throw std::invalid_argument("uniform bounds expand the size");
@@ -105,9 +106,10 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         } else {
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 return core::extents<typename Grid::index_type,
-                    (Size::static_extent(I) == core::dyn
-                         ? Grid::static_extent(I)
-                         : Size::static_extent(I))...>{size.extent(I)...};
+                                     (Size::static_extent(I) == core::dyn
+                                          ? Grid::static_extent(I)
+                                          : Size::static_extent(I))...>{
+                    size.extent(I)...};
             }(std::make_index_sequence<Size::rank()>{});
         }
     }();
@@ -143,7 +145,7 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
 
         // A statically expanding bound has already failed the size check.
         if constexpr (!core::is_always_different_extents<decltype(result),
-                                                        decltype(grid)>()) {
+                                                         decltype(grid)>()) {
             auto engine = generator::EngineWrapper<EngineType>{seed.value};
             if constexpr (decltype(low_mds)::rank() == 0 &&
                           decltype(high_mds)::rank() == 0) {

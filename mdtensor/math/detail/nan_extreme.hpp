@@ -47,9 +47,8 @@ constexpr bool update_extreme(const auto &value, auto &best, bool ready,
         if constexpr (ignore_nan) {
             // Retain the first tie, including signed zero. Compare stored
             // values even when DAZ makes a subnormal compare equal to zero.
-            if (!is_nan(previous) &&
-                !(maximum ? core::cmp_greater(x, previous)
-                          : core::cmp_less(x, previous)))
+            if (!is_nan(previous) && !(maximum ? core::cmp_greater(x, previous)
+                                               : core::cmp_less(x, previous)))
                 return true;
         } else if constexpr (maximum) {
             ufunc::maximum_ufunc<Calc>(previous, x, x, std::nullopt);
@@ -75,8 +74,8 @@ template <bool maximum, bool ignore_nan, typename Calc>
 }
 
 template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
-          core::Backend backend, typename Axes,
-          typename out_t, typename initial_t, typename where_t>
+          core::Backend backend, typename Axes, typename out_t,
+          typename initial_t, typename where_t>
 [[nodiscard]] constexpr auto
 reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
                const where_t &where) {
@@ -86,9 +85,8 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
     using calc_t = core::calc_type_t<dtype, decltype(values)>;
     constexpr bool seeded = !core::nullopt_t_c<initial_t>;
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
-        decltype(values), decltype(mask),
-        decltype(core::to_const_mdspan(initial))>;
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>, decltype(values),
+        decltype(mask), decltype(core::to_const_mdspan(initial))>;
 
     // An empty reduced axis needs a seed, even if there are no output
     // elements. An empty batch of nonempty slices is fine.
@@ -156,9 +154,10 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
                                 core::to_mdspan(acc).extents(), initial,
                                 mdtensor::with_alias_mode<policy>(acc)));
                         } else {
-                            mdtensor::fill(
-                                exec::default_policy.on<setup>(), acc,
-                                extreme_identity<maximum, ignore_nan, calc_t>());
+                            mdtensor::fill(exec::default_policy.on<setup>(),
+                                           acc,
+                                           extreme_identity<maximum, ignore_nan,
+                                                            calc_t>());
                         }
                     },
                     [](const auto &x, auto &best, const auto &use) {
@@ -171,7 +170,8 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
                     exec::default_policy.on<setup>(), acc, false);
                 reduce_numeric<keepdims, backend, policy>(
                     [] {},
-                    [](const auto &x, auto &best, auto &ready, const auto &use) {
+                    [](const auto &x, auto &best, auto &ready,
+                       const auto &use) {
                         ready = update_extreme<maximum, ignore_nan, calc_t>(
                             static_cast<value_t>(x), best, ready, use);
                     },
@@ -180,8 +180,8 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
             }
         });
     };
-    with_reduction_inputs<calc_t, ignore_nan, preflight>(
-        values, mask, initial, run);
+    with_reduction_inputs<calc_t, ignore_nan, preflight>(values, mask, initial,
+                                                         run);
     return result;
 }
 

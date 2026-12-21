@@ -212,8 +212,8 @@ TEST(Dot, ValidateShapesBeforeReadingAndUseCheckedValues) {
     int reads = 0;
     double value = 2.5;
     const auto make = [&]<class E>(E e) {
-        using V = md::mdspan<const double, E, md::core::stdex::layout_right,
-                             OneRead>;
+        using V =
+            md::mdspan<const double, E, md::core::stdex::layout_right, OneRead>;
         return V(&value, typename V::mapping_type(e), OneRead{&reads});
     };
     const auto scalar = make(Shape<>{});
