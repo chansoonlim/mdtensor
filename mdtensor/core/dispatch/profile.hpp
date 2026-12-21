@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Environment and validated, exact-size float32 add measurements.
+ * @brief Environment and validated float32 add measurements.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -19,7 +20,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "../base/type/type.hpp"
@@ -30,7 +30,11 @@
 
 namespace mdtensor::tuning {
 
-enum class Scope : std::uint32_t { api_out = 1, prepared_execute = 2 };
+enum class Scope : std::uint32_t {
+    api_out = 1,
+    prepared_execute = 2,
+    static_add = 3
+};
 
 struct Environment {
     std::uint64_t fingerprint{};
@@ -137,7 +141,7 @@ inline std::uint64_t worker_key() noexcept {
         build_id.find_first_not_of(" \t\r\n") == std::string_view::npos)
         return {};
     detail::Fingerprint key;
-    key.add("mdtensor/add/ps/v1");
+    key.add("mdtensor/add/ps/v2");
     key.add(build_id);
     key.add(__VERSION__);
     key.add(std::to_string(__cplusplus));
@@ -203,88 +207,191 @@ inline std::uint64_t worker_key() noexcept {
 #endif
 }
 
-// MDTADD01 fixes the operation, dtype, accuracy, layout and alias contract.
-// The wire format is little endian. Kernel IDs are independent of enum
-// ordinals and of which optional backends the reader was compiled with.
-class Profile {
-    using Key = std::pair<Scope, std::size_t>;
-    struct Entry {
-        Key key;
-        core::Backend backend;
-    };
-    static constexpr std::size_t limit = 65536;
-    static constexpr std::size_t overhead = 24 + 4;
-    static constexpr std::size_t stride = 16;
+namespace detail {
 
-    Environment env_{};
-    std::vector<Entry> entries_;
+// Both readers validate the complete little-endian table before exposing any
+// choices. MDTADD01 records are singletons. MDTADD02 stores inclusive ranges
+// and allows a third, exact-only scope for compile-time specializations.
+class AddWire {
+    std::span<const unsigned char> bytes_;
+    std::size_t stride_{};
 
-    static std::uint32_t crc32(std::span<const unsigned char> data) noexcept {
-        std::uint32_t crc = 0xffffffffu;
-        for (const auto byte : data) {
-            crc ^= byte;
+    static constexpr std::uint32_t u32(const unsigned char *p) noexcept {
+        return std::uint32_t{p[0]} | (std::uint32_t{p[1]} << 8) |
+               (std::uint32_t{p[2]} << 16) | (std::uint32_t{p[3]} << 24);
+    }
+
+    static constexpr std::uint64_t u64(const unsigned char *p) noexcept {
+        return u32(p) | (std::uint64_t{u32(p + 4)} << 32);
+    }
+
+    static constexpr auto crc_table = [] {
+        std::array<std::uint32_t, 256> table{};
+        for (std::uint32_t i = 0; i < table.size(); ++i) {
+            auto c = i;
             for (int bit = 0; bit < 8; ++bit)
-                crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+                c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0u);
+            table[i] = c;
         }
+        return table;
+    }();
+
+    static constexpr std::uint32_t
+    crc32(std::span<const unsigned char> data) noexcept {
+        std::uint32_t crc = 0xffffffffu;
+        for (const auto byte : data)
+            crc = (crc >> 8) ^ crc_table[(crc ^ byte) & 255u];
         return ~crc;
     }
+
+    // Wire IDs are independent of the backend enum and build options.
+    static constexpr core::Backend backend(std::uint32_t id) noexcept {
+        switch (id) {
+        case 1:
+            return core::Backend::NATIVE;
+        case 2:
+            return core::Backend::SIMD;
+#ifdef MDTENSOR_USE_OPENMP
+        case 3:
+            return core::Backend::OPENMP;
+#endif
+        default:
+            return core::Backend::AUTO;
+        }
+    }
+
+  public:
+    static constexpr std::size_t limit = 65536;
+    static constexpr std::size_t overhead = 24 + 4;
+    static constexpr std::size_t max_bytes = overhead + limit * 24;
+    struct Record {
+        std::uint64_t first, last;
+        std::uint32_t scope;
+        core::Backend backend;
+    };
+
+    Environment env{};
+    // Prefix sums. Scope s occupies records [offsets[s-1], offsets[s]).
+    std::array<std::size_t, 4> offsets{};
+
+    [[nodiscard]] constexpr Record record(std::size_t index) const noexcept {
+        const auto *p = bytes_.data() + 24 + index * stride_;
+        const auto first = u64(p);
+        return {first, stride_ == 16 ? first : u64(p + 8),
+                u32(p + stride_ - 8), backend(u32(p + stride_ - 4))};
+    }
+
+    explicit constexpr AddWire(std::span<const unsigned char> bytes) noexcept
+        : bytes_(bytes) {
+        constexpr std::string_view magic = "MDTADD0";
+        if (bytes.size() < overhead || bytes.size() > max_bytes ||
+            !std::equal(magic.begin(), magic.end(), bytes.begin()) ||
+            (bytes[7] != '1' && bytes[7] != '2'))
+            return;
+        const bool legacy = bytes[7] == '1';
+        stride_ = legacy ? 16 : 24;
+        const Environment machine{u64(bytes.data() + 8),
+                                  u32(bytes.data() + 16)};
+        const auto count = u32(bytes.data() + 20);
+        if (!machine.valid() || count > limit ||
+            bytes.size() != overhead + count * stride_ ||
+            u32(bytes.data() + bytes.size() - 4) !=
+                crc32(bytes.first(bytes.size() - 4)))
+            return;
+
+        constexpr auto max_length =
+            std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
+        // Keep ranges within one AUTO regime of the contiguous add kernel.
+        const auto parallel = std::max<std::uint64_t>(
+            131072, std::uint64_t{machine.workers} * 32768);
+        Record prev{};
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto r = record(i);
+            if (!r.first || r.first > r.last || r.last > max_length ||
+                !r.scope || r.scope > (legacy ? 2u : 3u) ||
+                r.scope < prev.scope ||
+                (r.scope == prev.scope && r.first <= prev.last) ||
+                r.backend == core::Backend::AUTO)
+                return;
+            if (r.scope == 3 && r.first != r.last)
+                return;
+            if ((r.first < 32 && r.last >= 32) ||
+                (machine.workers > 1 && r.first < parallel &&
+                 r.last >= parallel))
+                return;
+#ifdef MDTENSOR_USE_OPENMP
+            if (r.backend == core::Backend::OPENMP &&
+                (machine.workers <= 1 || r.first < machine.workers))
+                return;
+#endif
+            ++offsets[r.scope];
+            prev = r;
+        }
+        for (std::size_t i = 1; i < offsets.size(); ++i)
+            offsets[i] += offsets[i - 1];
+        env = machine;
+    }
+};
+
+// Validate once per embedded byte array, independently of the queried size.
+template <auto &Bytes> inline constexpr AddWire embedded_profile{Bytes};
+
+} // namespace detail
+
+template <auto &Bytes>
+[[nodiscard]] consteval Environment profile_environment() noexcept {
+    return detail::embedded_profile<Bytes>.env;
+}
+
+template <auto &Bytes, std::size_t N>
+[[nodiscard]] consteval core::Backend static_backend() noexcept {
+    constexpr const auto &wire = detail::embedded_profile<Bytes>;
+    if (!wire.env.valid())
+        return core::Backend::AUTO;
+    auto lo = wire.offsets[2];
+    auto hi = wire.offsets[3];
+    while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        const auto r = wire.record(mid);
+        if (r.first == N)
+            return r.backend;
+        if (r.first < N)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return core::Backend::AUTO;
+}
+
+class Profile {
+    struct Entry {
+        std::size_t first, last;
+        core::Backend backend;
+    };
+
+    Environment env_{};
+    std::array<std::vector<Entry>, 3> entries_{};
 
   public:
     [[nodiscard]] static Profile decode(std::span<const unsigned char> bytes,
                                         Environment env) {
-        constexpr std::string_view magic = "MDTADD01";
-        if (!env.valid() || bytes.size() < overhead ||
-            bytes.size() > overhead + limit * stride ||
-            !std::equal(magic.begin(), magic.end(), bytes.begin()))
+        if (!env.valid())
             return {};
-
-        const auto read = [&](std::size_t pos, unsigned width = 4) {
-            std::uint64_t value = 0;
-            for (unsigned i = 0; i < width; ++i)
-                value |= std::uint64_t{bytes[pos + i]} << (8 * i);
-            return value;
-        };
-        const auto count = read(20);
-        if (read(8, 8) != env.fingerprint || read(16) != env.workers ||
-            count > limit || bytes.size() != overhead + count * stride ||
-            read(bytes.size() - 4) != crc32(bytes.first(bytes.size() - 4)))
+        const detail::AddWire wire{bytes};
+        if (wire.env.fingerprint != env.fingerprint ||
+            wire.env.workers != env.workers)
             return {};
-
         Profile result;
         result.env_ = env;
-        result.entries_.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto pos = 24 + i * stride;
-            const auto n = read(pos, 8);
-            const auto scope = static_cast<Scope>(read(pos + 8));
-            constexpr auto max_length =
-                std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
-            if (!n || n > max_length ||
-                (scope != Scope::api_out && scope != Scope::prepared_execute))
-                return {};
-            const Key key{scope, static_cast<std::size_t>(n)};
-            if (i && key <= result.entries_.back().key)
-                return {};
-
-            core::Backend backend;
-            switch (read(pos + 12)) {
-            case 1:
-                backend = core::Backend::NATIVE;
-                break;
-            case 2:
-                backend = core::Backend::SIMD;
-                break;
-#ifdef MDTENSOR_USE_OPENMP
-            case 3:
-                if (env.workers <= 1 || n < env.workers)
-                    return {};
-                backend = core::Backend::OPENMP;
-                break;
-#endif
-            default:
-                return {};
+        for (std::size_t i = 0; i < result.entries_.size(); ++i) {
+            auto &table = result.entries_[i];
+            const auto begin = wire.offsets[i], end = wire.offsets[i + 1];
+            table.reserve(end - begin);
+            for (auto j = begin; j < end; ++j) {
+                const auto r = wire.record(j);
+                table.push_back({static_cast<std::size_t>(r.first),
+                                 static_cast<std::size_t>(r.last), r.backend});
             }
-            result.entries_.push_back({key, backend});
         }
         return result;
     }
@@ -295,8 +402,8 @@ class Profile {
             return {};
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         const auto length = file.tellg();
-        if (length < std::streamoff(overhead) ||
-            length > std::streamoff(overhead + limit * stride))
+        if (length < std::streamoff(detail::AddWire::overhead) ||
+            length > std::streamoff(detail::AddWire::max_bytes))
             return {};
         std::vector<unsigned char> data(static_cast<std::size_t>(length));
         file.seekg(0);
@@ -311,11 +418,21 @@ class Profile {
 
     [[nodiscard]] std::optional<core::Backend>
     lookup(std::size_t n, Scope scope) const noexcept {
-        const Key key{scope, n};
+        const auto index = static_cast<std::uint32_t>(scope) - 1u;
+        if (index >= entries_.size())
+            return std::nullopt;
+        const auto &table = entries_[index];
+        if (table.empty() || n < table.front().first || n > table.back().last)
+            return std::nullopt;
+        if (n <= table.front().last)
+            return table.front().backend;
+        if (n >= table.back().first)
+            return table.back().backend;
         const auto it = std::lower_bound(
-            entries_.begin(), entries_.end(), key,
-            [](const Entry &entry, const Key &k) { return entry.key < k; });
-        if (it == entries_.end() || it->key != key)
+            table.begin() + 1, table.end() - 1, n,
+            [](const Entry &entry, std::size_t k) { return entry.last < k; });
+        // The last entry is a sentinel when n falls into a gap.
+        if (it->first > n)
             return std::nullopt;
         return it->backend;
     }

@@ -13,7 +13,7 @@ from unittest.mock import patch
 import tune_add as tune
 
 
-def fixture(n=32, request="auto", selected="simd", seed=1, scope="baseline"):
+def fixture(n=32, request="auto", selected="simd", seed=1, scope="baseline", expect="none"):
     context = dict.fromkeys(tune.compare.CONTEXT, "known")
     context.update({
         "mdtensor.dtype": "ps", "mdtensor.backend": request, "mdtensor.flags": "-O3",
@@ -22,9 +22,11 @@ def fixture(n=32, request="auto", selected="simd", seed=1, scope="baseline"):
         "mdtensor.tuning_fingerprint": "123", "mdtensor.tuning_workers": "1",
         "mdtensor.tuning_openmp": "no",
         "mdtensor.tuning_seed": str(seed), "mdtensor.tuning_scope": scope,
-        "mdtensor.tuning_loaded": "no" if scope == "baseline" else "yes",
+        "mdtensor.tuning_loaded": "yes" if scope in tune.DYNAMIC else "no",
+        "mdtensor.tuning_expect": expect,
     })
-    row = dict(run_name=f"add/ps/{request}/{n}/real_time", threads=1, iterations=100,
+    op = "add_static" if scope == tune.STATIC else "add"
+    row = dict(run_name=f"{op}/ps/{request}/{n}/real_time", threads=1, iterations=100,
                cpu_time=0.08, real_time=0.1, time_unit="us", repetitions=7,
                label=f"selected={selected}")
     if scope == "prepared_execute":
@@ -47,7 +49,7 @@ class Reports(unittest.TestCase):
 
     def test_conditions(self):
         for field in ("accuracy", "tuning_fingerprint", "tuning_scope", "affinity",
-                      "tuning_seed", "tuning_loaded", "flags", "shape", "dtype"):
+                      "tuning_expect", "tuning_seed", "tuning_loaded", "flags", "shape", "dtype"):
             doc = fixture()
             doc["context"]["mdtensor." + field] = "unknown"
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -98,40 +100,57 @@ class Model(unittest.TestCase):
         self.assertFalse(tune.accept([0.95] * 5))
 
     def test_wire_format(self):
-        records = {(32, "prepared_execute"): "simd", (64, "api_out"): "native"}
+        records = [(32, 48, "prepared_execute", "simd"), (64, 64, "api_out", "native")]
         blob = tune.encode(123, 1, records)
-        self.assertEqual(struct.unpack("<8sQIIQIIQII", blob[:-4]),
-                         (b"MDTADD01", 123, 1, 2, 64, 1, 1, 32, 2, 2))
+        self.assertEqual(struct.unpack("<8sQIIQQIIQQII", blob[:-4]),
+                         (b"MDTADD02", 123, 1, 2, 64, 64, 1, 1, 32, 48, 2, 2))
         self.assertEqual(struct.unpack("<I", blob[-4:])[0], zlib.crc32(blob[:-4]))
-        self.assertEqual(len(tune.encode(123, 1, {})), 28)
-        for n, workers in ((0, 4), (32, 1), (3, 4)):
+        self.assertEqual(len(tune.encode(123, 1, [])), 28)
+        for lo, hi, workers in ((0, 4, 4), (32, 32, 1), (3, 4, 4), (5, 4, 4),
+                                (31, 32, 2), (131071, 131072, 4), (262143, 262144, 8)):
             with self.assertRaises(ValueError):
-                tune.encode(123, workers, {(n, "api_out"): "openmp"})
+                tune.encode(123, workers, [(lo, hi, "api_out", "openmp")])
+        for invalid in ((48, 64, "prepared_execute", "native"), (16, 19, tune.STATIC, "simd")):
+            with self.assertRaises(ValueError):
+                tune.encode(123, 4, records + [invalid])
 
 
+@patch("tune_add.platform.platform", new=lambda: "Linux")
+@patch.dict("os.environ", MDTENSOR_BENCHMARK_FLAGS="-O3", MDTENSOR_TUNING_PROFILE="old",
+            MDTENSOR_TUNING_EXPECT="miss")
 class Pipeline(unittest.TestCase):
-    @patch("tune_add.platform.platform", new=lambda: "Linux")
-    @patch.dict("os.environ", MDTENSOR_BENCHMARK_FLAGS="-O3", MDTENSOR_TUNING_PROFILE="old")
-    def test_export_only_the_accepted_scope(self):
+    def calibrate(self, *, sizes=(32,), static=False, reject=None, budget=0):
+        # Read the actual bytes passed to the mock subprocess. This oracle
+        # does not depend on the tuner's in-memory candidate representation.
         calls = []
 
         def benchmark(command, *, env, **kwargs):
             flags = dict(arg.split("=", 1) for arg in command if "=" in arg)
-            request = flags["--backend"]
-            scope = env["MDTENSOR_TUNING_SCOPE"]
+            n, request = int(flags["--range_start"]), flags["--backend"]
+            scope, expect = env["MDTENSOR_TUNING_SCOPE"], env["MDTENSOR_TUNING_EXPECT"]
             seed = int(env["MDTENSOR_TUNING_SEED"])
             calls.append((seed, scope))
-            if scope == "baseline":
-                self.assertNotIn("MDTENSOR_TUNING_PROFILE", env)
-                selected = "simd" if request == "auto" else request
-                time = 0.07 if selected == "native" else 0.10
-            else:
-                trial = Path(env["MDTENSOR_TUNING_PROFILE"]).read_bytes()
-                self.assertEqual(trial, tune.encode(123, 1, {(32, s): "native" for s in tune.SCOPES}))
+            baseline = "simd" if n >= 32 else "native"
+            winner = "native" if n >= 32 else "simd"
+            selected = baseline if request == "auto" else request
+            if scope in tune.DYNAMIC:
                 self.assertEqual(request, "auto")
-                selected = "native"
-                time = 0.08 if scope == "api_out" else 0.095
-            doc = fixture(32, request, selected, seed, scope)
+                trial = Path(env["MDTENSOR_TUNING_PROFILE"]).read_bytes()
+                rows = list(struct.iter_unpack("<QQII", trial[24:-4]))
+                found = [b for lo, hi, s, b in rows if lo <= n <= hi and s == tune.SCOPES[scope]]
+                self.assertEqual(expect, "hit" if found else "miss")
+                if found:
+                    self.assertEqual(found, [tune.BACKENDS[winner]])
+                    selected = winner
+            else:
+                self.assertNotIn("MDTENSOR_TUNING_PROFILE", env)
+                self.assertEqual(expect, "none")
+            time = 0.10
+            if selected == winner:
+                time = 0.095 if scope == "prepared_execute" else 0.08
+                if reject and reject(n, seed, scope):
+                    time = 0.20
+            doc = fixture(n, request, selected, seed, scope, expect)
             for row in doc["benchmarks"]:
                 row["real_time"] = time
             Path(flags["--benchmark_out"]).write_text(json.dumps(doc))
@@ -139,16 +158,69 @@ class Pipeline(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, patch.object(tune.subprocess, "run", benchmark):
             out = Path(directory)
-            tune.calibrate(argparse.Namespace(executable="add", sizes=[32], output=out,
+            tune.calibrate(argparse.Namespace(executable="add", sizes=sizes, output=out, static=static,
+                                              probe_budget=budget, exact_only=static,
                                               validate_all=False, min_time=0.05))
-            self.assertEqual((out / "profile.bin").read_bytes(),
-                             tune.encode(123, 1, {(32, "api_out"): "native"}))
-            self.assertEqual(calls[9:13], [(100, "baseline"), (100, "api_out"),
-                                            (102, "api_out"), (102, "baseline")])
-            self.assertEqual(len(list((out / "runs").glob("*.json"))), 29)
-            prepared = json.loads((out / "profile.json").read_text())["validation"][1]
-            self.assertEqual(prepared["prepare_ns"], 25.0)
-            self.assertEqual(prepared["break_even_calls"], 5)
+            doc = json.loads((out / "profile.json").read_text())
+            self.assertEqual((out / "profile.bin").read_bytes(), tune.encode(123, 1, doc["intervals"]))
+            self.assertEqual(len(list((out / "runs").glob("*.json"))), len(calls))
+            self.assertTrue((out / "final.csv").is_file())
+            return doc, calls
+
+    def test_export_only_the_accepted_scope(self):
+        doc, calls = self.calibrate()
+        self.assertEqual(doc["intervals"], [[32, 32, "api_out", "native"]])
+        self.assertEqual(calls[9:13], [(100, "plain"), (100, "api_out"),
+                                       (102, "api_out"), (102, "plain")])
+        prepared = doc["validation"][1]
+        self.assertEqual(prepared["prepare_ns"], 25.0)
+        self.assertEqual(prepared["break_even_calls"], 5)
+        final = doc["audits"][-1]["rows"]
+        self.assertEqual([r["status"] for r in final], ["miss", "miss", "accepted", "miss"])
+        self.assertEqual(final[2]["speedup"], 1.25)
+        self.assertEqual(final[2]["baseline_ns"], 100.0)
+
+    def test_interval_and_interior_rollback(self):
+        doc, _ = self.calibrate(sizes=(32, 48))
+        self.assertEqual(doc["intervals"], [[32, 48, "api_out", "native"]])
+        self.assertEqual(doc["interior"][0]["n"], 40)
+        self.assertEqual([(s["lo"], s["hi"]) for s in doc["cost_segments"]],
+                         [(32, 40), (40, 48)])
+        self.assertEqual(doc["cost_segments"][0]["tuned_ns"]["at_lo"], 80.0)
+        doc, _ = self.calibrate(sizes=(32, 48), reject=lambda n, *_: n == 40)
+        self.assertEqual(doc["intervals"], [[n, n, "api_out", "native"] for n in (32, 48)])
+        self.assertEqual(doc["interior"][0]["reason"], "holdout")
+        self.assertEqual([(s["lo"], s["hi"]) for s in doc["cost_segments"]],
+                         [(32, 32), (48, 48)])
+
+    def test_remeasure_every_change_in_the_final_table(self):
+        doc, _ = self.calibrate(sizes=(32, 48), reject=lambda n, seed, _: n == 32 and seed >= 1000)
+        self.assertEqual(len(doc["audits"]), 3)
+        self.assertEqual(doc["intervals"], [[48, 48, "api_out", "native"]])
+        self.assertFalse(any(r["status"] == "rejected" for r in doc["audits"][-1]["rows"]))
+
+    def test_repeated_rejections_keep_only_revalidated_stable_anchors(self):
+        def noisy(n, seed, scope):
+            return seed == {32: 1000, 128: 1020, 512: 1040}.get(n)
+
+        sizes = (32, 128, 512, 2048)
+        doc, _ = self.calibrate(sizes=sizes, reject=noisy)
+        self.assertEqual(doc["intervals"], [[2048, 2048, "api_out", "native"]])
+        self.assertEqual(len(doc["audits"]), 4)
+        doc, _ = self.calibrate(sizes=sizes, reject=lambda n, seed, scope:
+                                noisy(n, seed, scope) or (n == 2048 and seed == 1060))
+        self.assertEqual(doc["intervals"], [])
+        self.assertEqual(len(doc["audits"]), 5)
+        self.assertTrue(all(r["status"] == "miss" for r in doc["audits"][-1]["rows"]))
+
+    def test_static_exact_and_adaptive_dynamic(self):
+        doc, calls = self.calibrate(static=True, sizes=(7, 32))
+        self.assertEqual(doc["intervals"], [[7, 7, "static_add", "simd"],
+                                            [32, 32, "static_add", "native"]])
+        self.assertTrue(all(s == "static_add" for _, s in calls))
+        doc, _ = self.calibrate(sizes=(16, 48), budget=1)
+        self.assertEqual(len(doc["adaptive_sizes"]), 1)
+        self.assertTrue(doc["crossovers"])
 
 
 if __name__ == "__main__":

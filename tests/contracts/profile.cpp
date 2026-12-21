@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "tests/common/gtest.hpp"
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <span>
+#include <utility>
 #include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
@@ -18,13 +20,20 @@ using namespace mdtensor::tuning;
 constexpr Environment env{0x0123456789abcdefULL, 1};
 
 struct Row {
-    std::uint64_t length;
+    std::uint64_t first;
+    std::uint32_t scope, kernel;
+};
+
+struct Range {
+    std::uint64_t first, last;
     std::uint32_t scope, kernel;
 };
 
 // Give invalid rows a valid checksum so they exercise semantic validation.
-auto encode(std::initializer_list<Row> rows, Environment machine = env) {
-    std::vector<unsigned char> data{'M', 'D', 'T', 'A', 'D', 'D', '0', '1'};
+template <typename T>
+auto table(std::initializer_list<T> rows, Environment machine,
+           unsigned char version) {
+    std::vector<unsigned char> data{'M', 'D', 'T', 'A', 'D', 'D', '0', version};
     const auto put = [&](std::uint64_t x, int width = 4) {
         for (int i = 0; i < width; ++i)
             data.push_back(static_cast<unsigned char>(x >> (8 * i)));
@@ -33,7 +42,9 @@ auto encode(std::initializer_list<Row> rows, Environment machine = env) {
     put(machine.workers);
     put(rows.size());
     for (const auto row : rows) {
-        put(row.length, 8);
+        put(row.first, 8);
+        if constexpr (requires { row.last; })
+            put(row.last, 8);
         put(row.scope);
         put(row.kernel);
     }
@@ -45,6 +56,118 @@ auto encode(std::initializer_list<Row> rows, Environment machine = env) {
     }
     put(~crc);
     return data;
+}
+
+auto encode(std::initializer_list<Row> rows, Environment machine = env) {
+    return table(rows, machine, '1');
+}
+
+auto ranges(std::initializer_list<Range> rows, Environment machine = env) {
+    return table(rows, machine, '2');
+}
+
+// Independent fixture from Python struct.pack and zlib.crc32, including an
+// empty prepared scope and different choices for dynamic and static n=7.
+constexpr unsigned char embedded[] = {
+    'M', 'D', 'T', 'A', 'D', 'D', '0', '2',
+    0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 1, 1, 0, 0, 0, 4, 0, 0, 0,
+    7, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+    32, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+    7, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0,
+    33, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0,
+    0xff, 0x53, 0x8f, 0x94,
+};
+constexpr auto damaged = [] {
+    auto bytes = std::to_array(embedded);
+    bytes[24] ^= 1;
+    return bytes;
+}();
+// Set the last static record to [33, 34] and install the matching zlib CRC.
+// Even an earlier, otherwise valid static hit must disappear.
+constexpr auto bad_static_range = [] {
+    auto bytes = std::to_array(embedded);
+    bytes[24 + 3 * 24 + 8] = 34;
+    bytes[120] = 0x0d;
+    bytes[121] = 0xe7;
+    bytes[122] = 0x47;
+    bytes[123] = 0xbd;
+    return bytes;
+}();
+static_assert(profile_environment<embedded>() == env);
+static_assert(static_backend<embedded, 7>() == Backend::NATIVE);
+static_assert(static_backend<embedded, 33>() == Backend::SIMD);
+static_assert(static_backend<embedded, 8>() == Backend::AUTO);
+static_assert(static_backend<embedded, 32>() == Backend::AUTO);
+static_assert(!profile_environment<damaged>().valid());
+static_assert(static_backend<damaged, 7>() == Backend::AUTO);
+static_assert(!profile_environment<bad_static_range>().valid());
+static_assert(static_backend<bad_static_range, 7>() == Backend::AUTO);
+
+TEST(TuningProfile, EmbeddedAndLoadedTablesAgree) {
+    const auto profile = Profile::decode(embedded, env);
+    ASSERT_TRUE(profile.valid());
+    EXPECT_EQ(profile.lookup(7, Scope::api_out), Backend::SIMD);
+    EXPECT_FALSE(profile.lookup(7, Scope::prepared_execute));
+    EXPECT_EQ(profile.lookup(7, Scope::static_add), Backend::NATIVE);
+    EXPECT_EQ(profile.lookup(33, Scope::static_add), Backend::SIMD);
+    EXPECT_FALSE(profile.lookup(8, Scope::static_add));
+    EXPECT_FALSE(Profile::decode(damaged, env).valid());
+}
+
+TEST(TuningProfile, InclusiveRangesRespectGapsAndScope) {
+    auto profile = Profile::decode(
+        ranges({{2, 4, 1, 2}, {6, 7, 1, 1}, {8, 8, 1, 2}, {10, 11, 1, 1},
+                {2, 4, 2, 1}, {11, 11, 3, 2}}),
+        env);
+    ASSERT_TRUE(profile.valid());
+    for (const auto n : {2, 3, 4, 8})
+        EXPECT_EQ(profile.lookup(n, Scope::api_out), Backend::SIMD);
+    for (const auto n : {6, 7, 10, 11})
+        EXPECT_EQ(profile.lookup(n, Scope::api_out), Backend::NATIVE);
+    for (const auto n : {0, 1, 5, 9, 12})
+        EXPECT_FALSE(profile.lookup(n, Scope::api_out));
+    EXPECT_FALSE(profile.lookup(SIZE_MAX, Scope::api_out));
+    EXPECT_FALSE(profile.lookup(2, static_cast<Scope>(0)));
+    EXPECT_FALSE(profile.lookup(2, static_cast<Scope>(UINT32_MAX)));
+    EXPECT_EQ(profile.lookup(3, Scope::prepared_execute), Backend::NATIVE);
+    EXPECT_EQ(profile.lookup(11, Scope::static_add), Backend::SIMD);
+    const auto moved = std::move(profile);
+    EXPECT_FALSE(profile.lookup(3, Scope::api_out));
+    EXPECT_EQ(moved.lookup(3, Scope::api_out), Backend::SIMD);
+}
+
+TEST(TuningProfile, RejectInvalidRangesAndOrdering) {
+    for (const auto &bytes :
+         {ranges({{0, 7, 1, 2}}), ranges({{8, 7, 1, 2}}),
+          ranges({{32, UINT64_MAX, 1, 1}}), ranges({{1, 2, 3, 2}}),
+          ranges({{1, 2, 4, 2}}), ranges({{1, 2, 1, 4}}),
+          ranges({{1, 7, 1, 2}, {7, 9, 1, 2}}),
+          ranges({{1, 7, 1, 2}, {3, 5, 1, 1}}),
+          ranges({{3, 7, 1, 2}, {1, 2, 1, 1}}),
+          ranges({{1, 7, 2, 2}, {8, 9, 1, 1}}),
+          ranges({{1, 1, 3, 2}, {1, 1, 3, 1}})}) {
+        const auto profile = Profile::decode(bytes, env);
+        EXPECT_FALSE(profile.valid());
+        EXPECT_FALSE(profile.lookup(3, Scope::api_out));
+    }
+}
+
+TEST(TuningProfile, RangesMustStayWithinOneAutoRegime) {
+    const auto valid = [](std::uint64_t first, std::uint64_t last,
+                          std::uint32_t workers) {
+        const Environment machine{env.fingerprint, workers};
+        return Profile::decode(ranges({{first, last, 2, 2}}, machine), machine)
+            .valid();
+    };
+    EXPECT_TRUE(valid(1, 31, 4));
+    EXPECT_FALSE(valid(31, 32, 1));
+    EXPECT_TRUE(valid(32, 131071, 4));
+    EXPECT_FALSE(valid(131071, 131072, 2));
+    EXPECT_FALSE(valid(131071, 131072, 4));
+    EXPECT_TRUE(valid(131071, 131072, 1));
+    EXPECT_TRUE(valid(131071, 131072, 8));
+    EXPECT_FALSE(valid(262143, 262144, 8));
+    EXPECT_TRUE(valid(262144, 262145, 8));
 }
 
 TEST(TuningProfile, ExactSizeAndScope) {
@@ -102,6 +225,7 @@ TEST(TuningProfile, OpenMpNeedsSupportedBuildAndEnoughWork) {
     constexpr Environment team{env.fingerprint, 4};
     EXPECT_FALSE(Profile::decode(encode({{32, 1, 3}}), env).valid());
     EXPECT_FALSE(Profile::decode(encode({{3, 1, 3}}, team), team).valid());
+    EXPECT_FALSE(Profile::decode(ranges({{3, 5, 1, 3}}, team), team).valid());
     const auto profile = Profile::decode(encode({{32, 1, 3}}, team), team);
 #ifdef MDTENSOR_USE_OPENMP
     EXPECT_EQ(profile.lookup(32, Scope::api_out), Backend::OPENMP);

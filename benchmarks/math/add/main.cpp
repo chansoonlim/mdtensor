@@ -19,27 +19,39 @@ struct Target {
     static inline std::uint64_t seed = 1;
     static inline std::optional<md::tuning::Context> context;
     static inline bool prepared = false;
+    static inline bool plain = false;
+    static inline bool expect_hit = false;
 
     static void configure(const benchmarking::Options &options) {
         const auto *mode = std::getenv("MDTENSOR_TUNING_SCOPE");
         const auto *start = std::getenv("MDTENSOR_TUNING_SEED");
         const auto *path = std::getenv("MDTENSOR_TUNING_PROFILE");
-        if (!mode && !start && !path)
+        const auto *expect = std::getenv("MDTENSOR_TUNING_EXPECT");
+        if (!mode && !start && !path && !expect)
             return;
 
         const std::string_view scope = mode ? mode : "";
         prepared = scope == "prepared_execute";
         const bool validate = prepared || scope == "api_out";
-        if (!validate && scope != "baseline")
+        plain = scope == "plain";
+        if (!validate && !plain && scope != "baseline")
             throw std::invalid_argument("Invalid MDTENSOR_TUNING_SCOPE");
         if (options.dtype != "ps" || options.accuracy != "balanced" ||
             !options.range_start || !options.probe_team ||
-            (validate && options.backend != "auto"))
+            ((validate || plain) && options.backend != "auto"))
             throw std::invalid_argument(
                 "Tuning requires ps, balanced, positive sizes, --probe-team "
-                "and --backend=auto for validation");
+                "and --backend=auto for plain or validation");
         if ((validate && (!path || !*path)) || (!validate && path))
             throw std::invalid_argument("Unexpected or missing tuning profile");
+
+        if (!expect)
+            expect = validate ? "hit" : "none";
+        const std::string_view expected = expect;
+        if (validate ? (expected != "hit" && expected != "miss")
+                     : expected != "none")
+            throw std::invalid_argument("Invalid MDTENSOR_TUNING_EXPECT");
+        expect_hit = expected == "hit";
 
         seed = benchmarking::detail::parse_integer(
             start ? start : "", "MDTENSOR_TUNING_SEED");
@@ -72,6 +84,7 @@ struct Target {
         benchmark::AddCustomContext("mdtensor.tuning_seed",
                                     std::to_string(seed));
         benchmark::AddCustomContext("mdtensor.tuning_scope", mode);
+        benchmark::AddCustomContext("mdtensor.tuning_expect", expect);
         benchmark::AddCustomContext("mdtensor.tuning_loaded",
                                     context ? "yes" : "no");
     }
@@ -84,14 +97,18 @@ struct Target {
         auto out = md::empty<dtype>(len);
 
         // Choose the API and prepare any reusable plan before timing.
-        // Never approve a validation run which fell back to stock AUTO.
+        // An environment change or an unsupported call is not a lookup miss.
+        using md::tuning::Reason;
+        const bool hit = expect_hit;
+        const auto reason = hit ? Reason::measured : Reason::profile_miss;
         md::tuning::Decision decision{};
-        bool all_hit = true;
+        bool all_expected = true;
         const auto measure = [&](auto invoke) {
             benchmark::ClobberMemory();
             for (auto _ : state) {
                 decision = invoke();
-                all_hit &= decision.hit;
+                all_expected &=
+                    decision.hit == hit && decision.reason == reason;
                 benchmark::ClobberMemory();
             }
         };
@@ -101,7 +118,15 @@ struct Target {
         if constexpr (std::same_as<dtype, float> &&
                       policy.accuracy == md::Accuracy::BALANCED &&
                       policy.backend == md::Backend::AUTO) {
-            if (!context) {
+            if (plain) {
+                // Time the public overload without any dispatch observer.
+                benchmark::ClobberMemory();
+                for (auto _ : state) {
+                    static_cast<void>(
+                        md::add(md::exec::balanced, in1, in2, out));
+                    benchmark::ClobberMemory();
+                }
+            } else if (!context) {
                 measure(baseline);
             } else if (prepared) {
                 // Report warm preparation separately. Profiling and file
@@ -125,8 +150,10 @@ struct Target {
         } else {
             measure(baseline);
         }
-        if (context && !all_hit)
-            throw std::runtime_error("Tuning profile missed the measured call");
+        if (context && !all_expected)
+            throw std::runtime_error(
+                hit ? "Tuning profile missed the measured call"
+                    : "Expected a tuning profile miss on every measured call");
 
         // Check the measured dispatch against scalar addition outside the
         // timer, including bool and full-range modular integer inputs.
@@ -135,7 +162,9 @@ struct Target {
                 throw std::runtime_error("add mismatch at index " +
                                          std::to_string(i));
         }
-        return decision.backend;
+        // Infer the plain label on the same buffers only after checking the
+        // timed result. The instrumented call writes into out as well.
+        return plain ? baseline().backend : decision.backend;
     }
 };
 

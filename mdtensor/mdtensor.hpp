@@ -20,4 +20,5 @@
 #include "math/math.hpp"
 #include "random/random.hpp"
 #include "tuning.hpp"
+#include "static_tuning.hpp"
 #include "util/util.hpp"

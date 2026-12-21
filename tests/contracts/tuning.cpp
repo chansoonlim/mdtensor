@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -64,6 +65,7 @@ TEST_F(AddTuning, ExactMatchIsScopedAndOptIn) {
     EXPECT_EQ(selected.backend, B::SIMD);
     EXPECT_MD_EQ(out, md::full<float>(8, 3.f));
     const auto plan = ctx.prepare_add(policy, a, b, out);
+    EXPECT_FALSE(plan.has_selection());
     out(0) = -12.f;
     EXPECT_FALSE(plan.try_execute(a, b, out));
     EXPECT_EQ(out(0), -12.f);
@@ -96,6 +98,7 @@ TEST_F(AddTuning, RebindsSafelyWithoutKeepingInputsOrContextAlive) {
         auto out = md::full<float>(32, -1.f);
         const auto ctx = context();
         auto prepared = ctx.prepare_add(policy, a, b, out);
+        EXPECT_TRUE(prepared.has_selection());
         EXPECT_EQ(out(0), -1.f);
         EXPECT_FALSE(ctx.add(policy, a, b, out).hit);
         return prepared;
@@ -162,6 +165,44 @@ TEST_F(AddTuning, RejectsDifferentShapesLayoutsTypesAndAccessContracts) {
     EXPECT_FALSE(ctx.add(policy, a, b, strided).hit);
     for (std::size_t i = 0; i < 16; ++i)
         EXPECT_EQ(data[i], i % 2 ? 0.f : 3.f);
+}
+
+TEST_F(AddTuning, MissUsesAutoAndRevalidatesReboundOperands) {
+    const auto ctx = context();
+    const auto a = md::ones<float>(33);
+    const auto b = md::full<float>(33, 3.f);
+    auto out = md::zeros<float>(33);
+    const auto plan = ctx.prepare_add(policy, a, b, out);
+    EXPECT_FALSE(plan.has_selection());
+    for (const auto d : {ctx.add(policy, a, b, out), plan.execute(a, b, out)}) {
+        EXPECT_FALSE(d.hit);
+        EXPECT_EQ(d.reason, tuning::Reason::profile_miss);
+        EXPECT_EQ(d.backend, B::SIMD);
+    }
+    EXPECT_MD_EQ(out, md::full<float>(33, 4.f));
+    auto x = md::ones<float>(5);
+    const auto scalar = md::full<float>(1, 2.f);
+    auto y = md::zeros<float>(5);
+    EXPECT_EQ(plan.execute(x, x, y).backend, B::NATIVE);
+    EXPECT_MD_EQ(y, md::full<float>(5, 2.f));
+    EXPECT_FALSE(plan.execute(x, scalar, x).hit);
+    EXPECT_MD_EQ(x, md::full<float>(5, 3.f));
+    EXPECT_THROW((void)plan.execute(a, b, y), std::invalid_argument);
+    EXPECT_THROW((void)ctx.add(policy, a, b, y), std::invalid_argument);
+}
+
+TEST_F(AddTuning, VolatileOwnerStaysOnTheOrdinaryPath) {
+    // value_type removes cv qualifiers, but element_type retains them.
+    using V = md::core::mdarray<volatile float, md::dims<1>,
+                                md::core::stdex::layout_right,
+                                std::vector<float>>;
+    static_assert(!tuning::detail::packed_vector<V>);
+    V a(8);
+    a(0) = 5;
+    const auto b = md::ones<float>(8);
+    auto out = md::zeros<float>(8);
+    EXPECT_FALSE(context().add(policy, a, b, out).hit);
+    EXPECT_EQ(out(0), 6.f);
 }
 
 struct Reader : md::core::stdex::default_accessor<const float> {
