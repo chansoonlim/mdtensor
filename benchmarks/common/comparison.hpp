@@ -26,7 +26,7 @@ template <class Operation, bool Tiny> struct Comparison {
                          md::core::detail::binary_float<T>);
     }
 
-    template <typename T, md::Backend backend>
+    template <typename T, auto policy>
     static void run(benchmark::State &state) {
         const auto n = static_cast<std::size_t>(state.range(0));
         const auto make_input = [=](int seed) {
@@ -61,7 +61,7 @@ template <class Operation, bool Tiny> struct Comparison {
             }
         }
 
-        Operation::template apply<backend>(a, b, out);
+        Operation::template apply<policy>(a, b, out);
         for (std::size_t i = 0; i < n; ++i) {
             const bool expected = [&] {
                 if constexpr (Tiny)
@@ -76,7 +76,7 @@ template <class Operation, bool Tiny> struct Comparison {
 
         benchmark::ClobberMemory();
         for (auto _ : state) {
-            Operation::template apply<backend>(a, b, out);
+            Operation::template apply<policy>(a, b, out);
             benchmark::ClobberMemory();
         }
     }

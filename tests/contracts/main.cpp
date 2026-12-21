@@ -22,14 +22,14 @@
 namespace {
 namespace md = mdtensor;
 
-constexpr auto add = []<md::Backend B>(auto &&...args) {
-    return md::add<void, B>(std::forward<decltype(args)>(args)...);
+constexpr auto add = [](auto policy, auto &&...args) {
+    return md::add(policy, std::forward<decltype(args)>(args)...);
 };
-constexpr auto multiply = []<md::Backend B>(auto &&...args) {
-    return md::multiply<void, B>(std::forward<decltype(args)>(args)...);
+constexpr auto multiply = [](auto policy, auto &&...args) {
+    return md::multiply(policy, std::forward<decltype(args)>(args)...);
 };
-constexpr auto less = []<md::Backend B>(auto &&...args) {
-    return md::less<B>(std::forward<decltype(args)>(args)...);
+constexpr auto less = [](auto policy, auto &&...args) {
+    return md::less(policy, std::forward<decltype(args)>(args)...);
 };
 constexpr auto mixed_less = [](int x, unsigned y) {
     return x < 0 || static_cast<unsigned>(x) < y;
@@ -51,10 +51,10 @@ TYPED_TEST(BinaryContract, PreservesStaticShapeAndType) {
 
 TYPED_TEST(BinaryContract, MasksOutputsAndOverlap) {
     const auto check = [] {
-        md_test::for_each_backend([]<md::Backend B>() {
+        md_test::for_each_policy([]<auto Exec>() {
             for (std::size_t n : {0, 1, 31, 32, 33, 65})
                 for (bool broadcast : {false, true})
-                    md_test::check_binary_contract<TypeParam, B>(n, broadcast);
+                    md_test::check_binary_contract<TypeParam, Exec>(n, broadcast);
         });
     };
     if constexpr (std::floating_point<typename TypeParam::left> ||
@@ -79,7 +79,7 @@ TYPED_TEST(BinaryContract, InvalidMaskPrecedesWrites) {
     md_test::for_each_output(out, [&](auto &&...dest) {
         dst[0] = dst[2] = R{1};
         dst[1] = R{};
-        EXPECT_THROW((void)TypeParam::template masked<md::Backend::AUTO>(
+        EXPECT_THROW((void)TypeParam::template masked<md::exec::accurate>(
                          x, y, mask, std::forward<decltype(dest)>(dest)...),
                      std::invalid_argument);
         EXPECT_EQ(dst[0], R{1});

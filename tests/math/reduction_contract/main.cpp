@@ -100,6 +100,8 @@ TEST(ReductionContract, StaticAxesAndShapesMatchOverloadResolution) {
 
     constexpr Matrix x{{1., 2., 3., 4., 5., 6.}};
     static_assert(md::sum(x, 1) == 22.);
+    static_assert(md::sum(md::exec::fast, x, 1) == 22.);
+    static_assert(md::sum(md::exec::balanced, x, last)(1) == 15.);
     static_assert(md::sum(x, std::index_sequence<1>{})(1) == 15.);
     static_assert(md::sum(x, std::integer_sequence<short, -2, 1>{}) == 21.);
     static_assert([](const Matrix &m) {
@@ -898,8 +900,8 @@ TEST(ReductionContract,
             data, L::mapping<E>{}, SumReader<int>{&reads});
         const Fixed<bool, 2> mask{{true, false}};
         Fixed<int, 2> out{};
-        static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
-            a, last, out, 0, mask));
+        static_cast<void>(md::sum<int>(
+            md::exec::native, a, last, md::with_alias_mode<mode>(out), 0, mask));
         if (reads != 2 || out(0) != 1 || out(1) != 3)
             return false;
 
@@ -908,15 +910,19 @@ TEST(ReductionContract,
         const double values[]{1., 2., 3., 4.};
         const md::mdspan<const double, E, L, SumReader<double>> b(
             values, L::mapping<E>{}, SumReader<double>{&reads});
-        static_cast<void>(md::sum<int, false, md::Backend::NATIVE, mode>(
-            b, last, out, 7, false));
+        static_cast<void>(md::sum<int>(md::exec::native, b, last,
+                                       md::with_alias_mode<mode>(out), 7,
+                                       false));
         if (reads || out(0) != 7 || out(1) != 7)
             return false;
         const auto scalar = md::submdspan(b, 0, 0);
-        const auto r =
-            md::sum<void, md::Backend::NATIVE, mode>(scalar, 8., false);
-        return r == 8. && md::min(a, 9, false) == 9 && md::all(a, false) &&
-               !md::any(a, false) && reads == 0;
+        double total = 0;
+        static_cast<void>(md::sum(
+            md::exec::native, scalar, md::axes<>{},
+            md::with_alias_mode<mode>(total), 8., false));
+        const auto r = md::sum(md::exec::native, scalar, 8., false);
+        return r == 8. && total == 8. && md::min(a, 9, false) == 9 &&
+               md::all(a, false) && !md::any(a, false) && reads == 0;
     };
     using enum md::core::AliasMode;
     static_assert(check.template operator()<ALWAYS_COPY>());
@@ -970,11 +976,11 @@ TEST(ReductionContract, LogicalReductionsReadNoncopyableProxyValues) {
     const Fixed<bool, 3, 2> mask{{true, false, true, true, false, false}};
     const auto check = [&]<md::core::AliasMode mode>() {
         Fixed<bool, 3> out{};
-        static_cast<void>(
-            md::all<false, md::Backend::NATIVE, mode>(input, last, out, mask));
+        static_cast<void>(md::all(md::exec::native, input, last,
+                                  md::with_alias_mode<mode>(out), mask));
         EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, true}}));
-        static_cast<void>(
-            md::any<false, md::Backend::NATIVE, mode>(input, last, out, mask));
+        static_cast<void>(md::any(md::exec::native, input, last,
+                                  md::with_alias_mode<mode>(out), mask));
         EXPECT_MD_EQ(out, (Fixed<bool, 3>{{true, false, false}}));
     };
     using enum md::core::AliasMode;
@@ -1018,6 +1024,30 @@ auto once(const T *p, E e, int &count) {
     using V = md::mdspan<const T, E, md::core::stdex::layout_right,
                          SingleRead<T>>;
     return V(p, typename V::mapping_type(e), SingleRead<T>{&count});
+}
+
+TEST(ReductionContract, BroadcastSeedsStayStableAcrossOutputPolicies) {
+    const Fixed<bool, 3, 1> x{};
+    const int one = 1;
+    const bool yes = true;
+    int reads = 0;
+    auto seed = once(&one, md::extents<std::size_t, 1>{}, reads);
+    auto flag = once(&yes, md::dims<0>{}, reads);
+    Fixed<bool, 3> dest{};
+    const auto check = [&](auto &&out) {
+        reads = 0;
+        const auto sums = md::sum<bool>(md::exec::fast, x, last, out, seed);
+        EXPECT_EQ(reads, 1);
+        EXPECT_TRUE(md::all(sums));
+        reads = 0;
+        const auto hi = md::max(md::exec::balanced, x, last, out, flag);
+        EXPECT_EQ(reads, 1);
+        EXPECT_TRUE(md::all(hi));
+    };
+    check(std::nullopt);
+    check(dest);
+    check(md::noalias(dest));
+    check(md::always_copy(dest));
 }
 
 TEST(ReductionContract, ValidateAndConsumeSameSelectedValue) {
@@ -1149,8 +1179,9 @@ TEST(ReductionContract, ThrowingScalarMaskReturnsToCaller) {
     Fixed<float, 2> out{{7.f, 9.f}};
     EXPECT_THROW(static_cast<void>(md::sum(x, 0, mask)), std::runtime_error);
 #ifdef MDTENSOR_USE_OPENMP
-    EXPECT_THROW(static_cast<void>((md::sum<void, false, md::Backend::OPENMP>(
-                     x, last, out, 0, mask))), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(
+                     md::sum(md::exec::openmp, x, last, out, 0, mask)),
+                 std::runtime_error);
 #endif
     EXPECT_MD_EQ(out, (Fixed<float, 2>{{7.f, 9.f}}));
 }

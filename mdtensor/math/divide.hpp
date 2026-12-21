@@ -87,8 +87,25 @@ divide_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <core::floating_ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+          core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+divide(P, const core::arithmetic_tensor_c auto &in1,
+       const core::arithmetic_tensor_c auto &in2,
+       out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t =
+        core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
+            ufunc::divide_ufunc<calc_t, protect>(xs...);
+        }),
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <core::floating_ufunc_dtype_c dtype = void,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto divide(const core::arithmetic_tensor_c auto &in1,
@@ -98,13 +115,8 @@ template <core::floating_ufunc_dtype_c dtype = void,
     requires core::ufunc_output_c<
         out_t, core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    using calc_t =
-        core::divide_calc_type_t<dtype, decltype(in1), decltype(in2)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
-            ufunc::divide_ufunc<calc_t, protect>(xs...);
-        }),
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::divide<dtype>(exec::accurate, in1, in2,
+                                   std::forward<out_t>(out), where);
 }
 
 namespace operators {

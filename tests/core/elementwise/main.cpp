@@ -346,7 +346,7 @@ TEST(Elementwise, ConvertWidenedReadsBeforeUsingOrStaging) {
         static_cast<void>(md::equal(invalid, 0, std::nullopt, false)));
 #ifdef MDTENSOR_USE_OPENMP
     EXPECT_THROW(
-        static_cast<void>(md::isclose<md::Backend::OPENMP>(invalid, 0)),
+        static_cast<void>(md::isclose(md::exec::openmp, invalid, 0)),
         std::invalid_argument);
 #endif
 }
@@ -463,7 +463,7 @@ TEST(Elementwise, ExplicitViewForExternalStorage) {
 
 template <md::Backend mode> constexpr bool constexpr_add() {
     const Row a{{1, 2, 3}};
-    const auto result = md::add<void, mode>(a, 4);
+    const auto result = md::add(md::exec::accurate.on<mode>(), a, 4);
     return result(0) == 5 && result(2) == 7;
 }
 
@@ -490,7 +490,7 @@ TEST(Elementwise, LargeMaskedAndShiftedInputs) {
     V src(data.data(), n), out(data.data() + 1, n);
     static_cast<void>(md::add(src, 2, out));
     static_cast<void>(
-        md::add<void, md::Backend::SIMD>(out, 1, out, V(mask.data(), n)));
+        md::add(md::exec::simd, out, 1, out, V(mask.data(), n)));
     for (std::size_t i = 0; i < n; ++i) {
         ASSERT_EQ(out(i), static_cast<int>(i) + 2 + mask[i]);
     }
@@ -504,7 +504,7 @@ TEST(Elementwise, SimdWithStridesAndRepeatedAxes) {
         data, L::mapping<E>{E{2, 32}, std::array<std::size_t, 2>{64, 2}}};
     const md::mdspan<int, E> rows(bias, 2, 1);
     const auto check = [&]<md::Backend mode>() {
-        static_cast<void>(md::add<void, mode>(rows, 1, out));
+        static_cast<void>(md::add(md::exec::accurate.on<mode>(), rows, 1, out));
         for (std::size_t i = 0; i < 128; ++i) {
             ASSERT_EQ(data[i], i % 2 ? 0 : 2 + static_cast<int>(i / 64));
             data[i] = 0;

@@ -39,18 +39,28 @@ isposinf_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t,
+template <core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+isposinf(P, const core::arithmetic_tensor_c auto &in,
+         out_t &&out = out_t{std::nullopt},
+         const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, P::backend>(
+        [](auto &&...elems) { ufunc::isposinf_ufunc(elems...); },
+        std::forward<out_t>(out), where, in);
+}
+
+template <typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto isposinf(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
                                       const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return core::detail::apply_elementwise<bool, backend, mode>(
-        [](auto &&...elems) { ufunc::isposinf_ufunc(elems...); },
-        std::forward<out_t>(out), where, in);
+    return mdtensor::isposinf(exec::accurate, in,
+                              std::forward<out_t>(out), where);
 }
 
 } // namespace mdtensor

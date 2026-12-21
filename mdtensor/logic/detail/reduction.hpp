@@ -94,7 +94,7 @@ constexpr void logical_reduce(auto axes, const Input &in, auto &out,
     if (dest.empty())
         return;
     if (in.empty()) {
-        fill<core::Backend::NATIVE>(out, Identity);
+        mdtensor::fill(exec::native, out, Identity);
         return;
     }
 
@@ -125,7 +125,7 @@ constexpr void logical_reduce(auto axes, const Input &in, auto &out,
     // Keep ordered, mask-first traversal for custom accessors, scalar
     // reductions, nested calls, constant evaluation and serial backends.
     core::detail::reduce_masked<Keep, core::Backend::NATIVE, Mode>(
-        [&] { fill<core::Backend::NATIVE>(out, Identity); }, op, axes, flags{},
+        [&] { mdtensor::fill(exec::native, out, Identity); }, op, axes, flags{},
         in, dest, mask);
 }
 

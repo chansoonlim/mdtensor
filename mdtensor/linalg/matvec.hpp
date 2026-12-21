@@ -99,10 +99,9 @@ constexpr void matvec_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto matvec(auto &&in1, auto &&in2,
+[[nodiscard]] constexpr auto matvec(P, auto &&in1, auto &&in2,
                                     out_t &&out = out_t{std::nullopt})
     requires detail::product_inputs_c<detail::product_kind::matvec, dtype,
                                       decltype(in1), decltype(in2), out_t>
@@ -126,7 +125,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), std::index_sequence<2, 1>{},
         uout_exts, in1_mds, in2_mds);
 
-    detail::product_batch<backend, core::alias_mode_v<out_t, mode>>(
+    detail::product_batch<P::backend, core::alias_mode_v<out_t>>(
         [](auto &&...elems) {
             ufunc::matvec_ufunc_native<calc_t>(
                 std::forward<decltype(elems)>(elems)...);
@@ -134,6 +133,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2, 1, 1>{}, in1_mds, in2_mds, out_md);
 
     return out_md;
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto matvec(auto &&in1, auto &&in2,
+                                    out_t &&out = out_t{std::nullopt})
+    requires detail::product_inputs_c<detail::product_kind::matvec, dtype,
+                                      decltype(in1), decltype(in2), out_t>
+{
+    return mdtensor::linalg::matvec<dtype>(
+        exec::accurate, std::forward<decltype(in1)>(in1),
+        std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

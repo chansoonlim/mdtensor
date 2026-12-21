@@ -53,7 +53,7 @@ fi
 # Compare the same numerical cases with and without relaxed arithmetic.
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
-    //tests/contracts:main //tests/stability:main
+    //tests/contracts:{main,policy} //tests/stability:{main,policy}
     //tests/creation/{arange,linspace}:main //tests/random/uniform:main
     //tests/linalg/{alias,cholesky,contracts,inv,solve,lu,norm}:main
     //tests/linalg/contracts:inputs //tests/math/{sin,nan_extrema}:main
@@ -112,7 +112,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     test_fma 'tests/(creation/(arange|linspace)|linalg/(cholesky|lu))/main[.]cpp$' \
         //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,lu}:main
     paths=(creation/arange creation/linspace math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
-           linalg/solve linalg/lu linalg/norm)
+           linalg/solve linalg/lu linalg/norm linalg/inv math/sum)
     targets=()
     for path in "${paths[@]}"; do targets+=("//benchmarks/$path:main"); done
     bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" "${targets[@]}"

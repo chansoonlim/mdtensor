@@ -31,9 +31,22 @@ greater_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t,
+template <core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+greater(P, const core::arithmetic_tensor_c auto &in1,
+        const core::arithmetic_tensor_c auto &in2,
+        out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, P::backend>(
+        core::detail::comparison_kernel<decltype(in1), decltype(in2)>(
+            [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
+            std::greater<>{}),
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto greater(const core::arithmetic_tensor_c auto &in1,
                                      const core::arithmetic_tensor_c auto &in2,
@@ -41,11 +54,8 @@ template <core::Backend backend = core::Backend::AUTO,
                                      const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return core::detail::apply_elementwise<bool, backend, mode>(
-        core::detail::comparison_kernel<decltype(in1), decltype(in2)>(
-            [](auto &&...elems) { ufunc::greater_ufunc(elems...); },
-            std::greater<>{}),
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::greater(exec::accurate, in1, in2,
+                             std::forward<out_t>(out), where);
 }
 
 namespace operators {

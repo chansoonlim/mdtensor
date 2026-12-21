@@ -32,41 +32,33 @@ struct binary_contract {
     using result = Result;
     static constexpr auto reference = Scalar;
 
-    template <mdtensor::Backend B, class... Args>
+    template <auto Exec, class... Args>
     static constexpr auto call(Args &&...args) {
-        return Apply.template operator()<B>(std::forward<Args>(args)...);
+        return Apply(Exec, std::forward<Args>(args)...);
     }
 
     // Keep the mask in the fourth argument for all for_each_output variants.
-    template <mdtensor::Backend B, class... Out>
+    template <auto Exec, class... Out>
     static auto masked(const auto &x, const auto &y, const auto &mask,
                        Out &&...out) {
         if constexpr (sizeof...(out) == 0)
-            return call<B>(x, y, std::nullopt, mask);
+            return call<Exec>(x, y, std::nullopt, mask);
         else
-            return call<B>(x, y, std::forward<Out>(out)..., mask);
+            return call<Exec>(x, y, std::forward<Out>(out)..., mask);
     }
 };
 
-template <class Check> void for_each_backend(Check check) {
-    using B = mdtensor::Backend;
-    {
-        SCOPED_TRACE("AUTO backend");
-        check.template operator()<B::AUTO>();
-    }
-    {
-        SCOPED_TRACE("NATIVE backend");
-        check.template operator()<B::NATIVE>();
-    }
-    {
-        SCOPED_TRACE("SIMD backend");
-        check.template operator()<B::SIMD>();
-    }
+// Exercise both policy axes while keeping the contract test small enough
+// for normal CI builds. Include the unmodified default as a control.
+template <class Check> void for_each_policy(Check check) {
+    namespace md = mdtensor;
+    check.template operator()<md::exec::accurate>();
+    check.template operator()<md::exec::fast>();
+    check.template operator()<md::exec::balanced>();
+    check.template operator()<md::exec::fast.on<md::Backend::NATIVE>()>();
+    check.template operator()<md::exec::balanced.on<md::Backend::SIMD>()>();
 #ifdef MDTENSOR_USE_OPENMP
-    {
-        SCOPED_TRACE("OPENMP backend");
-        check.template operator()<B::OPENMP>();
-    }
+    check.template operator()<md::exec::openmp>();
 #endif
 }
 
@@ -77,7 +69,7 @@ template <class Op> constexpr bool static_binary_contract() {
     using Row = md::extents<std::size_t, 3>;
     const md::tensor<typename Op::left, Row> x{{-3, 2, 7}};
     const typename Op::right y = 2;
-    const auto out = Op::template call<md::Backend::AUTO>(x, y);
+    const auto out = Op::template call<md::exec::accurate>(x, y);
     static_assert(decltype(out)::rank() == 1);
     static_assert(decltype(out)::static_extent(0) == 3);
     static_assert(std::same_as<typename decltype(out)::value_type,
@@ -88,7 +80,7 @@ template <class Op> constexpr bool static_binary_contract() {
     return true;
 }
 
-template <class Op, mdtensor::Backend B>
+template <class Op, auto Exec>
 void check_binary_contract(std::size_t n, bool broadcast) {
     namespace md = mdtensor;
     using X = typename Op::left;
@@ -98,7 +90,9 @@ void check_binary_contract(std::size_t n, bool broadcast) {
     constexpr std::size_t capacity = 65;
     ASSERT_LE(n, capacity);
     SCOPED_TRACE(::testing::Message()
-                 << "n=" << n << " broadcast=" << broadcast);
+                 << "accuracy=" << static_cast<int>(Exec.accuracy)
+                 << " backend=" << static_cast<int>(Exec.backend)
+                 << " n=" << n << " broadcast=" << broadcast);
 
     std::array<X, capacity + 1> a{};
     std::array<Y, capacity> b{};
@@ -130,7 +124,7 @@ void check_binary_contract(std::size_t n, bool broadcast) {
             for (std::size_t i = 0; i < n; ++i)
                 dst[i] = static_cast<R>(!reference(i));
             const auto before = dst;
-            const auto result = Op::template masked<B>(
+            const auto result = Op::template masked<Exec>(
                 x, y, mask, std::forward<decltype(dest)>(dest)...);
             static_assert(
                 std::same_as<typename decltype(result)::value_type, R>);
@@ -156,7 +150,7 @@ void check_binary_contract(std::size_t n, bool broadcast) {
             md::mdspan<R, Shape> shifted(a.data() + 1, n);
             const auto overlap = [&](auto &&dest) {
                 a = original;
-                (void)Op::template call<B>(
+                (void)Op::template call<Exec>(
                     x, y, std::forward<decltype(dest)>(dest), mask);
                 EXPECT_EQ(a[0], original[0]);
                 for (std::size_t i = 0; i < n; ++i) {

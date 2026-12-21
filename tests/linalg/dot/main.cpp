@@ -180,7 +180,8 @@ TEST(Dot, ScalarCanAliasItsDestination) {
 TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
     const auto check = []<md::Backend backend>() {
         md::tensor<double, Shape<2, 2>> a{{1., 2., 3., 4.}};
-        const auto result = md::dot<void, backend>(a, a, md::always_copy(a));
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        const auto result = md::dot(exec, a, a, md::always_copy(a));
         EXPECT_EQ(result.data_handle(), a.data());
         const md::tensor<double, Shape<2, 2>> expected{{7., 10., 15., 22.}};
         EXPECT_MD_EQ(a, expected);

@@ -13,8 +13,8 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/creation/full.hpp"
-#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/creation/creation.hpp"
+#include "mdtensor/util/fill.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -157,4 +157,43 @@ TEST(FullShape, SourceSingletonsAndValidationBeforeAccess) {
     const md::mdspan<int, E> empty(data, 0);
     static_cast<void>(md::full(0, one, empty));
     EXPECT_EQ(reads, 0);
+}
+
+namespace {
+template <class T> concept FullShapeArg = requires(T t) {
+    md::full(md::exec::fast, t, 1);
+};
+template <class T> concept FillTarget = requires(T &t) {
+    md::fill(md::exec::native, t, 1);
+};
+template <class T> concept CopyDtype = requires {
+    md::copy<T>(md::exec::balanced, 1);
+};
+static_assert(FullShapeArg<unsigned> && !FullShapeArg<md::Policy<>>);
+static_assert(FillTarget<int> && !FillTarget<md::Policy<>>);
+static_assert(CopyDtype<double> && !CopyDtype<md::Policy<>>);
+} // namespace
+
+TEST(CreationPolicy, KeepStaticShapeAndTaggedDestinations) {
+    constexpr auto run = [](auto policy) {
+        using E = md::extents<std::size_t, 3>;
+        constexpr auto row = md::linspace<3, 0, int>(policy, 1, 3);
+        static_assert(std::same_as<decltype(row), const md::tensor<int, E>>);
+        auto out = md::zeros_like(policy, row);
+        static_cast<void>(md::full(policy, E{}, row, md::noalias(out)));
+        if (out(0) != 1 || out(2) != 3)
+            return false;
+        static_cast<void>(md::full_like(policy, row, out(1),
+                                        md::always_copy(out)));
+        if (out(0) != 2 || out(2) != 2)
+            return false;
+        const auto copy = md::copy<double>(policy, out);
+        md::fill(policy, md::noalias(out), 0);
+        return copy(1) == 2. && out(1) == 0 &&
+               md::ones_like(policy, out)(0) == 1 &&
+               md::eye<3, int>(policy, -1)(1, 0) == 1;
+    };
+    static_assert(run(md::exec::fast));
+    EXPECT_TRUE(run(md::exec::balanced.on<md::Backend::NATIVE>()));
+    EXPECT_TRUE(run(md::exec::accurate));
 }

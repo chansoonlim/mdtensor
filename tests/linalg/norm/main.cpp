@@ -83,15 +83,15 @@ TEST(Norm, PromoteIntegersBeforeSquaring) {
     static_assert(decltype(n)::rank() == 1 &&
                   decltype(n)::static_extent(0) == 2);
     static_assert(n(0) == 16. && n(1) == 20.);
-    STATIC_ASSERT_MD_EQ((md::linalg::norm<void, md::Backend::SIMD>(x)), n);
+    STATIC_ASSERT_MD_EQ((md::linalg::norm(md::exec::simd, x)), n);
 
     md::tensor<double, md::extents<std::size_t, 2>> out{};
     EXPECT_MD_EQ(md::linalg::norm(x, out), n);
-    EXPECT_MD_EQ((md::linalg::norm<void, md::Backend::SIMD>(x, out)), n);
+    EXPECT_MD_EQ((md::linalg::norm(md::exec::simd, x, out)), n);
     constexpr md::tensor<std::int32_t, md::extents<std::size_t, 2>> large{
         {300000, 400000}};
     static_assert(md::linalg::norm(large) == 500000.);
-    static_assert(md::linalg::norm<void, md::Backend::SIMD>(large) == 500000.);
+    static_assert(md::linalg::norm(md::exec::simd, large) == 500000.);
 
     constexpr md::tensor<int, md::extents<std::size_t, 2>> v{{1, 1}};
     static_assert(std::is_same_v<decltype(md::linalg::norm<int>(v)), double>);
@@ -110,6 +110,8 @@ concept norm_into = requires(const In &x, Out &&out) {
 
 TEST(Norm, CheckOutputConstraints) {
     using Matrix = md::tensor<double, md::extents<std::size_t, 2, 3>>;
+    using TaggedInput = decltype(md::noalias(std::declval<Matrix &>()));
+    static_assert(!has_norm<TaggedInput>);
     using Vector = md::tensor<double, md::extents<std::size_t, 2>>;
     using View = md::mdspan<double, md::dims<1>>;
     using Narrow = md::mdspan<float, md::dims<1>>;
@@ -189,7 +191,7 @@ TEST(Norm, ReduceOnlyLastAxis) {
     const md::tensor<double, md::dims<2>> expected{
         {1.4142135623730951, 5., 0., 20.}, 2, 2};
     EXPECT_MD_NEAR(md::linalg::norm(x), expected, 1e-14);
-    EXPECT_MD_NEAR((md::linalg::norm<void, md::Backend::SIMD>(x)), expected,
+    EXPECT_MD_NEAR((md::linalg::norm(md::exec::simd, x)), expected,
                    1e-14);
 }
 
@@ -201,7 +203,7 @@ TEST(Norm, WiderOutputPreservesFloatCalculation) {
     md::tensor<double, md::extents<std::size_t, 2>> out{};
     static_cast<void>(md::linalg::norm<float>(x, out));
     EXPECT_MD_EQ(out, ref);
-    static_cast<void>(md::linalg::norm<float, md::Backend::SIMD>(x, out));
+    static_cast<void>(md::linalg::norm<float>(md::exec::simd, x, out));
     EXPECT_MD_EQ(out, ref);
 }
 
@@ -217,7 +219,7 @@ TEST(Norm, FloatBlockBoundaries) {
         const auto ref = md::sqrt(16777216. + (N - 1));
         const auto n = md::linalg::norm(x);
         return n > ref - .003 && n < ref + .003 &&
-               n == md::linalg::norm<void, md::Backend::SIMD>(x);
+               n == md::linalg::norm(md::exec::simd, x);
     };
     static_assert(check.template operator()<127>());
     static_assert(check.template operator()<128>());
@@ -231,7 +233,7 @@ TEST(Norm, LongFloatVectors) {
         const md::mdspan<const float, md::dims<1>> x(data.data(), n);
         static_assert(std::is_same_v<decltype(md::linalg::norm(x)), float>);
         EXPECT_MD_ALLCLOSE(md::linalg::norm(x), expected);
-        EXPECT_MD_ALLCLOSE((md::linalg::norm<void, md::Backend::SIMD>(x)),
+        EXPECT_MD_ALLCLOSE((md::linalg::norm(md::exec::simd, x)),
                            expected);
     };
     check(4096, 6.4f);
@@ -257,7 +259,7 @@ TEST(Norm, StridedVectorsWithOverlappingOutput) {
 
     // Writing the first result early would change the second vector.
     md::mdspan<float, md::dims<1>> out(data.data() + 1, 2);
-    static_cast<void>(md::linalg::norm<void, md::Backend::SIMD>(x, out));
+    static_cast<void>(md::linalg::norm(md::exec::simd, x, out));
     EXPECT_MD_ALLCLOSE(out(0), 25.6f);
     EXPECT_EQ(out(1), 256.f);
 }
@@ -280,7 +282,7 @@ TEST(Norm, FloatSpecialValues) {
     data.back() = -limits::infinity();
     EXPECT_EQ(md::linalg::norm(x), limits::infinity());
     data.front() = limits::quiet_NaN();
-    EXPECT_TRUE(std::isnan(md::linalg::norm<void, md::Backend::SIMD>(x)));
+    EXPECT_TRUE(std::isnan(md::linalg::norm(md::exec::simd, x)));
 }
 
 namespace {
@@ -309,8 +311,7 @@ TEST(Norm, ReadEachAccessorValueOnce) {
     std::size_t reads = 0;
     const md::mdspan<const float, E, L, ScaledReader> x(
         data.data(), L::mapping<E>{}, ScaledReader{&reads});
-    const auto n = md::linalg::norm<void, md::Backend::SIMD,
-                                    md::core::AliasMode::NO_ALIAS>(x);
+    const auto n = md::linalg::norm(md::exec::simd, x);
     EXPECT_EQ(n, 10.f);
     EXPECT_EQ(reads, data.size());
 }
@@ -325,7 +326,7 @@ TEST(Norm, TinySquaresPreserveNormalLengths) {
         const M m{{x, T{0}, 3 * x, 4 * x}};
         const auto y = md::linalg::norm(m);
         return md::linalg::norm(v) == x &&
-               md::linalg::norm<void, md::Backend::SIMD>(v) == x &&
+               md::linalg::norm(md::exec::simd, v) == x &&
                y(0) == x && y(1) == 5 * x;
     };
     static_assert(check(0x1p-70f) && check(0x1p-520));
@@ -354,5 +355,40 @@ TEST(Norm, TinySquaresPreserveNormalLengths) {
             data, L::mapping<E>{}, ScaledReader{&reads});
         EXPECT_EQ(md::linalg::norm(reader), 10 * x);
         EXPECT_EQ(reads, 2u);
+    });
+}
+
+TEST(Norm, ShortFastRowsRespectErrorBudgetAndOutputPolicy) {
+    using md::Accuracy;
+    using md::linalg::detail::use_direct_norm;
+    static_assert(use_direct_norm<Accuracy::FAST>(64));
+    static_assert(!use_direct_norm<Accuracy::FAST>(65));
+    static_assert(!use_direct_norm<Accuracy::BALANCED>(64));
+    static_assert(!use_direct_norm<Accuracy::ACCURATE>(64));
+
+    constexpr md::tensor<float, md::extents<std::size_t, 2>> v{{3, 4}};
+    static_assert(md::linalg::norm(md::exec::fast, v) == 5);
+    md_test::for_each_denormal_mode([] {
+        for (std::size_t n : {6, 7, 63, 64, 65}) {
+            SCOPED_TRACE(n);
+            std::vector<float> data(2 * n, 1.f);
+            data[0] = 4096.f;
+            const volatile float tiny = 0x1p-70f;
+            for (auto i = n; i < 2 * n; ++i)
+                data[i] = tiny;
+            const md::mdspan<const float, md::dims<2>> x(data.data(), 2, n);
+            md::tensor<float, md::extents<std::size_t, 2>> out{};
+            const auto check = [&](auto policy) {
+                const auto y = md::linalg::norm(policy, x, md::noalias(out));
+                EXPECT_EQ(y.data_handle(), out.data());
+                constexpr double eps = std::numeric_limits<float>::epsilon();
+                const auto ref = std::sqrt(16777216. + (n - 1));
+                EXPECT_NEAR(out(0), ref, 32 * eps * ref);
+                EXPECT_NEAR(out(1) * 0x1p70, std::sqrt(double(n)), 32 * eps);
+            };
+            check(md::exec::fast);
+            check(md::exec::balanced);
+            check(md::exec::accurate);
+        }
     });
 }

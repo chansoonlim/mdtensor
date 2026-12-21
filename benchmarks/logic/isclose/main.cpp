@@ -16,9 +16,9 @@ template <bool Tiny> struct Operation {
     static constexpr double relative = Tiny ? 0. : 1e-5;
     static constexpr double absolute = Tiny ? 0. : 1e-8;
 
-    template <md::Backend backend>
+    template <auto policy>
     static void apply(const auto &a, const auto &b, auto &out) {
-        static_cast<void>(md::isclose<backend>(a, b, relative, absolute, out));
+        static_cast<void>(md::isclose(policy, a, b, relative, absolute, out));
     }
 
     template <typename T> static bool reference(T a, T b) {

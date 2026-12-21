@@ -14,12 +14,13 @@
 
 namespace mdtensor {
 
-template <bool keepdims = false, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
-          axes_t... axes, typename out_t = std::nullopt_t,
+template <bool keepdims = false, core::policy_c P,
+          std::integral axes_t, axes_t... axes,
+          typename out_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-all(auto &&in, std::integer_sequence<axes_t, axes...> dims,
+all(P, auto &&in,
+    std::integer_sequence<axes_t, axes...> dims,
     out_t &&out = out_t{std::nullopt}, where_t &&where = where_t{std::nullopt})
     requires(core::ufunc_output_c<out_t, bool> &&
              core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
@@ -33,7 +34,7 @@ all(auto &&in, std::integer_sequence<axes_t, axes...> dims,
     static_cast<void>(core::broadcast_to(where_mds, in_mds.extents()));
 
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
         decltype(in_mds), decltype(where_mds)>;
     if constexpr (sizeof...(axes) == 0 && !keepdims &&
                   core::nullopt_t_c<out_t>) {
@@ -53,7 +54,7 @@ all(auto &&in, std::integer_sequence<axes_t, axes...> dims,
             core::forward_output<out_t>(out), dims,
             core::extents<std::uint8_t>{}, in_mds);
 
-        detail::logical_reduce<true, keepdims, backend, policy>(
+        detail::logical_reduce<true, keepdims, P::backend, policy>(
             dims, in_mds, out_md, where_mds,
             [](const auto &in_u, auto &out_u, const auto &where_u) {
                 const auto value = static_cast<value_t>(in_u);
@@ -63,17 +64,44 @@ all(auto &&in, std::integer_sequence<axes_t, axes...> dims,
     }
 }
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr bool all(core::arithmetic_tensor_c auto &&in,
-                                 where_t &&where = where_t{std::nullopt})
+template <core::policy_c P, typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr bool
+all(P execution, core::arithmetic_tensor_c auto &&in,
+    where_t &&where = where_t{std::nullopt})
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t>
 {
-    return all<false, backend, mode>(std::forward<decltype(in)>(in), axes<>{},
-                                     std::nullopt,
-                                     std::forward<decltype(where)>(where));
+    return mdtensor::all(
+        execution, std::forward<decltype(in)>(in), axes<>{},
+        std::nullopt, std::forward<where_t>(where));
+}
+
+template <bool keepdims = false, std::integral axes_t,
+          axes_t... axes, typename out_t = std::nullopt_t,
+          typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+all(auto &&in,
+    std::integer_sequence<axes_t, axes...> dims,
+    out_t &&out = out_t{std::nullopt}, where_t &&where = where_t{std::nullopt})
+    requires(core::ufunc_output_c<out_t, bool> &&
+             core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
+                                     out_t, where_t>)
+{
+    return mdtensor::all<keepdims>(
+        exec::accurate, std::forward<decltype(in)>(in), dims,
+        std::forward<out_t>(out), std::forward<where_t>(where));
+}
+
+template <typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr bool
+all(core::arithmetic_tensor_c auto &&in,
+    where_t &&where = where_t{std::nullopt})
+    requires core::reduction_shape_c<decltype(in), axes<>, false,
+                                     std::nullopt_t, where_t>
+{
+    return mdtensor::all(
+        exec::accurate, std::forward<decltype(in)>(in), axes<>{},
+        std::nullopt, std::forward<where_t>(where));
 }
 
 } // namespace mdtensor

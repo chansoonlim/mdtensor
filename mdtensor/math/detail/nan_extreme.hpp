@@ -75,7 +75,7 @@ template <bool maximum, bool ignore_nan, typename Calc>
 }
 
 template <bool maximum, bool ignore_nan, typename dtype, bool keepdims,
-          core::Backend backend, core::AliasMode mode, typename Axes,
+          core::Backend backend, typename Axes,
           typename out_t, typename initial_t, typename where_t>
 [[nodiscard]] constexpr auto
 reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
@@ -86,7 +86,7 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
     using calc_t = core::calc_type_t<dtype, decltype(values)>;
     constexpr bool seeded = !core::nullopt_t_c<initial_t>;
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
         decltype(values), decltype(mask),
         decltype(core::to_const_mdspan(initial))>;
 
@@ -127,7 +127,8 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
     const auto run = [&](const auto &values, const auto &mask,
                          const auto &initial) {
         if constexpr (preflight) {
-            auto ready = full_like<bool, setup>(result, false);
+            auto ready = mdtensor::full_like<bool>(
+                exec::accurate.on<setup>(), result, false);
             reduce_numeric<keepdims, backend, core::AliasMode::NO_ALIAS>(
                 [] {},
                 [](const auto &x, auto &seen, const auto &use) {
@@ -150,11 +151,13 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
                 reduce_numeric<keepdims, backend, policy>(
                     [&] {
                         if constexpr (seeded) {
-                            static_cast<void>(full<calc_t, setup, policy>(
-                                core::to_mdspan(acc).extents(), initial, acc));
+                            static_cast<void>(mdtensor::full<calc_t>(
+                                exec::accurate.on<setup>(),
+                                core::to_mdspan(acc).extents(), initial,
+                                mdtensor::with_alias_mode<policy>(acc)));
                         } else {
-                            fill<setup>(
-                                acc,
+                            mdtensor::fill(
+                                exec::accurate.on<setup>(), acc,
                                 extreme_identity<maximum, ignore_nan, calc_t>());
                         }
                     },
@@ -164,7 +167,8 @@ reduce_extreme(const auto &in, Axes axes, out_t &&out, const initial_t &initial,
                     },
                     axes, values, acc, mask);
             } else {
-                auto initialized = full_like<bool, setup>(acc, false);
+                auto initialized = mdtensor::full_like<bool>(
+                    exec::accurate.on<setup>(), acc, false);
                 reduce_numeric<keepdims, backend, policy>(
                     [] {},
                     [](const auto &x, auto &best, auto &ready, const auto &use) {

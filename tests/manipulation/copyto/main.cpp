@@ -93,6 +93,11 @@ concept can_copyto = requires(Dst &&dst, const Src &src, const Mask &mask) {
     md::copyto<D>(std::forward<Dst>(dst), src, mask);
 };
 
+template <class Dst, class Src>
+concept can_copy_with_policy = requires(Dst &&dst, const Src &src) {
+    md::copyto(md::exec::fast, std::forward<Dst>(dst), src);
+};
+
 constexpr bool singleton_source() {
     using S = md::extents<std::size_t, 1, 1, 3>;
     using D = md::extents<std::size_t, 3>;
@@ -122,6 +127,9 @@ TEST(CopytoShape, SourceOnlyLeadingSingletons) {
     static_assert(!can_copyto<void, Row &, Two>);
     static_assert(!can_copyto<void, Row &, Short>);
     static_assert(!can_copyto<void, Row &, Row, One>);
+    static_assert(can_copy_with_policy<Row &, One>);
+    static_assert(!can_copy_with_policy<Row &, Two>);
+    static_assert(!can_copy_with_policy<const Row &, One>);
     static_assert(singleton_source());
     EXPECT_TRUE(singleton_source());
 }
@@ -234,12 +242,12 @@ TEST(CopytoDtype, ValidateSelectedValuesBeforeWriting) {
     EXPECT_EQ(reads, 2);
     EXPECT_EQ(dst(1), 9.);
     reads = 0;
-    md::copyto<std::int8_t>(md::always_copy(dst), src, mask);
+    md::copyto<std::int8_t>(md::exec::fast, md::always_copy(dst), src, mask);
     EXPECT_EQ(reads, 3);
     EXPECT_EQ(dst(1), 9.);
     const md::mdspan<const double, E> direct(values);
 #ifdef MDTENSOR_USE_OPENMP
-    EXPECT_THROW((md::copyto<int, md::Backend::OPENMP>(dst, direct)),
+    EXPECT_THROW(md::copyto<int>(md::exec::openmp, dst, direct),
                  std::invalid_argument);
 #else
     EXPECT_THROW(md::copyto<int>(dst, direct), std::invalid_argument);

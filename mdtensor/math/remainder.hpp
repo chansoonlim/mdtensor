@@ -151,23 +151,37 @@ remainder_ufunc(const core::arithmetic_c auto &in1,
 } // namespace ufunc
 
 template <core::ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+          core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t,
+          core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
+    requires(!core::bool_c<dtype>) && core::ufunc_inputs_c<dtype, in1_t, in2_t>
+[[nodiscard]] constexpr auto
+remainder(P, const in1_t &in1, const in2_t &in2,
+          out_t &&out = out_t{std::nullopt},
+          const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+{
+    using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        [](auto &&...elems) { ufunc::remainder_ufunc<calc_t>(elems...); },
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <core::ufunc_dtype_c dtype = void,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t,
           core::arithmetic_tensor_c in1_t, core::arithmetic_tensor_c in2_t>
     requires(!core::bool_c<dtype>) && core::ufunc_inputs_c<dtype, in1_t, in2_t>
-                                  [[nodiscard]] constexpr auto
-                                  remainder(const in1_t &in1, const in2_t &in2,
-                                            out_t &&out = out_t{std::nullopt},
-                                            const where_t &where = std::nullopt)
-                requires core::ufunc_output_c<
-                    out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
+[[nodiscard]] constexpr auto
+remainder(const in1_t &in1, const in2_t &in2,
+          out_t &&out = out_t{std::nullopt},
+          const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<
+        out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
 {
-    using calc_t = detail::remainder_calc_t<dtype, in1_t, in2_t>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::remainder_ufunc<calc_t>(elems...); },
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::remainder<dtype>(exec::accurate, in1, in2,
+                                      std::forward<out_t>(out), where);
 }
 
 namespace operators {

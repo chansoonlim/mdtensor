@@ -19,7 +19,7 @@ template <bool tiny> struct Target {
     static constexpr auto suffix = tiny ? "/tiny" : "";
     static constexpr auto kernel(std::size_t) { return "kernel=lu"; }
 
-    template <typename T, md::Backend backend>
+    template <typename T, auto policy>
     static void run(benchmark::State &state) {
         const auto n = static_cast<std::size_t>(state.range(0));
         const T t = tiny ? std::numeric_limits<T>::min() : T{1};
@@ -32,7 +32,7 @@ template <bool tiny> struct Target {
                 a(i, i ^ 1u) = t;
         }
         const auto factor = [&] {
-            return md::linalg::lu<true, false, T, backend>(a, std::tie(pl, u));
+            return md::linalg::lu<true, false, T>(policy, a, std::tie(pl, u));
         };
         static_cast<void>(factor());
         // No pivoting required. The second Schur diagonal is 2t - t/2.

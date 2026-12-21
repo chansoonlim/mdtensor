@@ -12,9 +12,9 @@
 struct Operation {
     static constexpr std::equal_to<> reference{};
 
-    template <md::Backend backend>
+    template <auto policy>
     static void apply(const auto &a, const auto &b, auto &out) {
-        static_cast<void>(md::equal<backend>(a, b, out));
+        static_cast<void>(md::equal(policy, a, b, out));
     }
 };
 

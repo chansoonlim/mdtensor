@@ -380,16 +380,16 @@ TEST(SumDtype, FloatingOutputConvertsOnlyCompletedIntegerSums) {
 }
 
 #ifdef MDTENSOR_USE_OPENMP
-constexpr auto row_backend = md::Backend::OPENMP;
+constexpr auto row_policy = md::exec::openmp;
 #else
-constexpr auto row_backend = md::Backend::AUTO;
+constexpr auto row_policy = md::exec::accurate;
 #endif
 
 TEST(SumRows, BooleanCountsAndExplicitBooleanDtype) {
     constexpr Fixed<bool, 2, 3> x{{true, true, true, false, true, false}};
     constexpr Fixed<bool, 3> mask{{true, false, true}};
     constexpr auto counts =
-        md::sum<void, true, row_backend>(x, last, std::nullopt, 1, mask);
+        md::sum<void, true>(row_policy, x, last, std::nullopt, 1, mask);
     static_assert(
         std::is_same_v<typename decltype(counts)::value_type, std::intptr_t>);
     STATIC_ASSERT_MD_EQ(counts, (Fixed<std::intptr_t, 2, 1>{{3, 1}}));
@@ -404,14 +404,14 @@ TEST(SumRows, StagesOverlappingInputMaskAndBroadcastInitial) {
     auto out = md::submdspan(x, 2, md::full_extent);
     auto initial = md::submdspan(out, md::slice<0, 1>{});
     static_cast<void>(
-        md::sum<int, false, row_backend>(x, last, out, initial, out));
+        md::sum<int>(row_policy, x, last, out, initial, out));
     EXPECT_MD_EQ(out, (Fixed<int, 3>{{5, 10, 5}}));
 }
 
 TEST(SumRows, FloatingBatchesPreserveSlices) {
     constexpr Fixed<float, 1, 2, 2, 2> a{{1, 2, 3, 4, 5, 6, 7, 8}};
     constexpr auto sums =
-        md::sum<float, true, row_backend>(a, md::axes<1, 3>{});
+        md::sum<float, true>(row_policy, a, md::axes<1, 3>{});
     STATIC_ASSERT_MD_EQ(sums, (Fixed<float, 1, 1, 2, 1>{{14, 22}}));
 
     // The final row supplies a broadcast mask and a seed. Its first eight
@@ -428,10 +428,10 @@ TEST(SumRows, FloatingBatchesPreserveSlices) {
     auto out = md::submdspan(x, md::full_extent, 7, md::slice<0, 8>{});
     const auto mask = md::submdspan(x, 0, 7, md::full_extent);
     const auto seed = md::submdspan(mask, md::slice<0, 1>{});
-    const auto ref = md::sum<float, false, md::Backend::NATIVE>(
-        x, last, std::nullopt, seed, mask);
+    const auto ref = md::sum<float>(
+        md::exec::native, x, last, std::nullopt, seed, mask);
     static_cast<void>(
-        md::sum<float, false, row_backend>(x, last, out, seed, mask));
+        md::sum<float>(row_policy, x, last, out, seed, mask));
     for (int i = 0; i < 8; ++i)
         EXPECT_EQ(out(0, i), ref(0, i));
 }
@@ -452,15 +452,80 @@ TEST(SumRows, StridedInputAndEmptyReduction) {
 #ifdef MDTENSOR_USE_OPENMP
     // Reducing an empty axis still initializes every existing output.
     const auto fill =
-        md::sum<int, false, md::Backend::OPENMP>(empty, last, std::nullopt, 7);
+        md::sum<int>(md::exec::openmp, empty, last, std::nullopt, 7);
     EXPECT_EQ(fill(0), 7);
     EXPECT_EQ(fill(1), 7);
     const auto none = md::ones<int>(md::dims<2>{0, 4});
     const auto empty_rows =
-        md::sum<int, false, md::Backend::OPENMP>(none, last, std::nullopt, 7);
+        md::sum<int>(md::exec::openmp, none, last, std::nullopt, 7);
     EXPECT_EQ(empty_rows.size(), 0u);
 #endif
     EXPECT_MD_EQ(md::sum(pairs, last, std::nullopt, seeds, false), seeds);
+}
+
+TEST(SumRows, DensePoliciesCoverEveryVectorTail) {
+    // The signed dyadic terms and all partial sums are exactly representable
+    // in both dtypes. Check every tail at and around recursive split points.
+    const auto check = []<typename T>() {
+        for (int base : {0, 127, 255, 1023, 2047}) {
+            for (int n = base; n <= base + 32; ++n) {
+                SCOPED_TRACE(n);
+                auto x = md::ones<T>(md::dims<1>{n});
+                int units = 0;
+                for (int i = 0; i < n; ++i) {
+                    const int term = (17 * i + 1) % 64 - 31;
+                    x(i) = T(term) / T(32);
+                    units += term;
+                }
+                const T expected = T(units) / T(32);
+                EXPECT_EQ(md::sum(md::exec::accurate, x), expected);
+                EXPECT_EQ(md::sum(md::exec::balanced, x), expected);
+                EXPECT_EQ(md::sum(md::exec::fast, x), expected);
+            }
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
+
+TEST(SumRows, DensePolicyErrorBudgetAndOverflowRetry) {
+    // Each input is the same representable value, so n * double(x) is an
+    // independent exact reference for all of these binary32 samples.
+    const auto check = [](auto execution, double budget) {
+        for (int n : {127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 4096}) {
+            SCOPED_TRACE(n);
+            auto x = md::ones<float>(md::dims<2>{2, n});
+            for (int i = 0; i < n; ++i) {
+                x(0, i) = .1f;
+                x(1, i) = i % 2 == 0 ? .1f : -.1f;
+            }
+            const double scale = n * double(.1f);
+            const auto y = md::sum(execution, x, last);
+            const double tol =
+                scale * budget * std::numeric_limits<float>::epsilon();
+            EXPECT_NEAR(y(0), scale, tol);
+            EXPECT_NEAR(y(1), n % 2 * double(.1f), tol);
+            Fixed<float, 2> out{};
+            static_cast<void>(
+                md::sum(execution, x, last, md::always_copy(out)));
+            EXPECT_MD_EQ(y, out);
+        }
+
+        // A longer leaf adds the two maxima in the same lane before
+        // cancellation. Independent 128-element blocks each sum to zero.
+        Fixed<float, 256> edge{};
+        edge(0) = edge(128) = std::numeric_limits<float>::max();
+        edge(1) = edge(129) = -edge(0);
+        EXPECT_EQ(md::sum(execution, edge), 0.f);
+        edge(1) = edge(129) = 0;
+        EXPECT_EQ(md::sum(execution, edge),
+                  std::numeric_limits<float>::infinity());
+    };
+    md_test::for_each_denormal_mode([&] {
+        check(md::exec::accurate, 20.);
+        check(md::exec::balanced, 20.);
+        check(md::exec::fast, 32.);
+    });
 }
 
 TEST(SumRows, BackendsPreserveModularArithmetic) {
@@ -475,8 +540,8 @@ TEST(SumRows, BackendsPreserveModularArithmetic) {
     }
     const auto check = [&]<md::Backend backend>() {
         auto out = md::ones<std::int64_t>(md::dims<1>{rows});
-        static_cast<void>(
-            md::sum<std::int32_t, false, backend>(values, last, out, hi));
+        static_cast<void>(md::sum<std::int32_t>(
+            md::exec::accurate.on<backend>(), values, last, out, hi));
         for (std::size_t i = 0; i < rows; ++i) {
             EXPECT_EQ(out(i), lo + static_cast<std::int32_t>(cols + i - 1));
         }
@@ -496,7 +561,8 @@ TEST(SumRows, SkipLeadingSingletonsBeforeSplitting) {
     for (int i = 0; i < 512; ++i)
         src(0, 0, i, 0) = i;
     const auto check = [&]<md::Backend backend>() {
-        const auto sums = md::sum<void, true, backend>(src, md::axes<-1>{});
+        const auto sums = md::sum<void, true>(
+            md::exec::accurate.on<backend>(), src, md::axes<-1>{});
         static_assert(decltype(sums)::static_extent(0) == 1);
         static_assert(decltype(sums)::static_extent(3) == 1);
         for (int i = 0; i < 512; ++i) {
@@ -529,8 +595,8 @@ TEST(SumRows, ShortPrefixKeepsBroadcastSeedsAndMasks) {
             src(i, j, 63, 0) += 4 * i + j;
     }
     const auto check = [&]<md::Backend backend>() {
-        const auto out = md::sum<void, false, backend>(
-            src, md::axes<-1>{}, std::nullopt, seed, where);
+        const auto out = md::sum(md::exec::accurate.on<backend>(), src,
+                                 md::axes<-1>{}, std::nullopt, seed, where);
         static_assert(decltype(out)::static_extent(1) == 4);
         for (int i = 0; i < 2; ++i) {
             for (int j = 0; j < 4; ++j) {

@@ -71,7 +71,8 @@ class CompareTests(unittest.TestCase):
                     "mdtensor.omp_thread_limit", "mdtensor.omp_dynamic",
                     "mdtensor.omp_probe_team", "mdtensor.affinity",
                     "mdtensor.compiler", "mdtensor.flags", "mdtensor.shape",
-                    "mdtensor.layout", "mdtensor.cpu"):
+                    "mdtensor.layout", "mdtensor.cpu",
+                    "mdtensor.accuracy"):
             after = dict(before, context={**context, key: "4"})
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 check_conditions(before, after)

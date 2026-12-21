@@ -13,13 +13,23 @@
 
 namespace mdtensor {
 
-template <core::arithmetic value_t = double,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto ones(auto &&shape,
+template <core::arithmetic value_t = double, core::policy_c P,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones(P policy,
+                                  detail::creation_shape_c auto &&shape,
                                   out_t &&out = out_t{std::nullopt}) {
-    return full<value_t, backend>(std::forward<decltype(shape)>(shape),
-                                  value_t{1}, std::forward<decltype(out)>(out));
+    return mdtensor::full<value_t>(
+        policy, std::forward<decltype(shape)>(shape), value_t{1},
+        std::forward<out_t>(out));
+}
+
+template <core::arithmetic value_t = double,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones(detail::creation_shape_c auto &&shape,
+                                  out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::ones<value_t>(
+        exec::accurate, std::forward<decltype(shape)>(shape),
+        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor

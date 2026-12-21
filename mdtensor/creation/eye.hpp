@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "detail/arguments.hpp"
 #include "empty.hpp"
 
 namespace mdtensor {
@@ -25,6 +26,11 @@ inline constexpr bool is_eye_offset_v<std::integral_constant<T, K>> = true;
 
 template <typename T>
 concept eye_offset_c = is_eye_offset_v<std::remove_cvref_t<T>>;
+
+template <typename Shape>
+concept eye_shape_c = (core::integral_c<Shape> && !core::bool_c<Shape>) ||
+                      (core::extents_c<Shape> &&
+                       std::remove_cvref_t<Shape>::rank() >= 2);
 
 } // namespace detail
 namespace ufunc {
@@ -51,16 +57,11 @@ constexpr void eye_ufunc(auto &&out, core::integral_c auto k) {
 
 } // namespace ufunc
 
-template <core::arithmetic value_t = std::int8_t,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t, typename Shape,
-          detail::eye_offset_c Offset = int>
-[[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
-                                 out_t &&out = out_t{std::nullopt})
-    requires((core::integral_c<Shape> && !core::bool_c<Shape>) ||
-             (core::extents_c<Shape> &&
-              std::remove_cvref_t<Shape>::rank() >= 2))
-{
+template <core::arithmetic value_t = std::int8_t, core::policy_c P,
+          detail::creation_output_c out_t = std::nullopt_t,
+          detail::eye_shape_c Shape, detail::eye_offset_c Offset = int>
+[[nodiscard]] constexpr auto eye(P policy, Shape &&shape, const Offset k = 0,
+                                 out_t &&out = out_t{std::nullopt}) {
     using shape_t = std::remove_cvref_t<Shape>;
 
     if constexpr (core::extents_c<shape_t>) {
@@ -71,7 +72,7 @@ template <core::arithmetic value_t = std::int8_t,
 
         // Unary + unwraps a standard integer constant without narrowing.
         const auto offset = +k;
-        core::batch<backend>(
+        core::batch<P::backend>(
             [&](auto &&...elems) {
                 ufunc::eye_ufunc(std::forward<decltype(elems)>(elems)...,
                                  offset);
@@ -84,18 +85,36 @@ template <core::arithmetic value_t = std::int8_t,
     } else {
         // Only the inferred square may widen the caller's index type.
         const auto side = core::to_extents(shape);
-        return eye<value_t, backend>(core::compose_extents(side, side), k,
-                                     std::forward<out_t>(out));
+        return mdtensor::eye<value_t>(policy, core::compose_extents(side, side),
+                                      k, std::forward<out_t>(out));
     }
 }
 
 template <std::size_t N, core::arithmetic value_t = std::int8_t,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t, detail::eye_offset_c Offset = int>
+          core::policy_c P, detail::creation_output_c out_t = std::nullopt_t,
+          detail::eye_offset_c Offset = int>
+[[nodiscard]] constexpr auto eye(P policy, const Offset k = 0,
+                                 out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::eye<value_t>(policy, core::extents<std::size_t, N, N>{},
+                                  k, std::forward<out_t>(out));
+}
+
+template <core::arithmetic value_t = std::int8_t,
+          detail::creation_output_c out_t = std::nullopt_t,
+          detail::eye_shape_c Shape, detail::eye_offset_c Offset = int>
+[[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
+                                 out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::eye<value_t>(exec::accurate, std::forward<Shape>(shape),
+                                  k, std::forward<out_t>(out));
+}
+
+template <std::size_t N, core::arithmetic value_t = std::int8_t,
+          detail::creation_output_c out_t = std::nullopt_t,
+          detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
-    return eye<value_t, backend>(core::extents<std::size_t, N, N>{}, k,
-                                 std::forward<out_t>(out));
+    return mdtensor::eye<N, value_t>(exec::accurate, k,
+                                     std::forward<out_t>(out));
 }
 
 } // namespace mdtensor

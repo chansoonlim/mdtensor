@@ -87,6 +87,18 @@ c extents: (3, 2, 2)
 c: [[[3, 3], [3, 3]], [[3, 3], [3, 3]], [[3, 3], [3, 3]]]
 ```
 
+### 実行ポリシーと出力バッファ
+
+ポリシーを第 1 引数に渡すと、精度とバックエンドをコンパイル時に選択できます。省略時は `ACCURATE` と `AUTO` を使用します。次の例では、入力とは別の出力バッファを使用します。
+
+```cpp
+constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
+auto out = md::empty<double>(md::extents<std::size_t, 3, 2, 2>{});
+(void)md::add<double>(control, a, b, md::noalias(out));
+```
+
+出力バッファをそのまま渡すと、入力とのメモリの重なりを自動的に検査します。入力と重ならない場合にのみ `md::noalias(out)` を使用してください。`md::always_copy(out)` は入力の事前コピーを要求します。`solve` と `inv` では結果を読み取る前に有効性フラグを確認してください。`FAST` と `BALANCED` は数値誤差の補正にかける処理を制限するため、正則行列でも失敗することがあります。詳しくは [AGENTS.md](AGENTS.md) を参照してください。
+
 ---
 
 ## 実装済みの API 一覧

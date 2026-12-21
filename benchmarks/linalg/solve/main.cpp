@@ -22,6 +22,11 @@
 enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks, center };
 
 template <Case kind> struct Target {
+    // Compare all policies on shared well-conditioned controls. The other
+    // cases specifically exercise ACCURATE retries and may be rejected by
+    // bounded policies. Never time a rejection as a successful solve.
+    static constexpr bool compare_accuracy =
+        kind == Case::single || kind == Case::multi || kind == Case::dense;
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     static constexpr auto suffix = [] {
         switch (kind) {
@@ -55,19 +60,25 @@ template <Case kind> struct Target {
     static constexpr long double d = 0x1p-24L;
     static constexpr long double b_off = 0x1p-27L;
 
-    static constexpr auto kernel(std::size_t n) {
-        return n == 1 ? "kernel=diagonal" : "kernel=lu";
+    template <auto policy> static constexpr auto kernel(std::size_t n) {
+        return n == 1 && policy.accuracy == md::Accuracy::ACCURATE
+                   ? "kernel=diagonal"
+                   : "kernel=lu";
     }
 
-    template <typename T>
-    static void validate(const auto &a, const auto &b, const auto &x,
-                         std::size_t n, std::size_t k) {
+    template <typename T, md::Accuracy accuracy>
+    static void validate(benchmark::State &state, const auto &a, const auto &b,
+                         const auto &x, std::size_t n, std::size_t k) {
         // Compare each component with its analytic solution. The small
         // mixed-RHS components require a relative bound even near zero.
         constexpr bool inverse = kind == Case::tridiagonal;
         constexpr bool banded = inverse || kind == Case::center;
         constexpr auto epsilon = std::numeric_limits<T>::epsilon();
-        const auto tolerance = std::max(16.L, 2.L * n + 1) * epsilon;
+        constexpr int factor = accuracy == md::Accuracy::FAST       ? 16
+                               : accuracy == md::Accuracy::BALANCED ? 4
+                                                                    : 2;
+        const auto tolerance = std::max(16.L, factor * n + 1.L) * epsilon;
+        long double worst = 0;
         const auto residual_tolerance = banded ? 16.L * epsilon : tolerance;
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = 0; j < k; ++j) {
@@ -88,6 +99,7 @@ template <Case kind> struct Target {
                     if (i >= order(n))
                         expected = i == order(n) ? 3 : -3;
                     auto error = std::abs(3.L * value - expected);
+                    worst = std::max(worst, error);
                     // Long double has no wider substitution type. For 3TC
                     // check the forward error of Cx, since recovering x at
                     // the weak column amplifies roundoff by 32. Keep every
@@ -99,6 +111,14 @@ template <Case kind> struct Target {
                         throw std::runtime_error("solve forward check failed");
                 }
             }
+        }
+
+        // All three shared controls have ||X||_max = 1/3 except the
+        // 1-by-1 sparse zero control, where the exact result must be zero.
+        if constexpr (compare_accuracy) {
+            if (n == 1 && kind != Case::dense && worst != 0)
+                throw std::runtime_error("solve zero RHS mismatch");
+            state.counters["relative_max_error"] = static_cast<double>(worst);
         }
 
         // Keep setup quadratic. Check every RHS in the first, middle and
@@ -130,7 +150,7 @@ template <Case kind> struct Target {
         }
     }
 
-    template <typename T, md::Backend backend>
+    template <typename T, auto policy>
     static void run(benchmark::State &state) {
         const auto n = static_cast<std::size_t>(state.range(0));
         const auto k = kind == Case::single ? 1 : n;
@@ -189,11 +209,11 @@ template <Case kind> struct Target {
         }
 
         const auto solve = [&] {
-            return md::linalg::solve<void, backend>(a, b, x);
+            return md::linalg::solve(policy, a, b, x);
         };
         if (!solve().second)
             throw std::runtime_error("solve rejected a nonsingular system");
-        validate<T>(a, b, x, n, k);
+        validate<T, policy.accuracy>(state, a, b, x, n, k);
 
         benchmark::ClobberMemory();
         for (auto _ : state) {

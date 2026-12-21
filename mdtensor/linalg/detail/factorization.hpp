@@ -98,6 +98,72 @@ using factorization_type_t =
     std::conditional_t<core::integral_c<core::calc_type_t<dtype, Ts...>>,
                        double, core::calc_type_t<dtype, Ts...>>;
 
+// Validate the source before instantiating the eager view conversion.
+template <typename T>
+concept factor_view_source_c =
+    (core::mdspan_c<T> &&
+     std::constructible_from<std::remove_cvref_t<T>, T &>) ||
+    requires(T &x) {
+        { x.to_mdspan() } -> core::mdspan_c;
+    };
+
+template <typename T>
+concept factor_input_c = !core::alias_output_c<T> && factor_view_source_c<T>;
+
+// Validate lifetime before forming the view. Keep accepting lvalue
+// adapters with a to_mdspan() member as well as tagged destinations.
+template <typename Out, typename Calc, typename Shape>
+concept factor_output_c =
+    core::nullopt_t_c<Out> ||
+    (core::detail::borrowed_source<Out &&> &&
+     (core::arithmetic_c<Out> || factor_view_source_c<Out>) &&
+     core::ufunc_assignable_c<core::output_view_t<Out>, Calc> &&
+     !core::is_always_different_extents<
+         typename core::output_view_t<Out>::extents_type, Shape>());
+
+template <typename D, typename A, typename Out>
+concept square_call_c =
+    core::ufunc_dtype_c<D> && square_matrix_c<A> &&
+    factor_output_c<Out, factorization_type_t<D, A>,
+                    typename std::remove_cvref_t<A>::extents_type> &&
+    (core::nullopt_t_c<Out> ||
+     square_matrix_c<core::output_view_t<Out>, trailing_axis_t<A, 2>,
+                     trailing_axis_t<A, 1>>);
+
+// A and B contribute independent batch axes. Only the trailing vector
+// or matrix of B determines the shape of each solution.
+template <typename D, typename A, typename B, typename Out>
+[[nodiscard]] consteval bool solve_output_matches() {
+    using AE = typename std::remove_cvref_t<A>::extents_type;
+    using BE = typename std::remove_cvref_t<B>::extents_type;
+    constexpr auto rhs = rhs_rank_v<B>;
+    using left = core::slice_extents_from_left_t<AE::rank() - 2, AE>;
+    using right = core::slice_extents_from_left_t<BE::rank() - rhs, BE>;
+    if constexpr (core::always_cannot_broadcast_extents<left, right>()) {
+        return false;
+    } else if constexpr (core::nullopt_t_c<Out>) {
+        return true;
+    } else {
+        using block = core::slice_extents_from_right_t<rhs, BE>;
+        using shape = decltype(core::compose_extents(
+            core::broadcast_extents(left{}, right{}), block{}));
+        if constexpr (!factor_output_c<Out, factorization_type_t<D, A, B>,
+                                       shape>) {
+            return false;
+        } else {
+            // B can have a dynamic row count even when A fixes the order.
+            using X = core::output_view_t<Out>;
+            return square_matrix_c<A, trailing_axis_t<B, rhs>,
+                                   trailing_axis_t<X, rhs>>;
+        }
+    }
+}
+
+template <typename D, typename A, typename B, typename Out>
+concept solve_call_c =
+    core::ufunc_dtype_c<D> && solve_inputs_c<A, B> &&
+    solve_output_matches<D, A, B, Out>();
+
 template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
 }

@@ -1004,14 +1004,14 @@ TEST(Contraction, ModularProductsAndSums) {
 }
 
 TEST(Norm, SimdSupportsStridesEmptyAxesAndOverlap) {
-    constexpr auto simd = md::Backend::SIMD;
+    constexpr auto simd = md::exec::simd;
     Fixed<double, 2, 2> a{{3., 0., 4., 5.}};
-    EXPECT_MD_EQ((la::norm<void, simd>(md::transpose(a))), 5.);
+    EXPECT_MD_EQ((la::norm(simd, md::transpose(a))), 5.);
     const auto empty = md::full(md::dims<2>{2, 0}, 0.);
-    EXPECT_MD_EQ((la::norm<void, simd>(empty)), 0.);
+    EXPECT_MD_EQ((la::norm(simd, empty)), 0.);
     auto dst = md::submdspan(a, 1, md::full_extent);
     const auto expected = la::norm(a);
-    static_cast<void>(la::norm<void, simd>(a, dst));
+    static_cast<void>(la::norm(simd, a, dst));
     EXPECT_MD_NEAR(dst, expected, 1e-14);
 }
 } // namespace

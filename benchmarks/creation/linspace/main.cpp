@@ -15,7 +15,7 @@ struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     static constexpr auto kernel(std::size_t) { return "kernel=linspace"; }
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -24,8 +24,8 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::linspace<0, dtype, backend>(
-                out.extents(), dtype{0}, dtype{1}, true, out));
+            static_cast<void>(md::linspace<0, dtype>(
+                policy, out.extents(), dtype{0}, dtype{1}, true, out));
             benchmark::ClobberMemory();
         }
 

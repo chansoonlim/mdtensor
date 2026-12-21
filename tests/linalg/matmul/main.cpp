@@ -255,7 +255,8 @@ TEST(Matmul, StridedRightOperandOverlapsOutputAcrossRows) {
             for (int j = 0; j < columns; ++j)
                 b(i, j) = i - j;
         }
-        const auto c = md::linalg::matmul<void, backend>(a, b, b);
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        const auto c = md::linalg::matmul(exec, a, b, b);
         EXPECT_EQ(c.data_handle(), b.data_handle());
         for (int i = 0; i < n; ++i) {
             for (int j = 0; j < columns; ++j) {
@@ -276,7 +277,8 @@ TEST(Matmul, DynamicOwnerOutputAcrossBackends) {
     const auto b = md::ones<int>(md::dims<2>{32, 32});
     const auto check = [&]<md::Backend backend>() {
         auto out = md::zeros<int>(md::dims<2>{32, 32});
-        const auto result = md::linalg::matmul<void, backend>(a, b, out);
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        const auto result = md::linalg::matmul(exec, a, b, out);
         static_assert(std::remove_cvref_t<decltype(result)>::rank() == 2);
         EXPECT_EQ(result.data_handle(), out.data());
         for (int i = 0; i < 32; ++i) {
@@ -324,7 +326,8 @@ TEST(Matmul, SingletonBatchesSplitOnceAfterAliasStaging) {
             for (int j = 0; j < n; ++j)
                 b(0, i, j) = j ? 1 : i;
         }
-        static_cast<void>(md::linalg::matmul<void, backend>(a, b, b));
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        static_cast<void>(md::linalg::matmul(exec, a, b, b));
         for (int i = 0; i < n; ++i) {
             EXPECT_EQ(b(0, i, 0), n * (n - 1) / 2);
             EXPECT_EQ(b(0, i, n - 1), n);
@@ -373,7 +376,8 @@ TEST(Matmul, ShortBatchPrefixCanIncludeRows) {
     for (int j = 0; j < 4; ++j)
         b(j, 0, 0) = j;
     const auto check = [&]<md::Backend backend>() {
-        const auto result = md::linalg::matmul<void, backend>(a, b);
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        const auto result = md::linalg::matmul(exec, a, b);
         for (int i = 0; i < 2; ++i) {
             for (int j = 0; j < 4; ++j) {
                 EXPECT_EQ(result(i, j, 0, 0), 63 + j);

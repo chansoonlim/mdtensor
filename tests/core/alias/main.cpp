@@ -287,10 +287,10 @@ TEST(CoreAlias, FillSnapshotsScalarBeforeWriting) {
 TEST(CoreAlias, ParallelFillWithScalarInDestination) {
     auto dst = md::ones<double>(4096);
     dst(0) = 2;
-    md::fill<Backend::OPENMP>(dst, dst(0));
+    md::fill(md::exec::openmp, dst, dst(0));
     EXPECT_MD_EQ(dst, 2.0);
     dst(0) = 3;
-    md::fill<Backend::OPENMP>(md::always_copy(dst), dst(0));
+    md::fill(md::exec::openmp, md::always_copy(dst), dst(0));
     EXPECT_MD_EQ(dst, 3.0);
 }
 #endif

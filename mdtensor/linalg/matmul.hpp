@@ -104,14 +104,14 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto matmul(auto &&in1, auto &&in2,
+[[nodiscard]] constexpr auto matmul(P exec, auto &&in1, auto &&in2,
                                     out_t &&out = out_t{std::nullopt})
     requires detail::product_inputs_c<detail::product_kind::matmul, dtype,
                                       decltype(in1), decltype(in2), out_t>
 {
+    constexpr auto backend = P::backend;
     const auto in1_mds =
         core::to_const_mdspan(std::forward<decltype(in1)>(in1));
     const auto in2_mds =
@@ -121,16 +121,16 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     constexpr bool is_in2_mds_1d = (decltype(in2_mds)::rank() == 1);
 
     if constexpr (is_in1_mds_1d && is_in2_mds_1d) {
-        return dot<dtype, backend, mode>(in1_mds, in2_mds,
-                                         std::forward<out_t>(out));
+        return mdtensor::linalg::dot<dtype>(
+            exec, in1_mds, in2_mds, std::forward<out_t>(out));
 
     } else if constexpr (is_in1_mds_1d && !is_in2_mds_1d) {
-        return vecmat<dtype, backend, mode>(in1_mds, in2_mds,
-                                            std::forward<decltype(out)>(out));
+        return mdtensor::linalg::vecmat<dtype>(
+            exec, in1_mds, in2_mds, std::forward<out_t>(out));
 
     } else if constexpr (!is_in1_mds_1d && is_in2_mds_1d) {
-        return matvec<dtype, backend, mode>(in1_mds, in2_mds,
-                                            std::forward<decltype(out)>(out));
+        return mdtensor::linalg::matvec<dtype>(
+            exec, in1_mds, in2_mds, std::forward<out_t>(out));
 
     } else {
         using calc_t =
@@ -152,7 +152,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             core::forward_output<out_t>(out), std::index_sequence<2, 2>{},
             uout_exts, in1_mds, in2_mds);
 
-        constexpr auto policy = core::alias_mode_v<out_t, mode>;
+        constexpr auto policy = core::alias_mode_v<out_t>;
         constexpr std::index_sequence<2, 2, 2> ranks{};
         const auto product = [](const auto &a, const auto &b, const auto &dst) {
             ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
@@ -206,6 +206,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         return out_md;
     }
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto matmul(auto &&in1, auto &&in2,
+                                    out_t &&out = out_t{std::nullopt})
+    requires detail::product_inputs_c<detail::product_kind::matmul, dtype,
+                                      decltype(in1), decltype(in2), out_t>
+{
+    return mdtensor::linalg::matmul<dtype>(
+        exec::accurate, std::forward<decltype(in1)>(in1),
+        std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

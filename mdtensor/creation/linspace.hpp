@@ -15,6 +15,7 @@
 #include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
 #include "../math/detail/tiny_ratio.hpp"
+#include "detail/arguments.hpp"
 #include "detail/sequence.hpp"
 
 namespace mdtensor {
@@ -169,10 +170,11 @@ constexpr void with_linspace_samples(F first, F last, Index num, bool endpoint,
 
 } // namespace detail
 
-template <std::int64_t axis = 0, typename dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto linspace(auto &&shape, auto &&start, auto &&stop,
+template <std::int64_t axis = 0, core::ufunc_dtype_c dtype = void,
+          core::policy_c P, detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(P, detail::creation_shape_c auto &&shape,
+                                      detail::creation_source_c auto &&start,
+                                      detail::creation_source_c auto &&stop,
                                       const bool endpoint = true,
                                       out_t &&out = out_t{std::nullopt}) {
     const auto exts = core::to_extents(std::forward<decltype(shape)>(shape));
@@ -284,7 +286,7 @@ template <std::int64_t axis = 0, typename dtype = void,
         }
 
         constexpr auto policy = core::alias_mode_v<out_t>;
-        core::batch<backend, policy>(
+        core::batch<P::backend, policy>(
             [=](auto a, auto b, const auto &line) {
                 with_samples(a, b, line, [&](auto sample) {
                     using line_t = std::remove_cvref_t<decltype(line)>;
@@ -304,16 +306,43 @@ template <std::int64_t axis = 0, typename dtype = void,
     return out_md;
 }
 
-template <std::size_t num, std::int64_t axis = 0, typename dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto linspace(auto &&start, auto &&stop,
+template <std::size_t num, std::int64_t axis = 0,
+          core::ufunc_dtype_c dtype = void, core::policy_c P,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(P policy,
+                                      detail::creation_source_c auto &&start,
+                                      detail::creation_source_c auto &&stop,
                                       const bool endpoint = true,
                                       out_t &&out = out_t{std::nullopt}) {
-    return linspace<axis, dtype, backend>(
-        core::extents<std::size_t, num>{}, std::forward<decltype(start)>(start),
-        std::forward<decltype(stop)>(stop), endpoint,
-        std::forward<decltype(out)>(out));
+    return mdtensor::linspace<axis, dtype>(
+        policy, core::extents<std::size_t, num>{},
+        std::forward<decltype(start)>(start),
+        std::forward<decltype(stop)>(stop), endpoint, std::forward<out_t>(out));
+}
+
+template <std::int64_t axis = 0, core::ufunc_dtype_c dtype = void,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(detail::creation_shape_c auto &&shape,
+                                      detail::creation_source_c auto &&start,
+                                      detail::creation_source_c auto &&stop,
+                                      const bool endpoint = true,
+                                      out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::linspace<axis, dtype>(
+        exec::accurate, std::forward<decltype(shape)>(shape),
+        std::forward<decltype(start)>(start),
+        std::forward<decltype(stop)>(stop), endpoint, std::forward<out_t>(out));
+}
+
+template <std::size_t num, std::int64_t axis = 0,
+          core::ufunc_dtype_c dtype = void,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto linspace(detail::creation_source_c auto &&start,
+                                      detail::creation_source_c auto &&stop,
+                                      const bool endpoint = true,
+                                      out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::linspace<num, axis, dtype>(
+        exec::accurate, std::forward<decltype(start)>(start),
+        std::forward<decltype(stop)>(stop), endpoint, std::forward<out_t>(out));
 }
 
 } // namespace mdtensor

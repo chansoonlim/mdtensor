@@ -35,7 +35,38 @@ constexpr auto rows = md::sum(x, md::axes<-1>{});
 static_assert(decltype(rows)::static_extent(0) == 2);
 static_assert(rows(0) == 6 && rows(1) == 15);
 static_assert(md::sum(x, 1) == 22);  // Sum all elements with initial value 1.
+constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
+static_assert(md::sum(control, x, 1) == 22);
+static_assert(md::sum(md::exec::balanced, x, md::axes<-1>{})(1) == 15);
 ```
+
+### Execution policy and output storage
+
+Use the first function argument to select a compile-time [Policy](mdtensor/core/base/type/type.hpp). The default is `md::Policy<md::Accuracy::ACCURATE, md::Backend::AUTO>{}`, also named `md::exec::accurate`. Type, static size, axis and shape options stay with the operation. These examples assume `out` and `x` are writable, live destinations with suitable shapes and types.
+
+```cpp
+constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
+auto rows = md::sum<double, true>(md::exec::balanced, a, md::axes<-1>{});
+(void)md::add(control, a, b, md::noalias(out));
+auto [solution, valid] = md::linalg::solve<double>(control, A, rhs, x);
+```
+
+- **Migration** — Replace public backend and alias template arguments with a leading policy and a tag on the destination. For example, replace `md::add<double, md::Backend::SIMD, md::AliasMode::NO_ALIAS>(a, b, out)` with `md::add<double>(md::exec::simd, a, b, md::noalias(out))`. This development-branch change removes the old explicit selectors. Keep ordinary calls and the separate low-level `core::batch` and `core::reduce` interfaces. Operators use the default policy.
+- **Dispatch** — `md::exec::native`, `md::exec::simd` and, in OpenMP builds, `md::exec::openmp` select a backend with ACCURATE. Use `.with_accuracy<md::Accuracy::FAST>()` to change only accuracy. Backend selection depends on the operation, layout, shape and build. Constant evaluation uses a C++20 path. Fixed-order APIs such as random generation retain their existing signatures. Keep one implementation when an operation has no useful numerical alternative.
+- **Aliasing** — A bare destination uses AUTO. Use `md::noalias(out)` only when the destination is disjoint from inputs, including masks and seeds. Use `md::always_copy(out)` for input snapshots, or `md::with_alias_mode<Mode>(out)` in generic code. The tag borrows storage. Passing the bare destination again restores AUTO. In an LU tuple, keep automatic protection for untagged buffers. A shared input snapshot satisfies ALWAYS_COPY. Reject conflicting explicit tags. See [alias tests](tests/linalg/alias/main.cpp).
+- **Implementation** — Constrain the policy-first overload with `core::policy_c`. Forward ordinary calls to the same implementation with `exec::accurate`. Preserve value categories and constrain both entry points before conversion. Reject misplaced policies, output tags used as tolerances and temporary output owners. Keep alias handling at the destination boundary. Pass compile-time choices to the relevant kernels without runtime flags or type erasure. See [cross-operation checks](tests/contracts/policy.cpp).
+
+### Numerical choices
+
+FAST, BALANCED and ACCURATE select algorithms independently of compiler fast-math flags. The default edge-case contracts below describe ACCURATE. All modes retain shape checks, result types, masks, checked conversions and destination lifetimes. Test the numerical error and latency separately.
+
+| Operation | Policy-dependent behavior | Evidence |
+|---|---|---|
+| `linalg::solve`, `linalg::inv` | ACCURATE uses the adaptive solver. FAST uses row scaling and pivoted LU in the calculation type. BALANCED widens float work to double and allows one residual correction per column. Both bounded variants screen range, pivot growth and rank, then check the rounded solution against the input equations. | [Analytic systems and failure masks](tests/stability/policy.cpp) |
+| `linalg::norm` | FAST can accumulate squares directly for a direct binary32 or binary64 calculation of length 1–64 when subnormal protection is unnecessary. Other cases retain the pairwise path. Short vectors avoid reduction setup at the cost of a different rounding order. | [Norm tests](tests/linalg/norm/main.cpp) |
+| `sum` | For eligible runtime contiguous runs, FAST uses 1024-term leaves with 32 partial sums, BALANCED uses 256 with 16, and ACCURATE uses 128 with 8. Larger leaves reduce splitting and expose independent additions. Keep the default tree for constant evaluation, masks, seeds, conversions, custom reads and protected tiny terms. Retry the default order for a nonfinite candidate. Check cancellation relative to the sum of absolute inputs. | [Reduction error bounds](tests/math/sum/main.cpp) |
+
+For FAST and BALANCED solves, check the returned flag or each batch mask **before using the result**. A false flag can indicate a nonsingular system outside the working range. A caller with a larger latency budget can retry with ACCURATE using the original inputs. Save them first if the destination overlaps them. In working precision, the bounded path excludes subnormal inputs and limits nonzero scaled coefficients and right-hand sides to magnitudes in [1/L, L], with L = 2^32 for float or 2^256 for double. Nonzero candidates must lie within [1/L², L²] in magnitude and strictly below the largest finite result magnitude. The row residual check uses `abs(b - A x) <= k * n * epsilon * (abs(b) + abs(A) abs(x))` componentwise, with k = 16 for FAST and 4 for BALANCED, n the order and epsilon the calculation type's machine epsilon. This is a working-precision backward-error check. Conditioning also affects the forward error.
 
 ## Public API contracts and NumPy differences
 
@@ -50,7 +81,7 @@ Here `md` stands for `mdtensor`. Compare equivalent operations with matching inp
 | `md::eye(n, k)` | Build a square matrix with diagonal offset `k`, as in `np.eye(n, k=k, dtype=np.int8)` for the default element type. Use extents for a rectangular matrix to preserve the meaning of the second argument. | [Eye.OffsetRangeOnSignedAndUnsignedShapes](tests/creation/eye/main.cpp) |
 | `md::linspace<N>(lo, hi)`, `md::linspace(n, lo, hi)` | Pass NumPy's sample count as a template argument to retain a static extent, or pass it first at runtime. Explicit integer results use floor after floating-point interpolation. | [Static and runtime samples](tests/creation/linspace/main.cpp) |
 | `md::sign(x)` for integers | The default `std::int8_t` result covers all three signs. NumPy retains the input integer dtype. mdtensor also accepts `bool` and returns `std::int8_t` where NumPy 2.3.5 rejects Boolean input. Preserve explicit `sign<void>` and `sign<T>` choices. | [Sign.PreservesIntegralDefaultsAndExplicitDtypes](tests/math/sign/main.cpp) |
-| `md::linalg::norm(x)` | Require rank ≥ 1. Dependent `requires` checks must reject an unwritable, short-lived or insufficiently precise output, a wrong rank or an incompatible static extent. Validate dynamic lengths before writing. Compute `np.linalg.norm(x, axis=-1)` so the leading axes remain batch axes. Sum squares pairwise in the calculation type. Use `norm<double>` to widen float products. An output buffer alone does not widen them. | [Norm.RequireLastAxis, Norm.CheckOutputConstraints, Norm.ValidateDynamicOutputBeforeWriting, Norm.ReduceOnlyLastAxis and Norm.LongFloatVectors](tests/linalg/norm/main.cpp) |
+| `md::linalg::norm(x)` | Require rank ≥ 1. Dependent `requires` checks must reject an unwritable, short-lived or insufficiently precise output, a wrong rank or an incompatible static extent. Validate dynamic lengths before writing. Compute `np.linalg.norm(x, axis=-1)` so the leading axes remain batch axes. By default, sum squares pairwise in the calculation type. Use `norm<double>` to widen float products. An output buffer alone does not widen them. | [Norm.RequireLastAxis, Norm.CheckOutputConstraints, Norm.ValidateDynamicOutputBeforeWriting, Norm.ReduceOnlyLastAxis and Norm.LongFloatVectors](tests/linalg/norm/main.cpp) |
 | `md::dot<int>(2.9, 3.9)` | The explicit C++ computation type determines the operands before multiplication. Truncating each operand toward zero gives 6. A wider output buffer only changes storage. NumPy requires the exact result dtype for `dot` output. | [ElementwiseDtype.DotKeepsItsOwnComputationType](tests/core/elementwise_dtype/main.cpp), [Contraction.DotWiderOutputOnlyChangesStorage](tests/linalg/contracts/main.cpp) |
 | `md::matmul(a, b, out)` | The operands determine the result shape, so the same static shape checks apply with and without `out`. NumPy can expand a batch to fit a larger output. | [Contraction.MatmulOutputCannotExpandTheInputBatch](tests/linalg/contracts/main.cpp) |
 | `md::linalg::solve(a, b)` | A vector right-hand side has rank one. For a matrix, the penultimate dimension counts rows. Reject invalid shapes before writing. Return the solution with a validity flag or batch mask so callers can handle numerical failure separately for each system. | [FactorizationShape.RejectBeforeWriting](tests/linalg/contracts/main.cpp), [Solve.RejectsUnrepresentableSolutionsPerBatch](tests/linalg/solve/main.cpp) |
@@ -144,23 +175,33 @@ For `solve` and `inv`, test individual headers in [solve/header.cpp](tests/linal
 
 Normal inputs can still produce subnormal intermediates. In binary64 solves classify each equilibrated RHS before substitution. Use extra exponent range only when needed. Without it, keep binary lifts and downward shifts local to the dependent rows. Preserve small terms across cancellation in mixed columns. Leave ordinary solves free of reference calculations and test-only dependencies. See [the mode tests](tests/stability/main.cpp).
 
-Run `bash tests/stability/run.sh /path/to/mdspan/include 20000 317` to replay a sample count and seed. [The reference](tests/stability/reference.hpp) runs in a separate translation unit without relaxed arithmetic or LTO. For well-conditioned dyadic systems it checks known solutions, componentwise backward errors and both inverse products in rescaled units. Treat nonfinite successes and unexpected rejections as failures. The test tolerances apply only to this domain. On x86-64 the runner exercises all four DAZ/FTZ combinations and, where supported, emulates binary64 long double in the kernel only. The NumPy job varies the seed and runs a larger sample on weekly and manual runs.
+Run `bash tests/stability/run.sh /path/to/mdspan/include 20000 317` to replay a sample count and seed. [The reference](tests/stability/reference.hpp) runs in a separate translation unit without relaxed arithmetic or LTO. For well-conditioned dyadic systems it checks known solutions, componentwise backward errors and both inverse products in rescaled units. Compare ordinary, FAST and BALANCED calls against this independent reference on the same unscaled systems. Exercise extreme exponents on ACCURATE and verify deliberate range rejections in [the bounded solver tests](tests/stability/policy.cpp). Treat nonfinite successes and unexpected rejections as failures. The test tolerances apply only to this domain. On x86-64 the runner exercises all four DAZ/FTZ combinations and, where supported, emulates binary64 long double in the kernel only. The NumPy job varies the seed and runs a larger sample on weekly and manual runs.
 
 Run commands from the repository root. Use `bazelisk` in place of `bazel` in the [development container](.devcontainer/dockerfile). Replace the example targets with those for the operation you changed.
 
 ```sh
 bazel test //tests/math/add:main //tests/math/sum:main
 bazel test //tests/linalg/solve:all //tests/linalg/inv:main
-bazel test //tests/contracts:main //tests/stability:main
+bazel test //tests/contracts:{main,policy} //tests/stability:{main,policy}
 bazel test -c opt //tests/math/sum:main
 bazel run -c opt //benchmarks/math/add:main
 ```
+
+Compare policies on the same validated inputs, for example with
+
+```sh
+bazelisk run -c opt //benchmarks/linalg/solve:main -- \
+    --strict --dtype=ps --accuracy=all --backend=auto \
+    --benchmark_filter=/single_rhs/ --benchmark_repetitions=7
+```
+
+The default `--accuracy=accurate` preserves the former benchmark names. Select `fast`, `balanced` or `all` for float32 (`ps`) and float64 (`pd`) in `solve`, `inv`, `norm` and floating row sums. Compare `solve` on `single_rhs`, `multi_rhs` and `dense_control`. Reserve precision-retry cases for ACCURATE. An unsupported selection or a rejected system cannot establish a speedup. Inspect `mdtensor.accuracy` and each row's `relative_max_error` (solve), `max_identity_error` (both inverse products) or `relative_error` (sum and norm). Keep reference work outside the timed loop. Compare revisions at the same accuracy and backend.
 
 Use `bazel run -c opt //benchmarks/linalg/solve:main -- --dtype=ps --backend=all` to compare one and multiple right-hand sides with sparse solutions, a dense control and a tridiagonal system with the identity as RHS. Exercise `mixed_rhs`, `scaled_columns`, `independent_blocks` and `scaled_center` at orders 8–64. At order 64 the last case rescales the middle column of a 62-row tridiagonal block by 1/32 with diagonal 2 + 1/512. Check every original equation. Compare the long double center component in scaled coordinates to account for column conditioning. A mixed-RHS diagonal can exceed one slightly, so check the analytic component and local residual. Each case times one system. The kernel label describes its primary factorization. Count allocations and precision retries separately from timing. Keep the static 18-by-18 regression within the normal compiler evaluation limits.
 
 Validate [solve benchmarks](benchmarks/linalg/solve/main.cpp) before timing. For the dense and sparse controls, check every known solution component with a tolerance scaled by order and dtype. Check normalized residuals on all rows for a single RHS and on the first, middle and last rows for multiple RHS columns. For the tridiagonal inverse, check every equation with a local scale and an allowance for subnormal rounding. The [CI checks](.github/ci/benchmark_backends.sh) cover float32 tails at order 64 and the float64 dense control at orders 127–129.
 
-Use `bazel run -c opt //benchmarks/linalg/matmul:main -- --dtype=ps --backend=all` to compare square products on both sides of the OpenMP cutoffs. The default sizes include 31, 32, 33, 101, 102 and 128. Specifying a range option replaces the added sizes. Use `bazel run -c opt //benchmarks/math/sum:main -- --dtype=i32 --backend=all` for integer row sums. Compare the ordinary, `singleton` and `batch_2x4` cases at the same thread count. The last case processes eight batches. Compare equal workloads when measuring speedups. Read the requested backend from the name and the runtime choice from `selected`. For `norm`, `kernel=pairwise` describes the summation algorithm. Check compiler vectorization reports or generated instructions to establish SIMD use.
+Use `bazel run -c opt //benchmarks/linalg/matmul:main -- --dtype=ps --backend=all` to compare square products on both sides of the OpenMP cutoffs. The default sizes include 31, 32, 33, 101, 102 and 128. Specifying a range option replaces the added sizes. Use `bazel run -c opt //benchmarks/math/sum:main -- --dtype=i32 --backend=all` for integer row sums. Compare the ordinary, `singleton` and `batch_2x4` cases at the same thread count. The last case processes eight batches. Compare equal workloads when measuring speedups. Read the requested backend from the name and the runtime choice from `selected`. For `norm`, check the algorithm label on both sides of the FAST length cutoff. Check compiler vectorization reports or generated instructions to establish SIMD use.
 
 Compare ordinary and `/tiny` inputs in [norm](benchmarks/linalg/norm/main.cpp) and [LU](benchmarks/linalg/lu/main.cpp). Validate before timing, using the analytic vector length without squaring and the known triangular factors of independent two-by-two systems. Include odd sizes to check the tail. Run `bazelisk test -c opt //tests/core/alias:allocations` on GCC/Linux x86-64 to count C++ allocations without timing instrumentation. Check that scalar broadcasting requires no heap copy and fresh results allocate only their own buffer.
 

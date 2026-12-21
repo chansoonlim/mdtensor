@@ -14,6 +14,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -32,6 +33,74 @@ using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
 using Vector = md::tensor<double, md::extents<std::size_t, 2>>;
 using Shape = md::extents<std::size_t, 2, 1, 1>;
 using Batch = md::mdspan<double, Shape>;
+
+// Invalid destinations should be rejected by overload resolution, before
+// the numerical kernel or a tuple of output views is instantiated.
+template <class Out>
+concept can_solve_into = requires(const Matrix &a, const Vector &b, Out &&out) {
+    md::linalg::solve(md::exec::fast, a, b, std::forward<Out>(out));
+};
+template <class Out>
+concept can_invert_into = requires(const Matrix &a, Out &&out) {
+    md::linalg::inv(a, std::forward<Out>(out));
+};
+template <class Out>
+concept can_cholesky_into = requires(const Matrix &a, Out &&out) {
+    md::linalg::cholesky(md::exec::native, a, false, std::forward<Out>(out));
+};
+template <class Out>
+concept can_lu_into = requires(const Matrix &a, Out &&out) {
+    md::linalg::lu(md::exec::native, a, std::forward<Out>(out));
+};
+template <class T>
+concept can_factor = requires(const T &a) { md::linalg::lu(a); };
+
+template <class Out>
+concept can_solve_dynamic = requires(const Matrix &a,
+                                     const md::tensor<double, md::dims<1>> &b,
+                                     Out &x) {
+    md::linalg::solve(a, b, x);
+};
+template <class Out>
+concept can_invert_dynamic = requires(
+    const md::tensor<double, md::extents<std::size_t, md::dyn, 2>> &a, Out &x) {
+    md::linalg::inv(md::exec::fast, a, x);
+};
+
+template <class P, class L, class U>
+concept can_lu_dynamic = requires(
+    const md::tensor<double, md::dims<2>> &a, P &p, L &l, U &u) {
+    md::linalg::lu(md::exec::native, a, std::tie(p, l, u));
+};
+
+TEST(LinalgAlias, FactorizationOutputConstraints) {
+    using WrongRows = md::tensor<double, md::extents<std::size_t, 3>>;
+    using WrongOrder = md::tensor<double, md::extents<std::size_t, 3, 2>>;
+    using Large = md::tensor<double, md::extents<std::size_t, 3, 3>>;
+    using Wide = md::tensor<double, md::extents<std::size_t, 2, 3>>;
+    static_assert(!can_lu_dynamic<WrongOrder, WrongOrder, Matrix>);
+    static_assert(!can_lu_dynamic<Large, WrongOrder, Wide>);
+    static_assert(!can_lu_dynamic<Matrix, Matrix, Large>);
+    static_assert(can_lu_dynamic<Large, WrongOrder, Matrix>);
+    static_assert(can_lu_dynamic<Matrix, Matrix, Wide>);
+    static_assert(!can_solve_dynamic<WrongRows>);
+    static_assert(!can_invert_dynamic<WrongOrder>);
+    static_assert(!can_solve_into<Vector> && !can_solve_into<const Vector &>);
+    static_assert(!can_solve_into<Matrix &> && !can_solve_into<md::Policy<>>);
+    static_assert(!can_invert_into<Matrix> && !can_invert_into<const Matrix &>);
+    static_assert(!can_cholesky_into<Matrix> &&
+                  !can_cholesky_into<const Matrix &>);
+    using Direct = decltype(md::noalias(std::declval<Matrix &>()));
+    using Snapshot = decltype(md::always_copy(std::declval<Matrix &>()));
+    using Owners = std::tuple<Matrix, Matrix, Matrix>;
+    static_assert(!can_factor<Direct>);
+    static_assert(!can_lu_into<md::Policy<>> && !can_lu_into<Owners>);
+    static_assert(!can_lu_into<std::tuple<Direct, Matrix &, Snapshot>>);
+    static_assert(!can_lu_into<std::tuple<>>);
+    static_assert(!can_lu_into<std::tuple<Direct, Matrix &>>);
+    static_assert(can_lu_into<Owners &>);
+    static_assert(can_lu_into<std::tuple<Direct, Matrix &, Direct>>);
+}
 
 TEST(LinalgAlias, SolvePivotsInPlace) {
     const Matrix a{{0, 1, 1, 0}};
@@ -65,7 +134,8 @@ template <Backend backend> void check_shifted_inverse() {
     double data[] = {2, 4, 0};
     const Batch in(data, Shape{});
     Batch out(data + 1, Shape{});
-    const auto [inv, valid] = md::linalg::inv<void, backend>(in, out);
+    constexpr auto exec = md::exec::accurate.on<backend>();
+    const auto [inv, valid] = md::linalg::inv(exec, in, out);
     ASSERT_TRUE(valid(0) && valid(1));
     EXPECT_EQ(inv.data_handle(), out.data_handle());
     EXPECT_EQ(data[1], 0.5);
@@ -89,6 +159,29 @@ TEST(LinalgAlias, LuPreservesInputOverlappingLastOutput) {
     EXPECT_EQ(data[2], 4);
 }
 
+TEST(LinalgAlias, LuNoAliasProtectsOnlyItsOwnOutput) {
+    // P is disjoint. The bare U would overwrite the second input matrix
+    // with the first result before that matrix could be factored.
+    double data[] = {2, 4, 0};
+    const Batch in(data, Shape{});
+    Batch u(data + 1, Shape{});
+    md::tensor<double, Shape> p{}, l{};
+    auto tag = md::noalias(p);
+    const auto [perm, lower, upper] =
+        md::linalg::lu(md::exec::native, in, std::tie(tag, l, u));
+    EXPECT_EQ(perm.data_handle(), p.data());
+    EXPECT_EQ(lower.data_handle(), l.data());
+    EXPECT_EQ(upper.data_handle(), data + 1);
+    EXPECT_EQ(data[1], 2);
+    EXPECT_EQ(data[2], 4);
+
+    data[1] = 4;
+    // A fresh L has no prior storage and cannot alter U's overlap rule.
+    static_cast<void>(md::linalg::lu(in, std::tuple{tag, std::nullopt, u}));
+    EXPECT_EQ(data[1], 2);
+    EXPECT_EQ(data[2], 4);
+}
+
 TEST(LinalgAlias, LuPermutedWithTaggedOutput) {
     double data[] = {2, 4, 0};
     const Batch in(data, Shape{});
@@ -106,15 +199,61 @@ TEST(LinalgAlias, ExplicitNoAliasWithSeparateOutputs) {
     const Matrix a{{0, 1, 1, 0}};
     Vector indices{};
     Matrix l{}, u{}, x{};
-    static_cast<void>(
-        md::linalg::lu<false, true, void, Backend::NATIVE,
-                       md::AliasMode::NO_ALIAS>(a, std::tie(indices, l, u)));
+    auto outputs = std::tuple{md::noalias(indices), md::noalias(l),
+                              md::noalias(u)};
+    static_cast<void>(md::linalg::lu<false, true>(md::exec::native, a, outputs));
     EXPECT_EQ(indices(0), 1);
     EXPECT_EQ(indices(1), 0);
     const auto [inv, valid] = md::linalg::inv(a, md::noalias(x));
     ASSERT_TRUE(valid);
     EXPECT_EQ(inv.data_handle(), &x(0, 0));
     EXPECT_MD_EQ(x, a);
+}
+
+struct CheckedLuInput {
+    using element_type = const int;
+    using reference = double;
+    using data_handle_type = const double *;
+    using offset_policy = CheckedLuInput;
+
+    double access(const double *p, std::size_t i) const { return p[i]; }
+    const double *offset(const double *p, std::size_t i) const { return p + i; }
+};
+
+TEST(LinalgAlias, LuChecksEveryBatchBeforeWritingTaggedOutputs) {
+    // The second of two 1x1 matrices has an invalid declared-int read.
+    // Checked reads must precede writes even when every output is tagged.
+    using View = md::mdspan<const int, Shape, md::core::stdex::layout_right,
+                            CheckedLuInput>;
+    const double data[]{2, 0x1p40};
+    const View input(data, View::mapping_type{}, CheckedLuInput{});
+    md::tensor<double, Shape> p{{9, 9}}, l{{9, 9}}, u{{9, 9}};
+    md::tensor<double, md::extents<std::size_t, 2, 1>> i{{9, 9}};
+    const auto check = [&] {
+        EXPECT_MD_EQ(p, 9.);
+        EXPECT_MD_EQ(i, 9.);
+        EXPECT_MD_EQ(l, 9.);
+        EXPECT_MD_EQ(u, 9.);
+    };
+
+    const auto full = std::tuple{md::noalias(p), md::noalias(l), md::noalias(u)};
+    EXPECT_THROW((void)md::linalg::lu(md::exec::fast, input, full),
+                 std::invalid_argument);
+    check();
+
+    auto pl = std::tie(l, u);
+    auto tagged = md::noalias(u);
+    auto indices = std::tie(i, l, tagged);
+    EXPECT_THROW((void)md::linalg::lu_p_indices(md::exec::balanced, input,
+                                               indices),
+                 std::invalid_argument);
+    check();
+    EXPECT_THROW((void)md::linalg::lu<true>(input, pl), std::invalid_argument);
+    check();
+    auto permuted = std::tie(l, tagged);
+    EXPECT_THROW((void)md::linalg::lu<true>(md::exec::native, input, permuted),
+                 std::invalid_argument);
+    check();
 }
 
 TEST(LinalgAlias, LuRejectsOverlappingOutputsBeforeWriting) {

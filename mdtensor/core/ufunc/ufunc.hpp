@@ -33,6 +33,16 @@ concept ufunc_dtype_c = std::same_as<T, void> || std::is_arithmetic_v<T>;
 template <typename T>
 concept ufunc_optional_input_c = nullopt_t_c<T> || arithmetic_tensor_c<T>;
 
+// Some APIs also accept adapters. Output tags provide a view for writes
+// but must never bind as an input, shape prototype or tolerance.
+template <class T>
+concept readable_operand_c =
+    arithmetic_tensor_c<T> ||
+    (!alias_output_c<T> && requires(T &operand) {
+        { operand.to_mdspan() } -> mdspan_c;
+        requires arithmetic_md_c<decltype(operand.to_mdspan())>;
+    });
+
 // NumPy same_kind for the real arithmetic types supported here. Width can
 // decrease within a kind. This is separate from the ufunc out constraint.
 template <typename From, typename To>

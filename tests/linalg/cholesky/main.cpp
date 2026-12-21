@@ -847,9 +847,7 @@ TEST(Cholesky, HarmlessSmallFactorKeepsOnePass) {
             const md::mdspan<const double, E, L, CountingReader> input(
                 a, L::mapping<E>{}, CountingReader{&reads});
             const auto [f, ok] =
-                md::linalg::cholesky<void, md::core::Backend::NATIVE,
-                                     md::core::AliasMode::NO_ALIAS>(input,
-                                                                    upper);
+                md::linalg::cholesky(md::exec::native, input, upper);
             ASSERT_TRUE(ok);
             EXPECT_EQ(upper ? f(0, 1) : f(1, 0), x);
             EXPECT_EQ(upper ? f(1, 2) : f(2, 1), 0.);
@@ -956,9 +954,7 @@ TEST(Cholesky, IndependentPivotKeepsOnePassAtEitherOffset) {
             const md::mdspan<const double, E, L, CountingReader> input(
                 a.data(), L::mapping<E>{}, CountingReader{&reads});
             const auto [f, ok] =
-                md::linalg::cholesky<void, md::core::Backend::NATIVE,
-                                     md::core::AliasMode::NO_ALIAS>(input,
-                                                                    upper);
+                md::linalg::cholesky(md::exec::native, input, upper);
             ASSERT_TRUE(ok);
             EXPECT_EQ(f(p + 2, p + 1), 0.);
             EXPECT_EQ(f(p + 1, p + 2), 0.);
@@ -1052,8 +1048,7 @@ TEST(Cholesky, IndependentCancellationSkipsFullRetry) {
         const md::mdspan<const double, E, L, CountingReader> input(
             a.data(), L::mapping<E>{}, CountingReader{&reads});
         const auto [f, ok] =
-            md::linalg::cholesky<void, md::core::Backend::NATIVE,
-                                 md::core::AliasMode::NO_ALIAS>(input, upper);
+            md::linalg::cholesky(md::exec::native, input, upper);
         ASSERT_TRUE(ok);
         EXPECT_EQ(upper ? f(2, 3) : f(3, 2), 0.);
         EXPECT_EQ(reads, 36);
@@ -1154,8 +1149,7 @@ TEST(Cholesky, OrthogonalSchurUpdatesReuseLeadingBlock) {
         const md::mdspan<const double, E, L, CountingReader> input(
             a.data(), L::mapping<E>{}, CountingReader{&reads});
         const auto [g, ok] =
-            md::linalg::cholesky<void, md::core::Backend::NATIVE,
-                                 md::core::AliasMode::NO_ALIAS>(input, upper);
+            md::linalg::cholesky(md::exec::native, input, upper);
         ASSERT_TRUE(ok);
         // Count source reads rather than timing the repeated corrections.
         EXPECT_LT(reads, n * n * n);

@@ -69,8 +69,8 @@ template <bool Defer>
 
 // Only built-in kernels that read their inputs before writing the result
 // may use elementwise_batch's same-mapping alias optimization.
-template <typename Result, Backend backend, AliasMode mode, typename Kernel,
-          typename Out, typename Where, typename... In>
+template <typename Result, Backend backend, AliasMode mode = AliasMode::AUTO,
+          typename Kernel, typename Out, typename Where, typename... In>
 [[nodiscard]] constexpr auto apply_elementwise(Kernel kernel, Out &&out,
                                                const Where &where,
                                                const In &...in) {

@@ -87,6 +87,18 @@ c extents: (3, 2, 2)
 c: [[[3, 3], [3, 3]], [[3, 3], [3, 3]], [[3, 3], [3, 3]]]
 ```
 
+### 실행 정책과 출력 버퍼
+
+정책을 첫 번째 인자로 전달하면 정확도와 백엔드를 컴파일 타임에 선택할 수 있습니다. 정책을 생략하면 `ACCURATE`와 `AUTO`를 사용합니다. 다음 예제에서는 입력과 별도의 출력 버퍼를 사용합니다.
+
+```cpp
+constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
+auto out = md::empty<double>(md::extents<std::size_t, 3, 2, 2>{});
+(void)md::add<double>(control, a, b, md::noalias(out));
+```
+
+출력 버퍼를 그대로 전달하면 입력과의 메모리 중첩을 자동으로 검사합니다. 입력과 겹치지 않는 경우에만 `md::noalias(out)`을 사용합니다. `md::always_copy(out)`은 입력을 미리 복사하도록 요청합니다. `solve`와 `inv`에서는 결과를 읽기 전에 유효성 플래그를 확인합니다. `FAST`와 `BALANCED`는 수치 오차를 보정하는 작업을 제한하므로 가역행렬에서도 실패할 수 있습니다. 자세한 내용은 [AGENTS.md](AGENTS.md)를 참고하세요.
+
 ---
 
 ## 기 개발된 API 그룹

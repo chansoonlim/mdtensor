@@ -29,6 +29,12 @@ expect() {
         args+=("$1")
         shift
     fi
+    local accuracy=accurate
+    if [[ $1 == --accuracy=* ]]; then
+        accuracy=${1#*=}
+        args+=("$1")
+        shift
+    fi
     if [[ $1 == --benchmark_filter=* ]]; then
         args+=("$1")
         shift
@@ -36,6 +42,15 @@ expect() {
     if ! output=$("$exe" --strict "${args[@]}" --benchmark_color=false --benchmark_min_time=1x \
             --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
         echo "$target failed: $output" >&2
+        exit 1
+    fi
+    if ! grep -Fqx "mdtensor.accuracy: $accuracy" <<< "$output"; then
+        echo "$target lacks accuracy metadata for $accuracy" >&2
+        exit 1
+    fi
+    if [[ $accuracy == all ]] &&
+       ! awk '/\/real_time/ && !/error=/ { exit 1 }' <<< "$output"; then
+        echo "$target lacks numerical error counters" >&2
         exit 1
     fi
     actual=$(awk '$1 ~ /\/real_time/ {print $1, $NF}' <<< "$output" | sort)
@@ -114,6 +129,11 @@ for target in "${targets[@]}"; do
                 diagonal+=("native/$v/1 kernel=diagonal")
                 empty+=("auto/$v/0 kernel=empty")
             done
+            expect auto 6 6 --dtype=pd --accuracy=all --benchmark_filter=/single_rhs/ \
+                "auto/fast/single_rhs/6 kernel=lu" "auto/balanced/single_rhs/6 kernel=lu" \
+                "auto/accurate/single_rhs/6 kernel=lu"
+            expect auto 7 7 --accuracy=balanced --benchmark_filter=/dense_control/ \
+                "auto/dense_control/7 kernel=lu"
             expect all 32 32 "${regular[@]}"
             expect native 1 1 "${diagonal[@]}"
             # The inverse corners are tiny but still normal in float.
@@ -154,7 +174,15 @@ for target in "${targets[@]}"; do
         math/add/raw/cpump) name=add; suffix=raw_cpump/; kernel=raw_openmp ;;
         math/sum|linalg/matmul)
             n=128
-            if [[ $target == math/sum ]]; then name=sum_rows; n=512; fi
+            if [[ $target == math/sum ]]; then
+                name=sum_rows
+                n=512
+                expect openmp 257 257 --dtype=ps --accuracy=all \
+                    --benchmark_filter='/openmp/[^/]+/257/' \
+                    "openmp/fast/257 selected=openmp" \
+                    "openmp/balanced/257 selected=openmp" \
+                    "openmp/accurate/257 selected=openmp"
+            fi
             variants=("" "singleton/")
             if grep -Fq batch_2x4 "$sources/$target/main.cpp"; then
                 variants+=("batch_2x4/")
@@ -211,8 +239,18 @@ for target in "${targets[@]}"; do
                 expect auto "$n" "$n" "auto/$n kernel=$kernel"
             done
             ;;
-        linalg/inv) expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu" ;;
-        linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise" ;;
+        linalg/inv)
+            expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu"
+            expect auto 1 1 --accuracy=all "auto/fast/1 kernel=lu" \
+                "auto/balanced/1 kernel=lu" "auto/accurate/1 kernel=diagonal"
+            expect native 7 7 --accuracy=fast "native/7 kernel=lu"
+            ;;
+        linalg/norm)
+            expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise"
+            expect auto 65 65 --accuracy=all --benchmark_filter='/auto/[^/]+/65/' \
+                "auto/fast/65 kernel=pairwise" "auto/balanced/65 kernel=pairwise" \
+                "auto/accurate/65 kernel=pairwise"
+            ;;
         math/sign)
             # Exercise the benchmark's default-sign value check on inputs that
             # can change sign if narrowed to int8 before comparison.
@@ -233,6 +271,14 @@ for target in "${targets[@]}"; do
             done
             ;;
         math/add)
+            # A fixed arithmetic kernel cannot advertise a distinct policy.
+            for accuracy in fast invalid; do
+                if error=$("$exe" --accuracy "$accuracy" --benchmark_list_tests 2>&1) ||
+                   [[ $error != *"accuracy=$accuracy"* ]]; then
+                    echo "Unexpected accuracy selection for $target" >&2
+                    exit 1
+                fi
+            done
             check_repetitions
             for input in b i8 i32 i64 u8 u32 u64; do
                 expect all 257 257 --dtype="$input" "auto/257 selected=simd" \

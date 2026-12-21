@@ -9,15 +9,20 @@
 
 #define BENCHMARK_SKIP_INTEGER_TYPES
 
+#include <cmath>
+
 #include "benchmarks/common/benchmarking.hpp"
 
 struct Target {
+    static constexpr bool compare_accuracy = true;
     static constexpr auto dispatch = benchmarking::Dispatch::single;
-    static constexpr auto kernel(std::size_t n) {
-        return n == 1 ? "kernel=diagonal" : "kernel=lu";
+    template <auto policy> static constexpr auto kernel(std::size_t n) {
+        return n == 1 && policy.accuracy == md::Accuracy::ACCURATE
+                   ? "kernel=diagonal"
+                   : "kernel=lu";
     }
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -28,14 +33,31 @@ struct Target {
         }
         auto out = md::empty<dtype>(md::dims<2>{len, len});
 
-        if (!md::linalg::inv<void, backend>(in, out).second) {
-            state.SkipWithError("Invalid inverse benchmark input");
-            return;
+        if (!md::linalg::inv(policy, in, out).second) {
+            throw std::runtime_error("inverse rejected a nonsingular matrix");
         }
+
+        // Verify both products independently of the contraction kernels.
+        long double worst = 0;
+        const auto tolerance = 16.L * len * std::numeric_limits<dtype>::epsilon();
+        for (std::size_t i = 0; i < len; ++i) {
+            for (std::size_t j = 0; j < len; ++j) {
+                long double left = i == j, right = i == j;
+                for (std::size_t k = 0; k < len; ++k) {
+                    left -= static_cast<long double>(in(i, k)) * out(k, j);
+                    right -= static_cast<long double>(out(i, k)) * in(k, j);
+                }
+                if (!(std::abs(left) <= tolerance &&
+                      std::abs(right) <= tolerance))
+                    throw std::runtime_error("inverse residual too large");
+                worst = std::max({worst, std::abs(left), std::abs(right)});
+            }
+        }
+        state.counters["max_identity_error"] = static_cast<double>(worst);
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::linalg::inv<void, backend>(in, out));
+            static_cast<void>(md::linalg::inv(policy, in, out));
             benchmark::ClobberMemory();
         }
     }

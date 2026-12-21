@@ -140,13 +140,14 @@ template <AliasMode Mode, typename T>
 template <typename T>
     requires core::writable_output_c<T &&>
 [[nodiscard]] constexpr auto noalias(T &&out) {
-    return with_alias_mode<AliasMode::NO_ALIAS>(std::forward<T>(out));
+    return mdtensor::with_alias_mode<AliasMode::NO_ALIAS>(std::forward<T>(out));
 }
 
 template <typename T>
     requires core::writable_output_c<T &&>
 [[nodiscard]] constexpr auto always_copy(T &&out) {
-    return with_alias_mode<AliasMode::ALWAYS_COPY>(std::forward<T>(out));
+    return mdtensor::with_alias_mode<AliasMode::ALWAYS_COPY>(
+        std::forward<T>(out));
 }
 
 } // namespace mdtensor

@@ -196,13 +196,14 @@ template <md::Backend backend> void check_compare_loop() {
     md::tensor<float, E> a{}, b{};
     for (std::size_t i = 0; i < a.size(); ++i)
         a(i) = cases[i % 5];
-    const auto lt = md::less<backend>(a, b);
-    const auto le = md::less_equal<backend>(a, b);
-    const auto gt = md::greater<backend>(a, b);
-    const auto ge = md::greater_equal<backend>(a, b);
-    const auto eq = md::equal<backend>(a, b);
-    const auto ne = md::not_equal<backend>(a, b);
-    const auto close = md::isclose<backend>(a, b, 0.f, 0.f);
+    constexpr auto policy = md::exec::accurate.on<backend>();
+    const auto lt = md::less(policy, a, b);
+    const auto le = md::less_equal(policy, a, b);
+    const auto gt = md::greater(policy, a, b);
+    const auto ge = md::greater_equal(policy, a, b);
+    const auto eq = md::equal(policy, a, b);
+    const auto ne = md::not_equal(policy, a, b);
+    const auto close = md::isclose(policy, a, b, 0.f, 0.f);
     for (std::size_t i = 0; i < a.size(); ++i) {
         const auto k = i % 5;
         EXPECT_EQ(lt(i), k == 0);
@@ -273,9 +274,9 @@ TEST(Denormal, SimdAndNativeAgreeAfterRuntimeModeChange) {
             x(i) = tiny;
             y(i) = base;
         }
-        const auto sum = md::add<void, md::Backend::SIMD>(x, y);
-        const auto ratio = md::divide<void, md::Backend::SIMD>(x, x);
-        const auto diff = md::subtract<void, md::Backend::NATIVE>(sum, y);
+        const auto sum = md::add(md::exec::simd, x, y);
+        const auto ratio = md::divide(md::exec::simd, x, x);
+        const auto diff = md::subtract(md::exec::native, sum, y);
         constexpr float expected = L::denorm_min() + L::min();
         for (std::size_t i = 0; i < x.size(); ++i) {
             EXPECT_EQ(bits(sum(i)), bits(expected));
@@ -298,7 +299,7 @@ TEST(Denormal, ReusedTeamKeepsPartialRowsAndTails) {
                 a.data()[i] = tiny;
                 b.data()[i] = base;
             }
-            const auto sum = md::add<void, md::Backend::OPENMP>(a, b);
+            const auto sum = md::add(md::exec::openmp, a, b);
             for (std::size_t i = 0; i < sum.size(); ++i)
                 EXPECT_EQ(bits(sum.data()[i]), bits(L::min() + L::denorm_min()));
         };

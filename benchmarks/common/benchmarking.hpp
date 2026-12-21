@@ -80,6 +80,7 @@ inline void label_backend(benchmark::State &state, md::Backend backend) {
 struct Options {
     std::string dtype = "ps";
     std::string backend = "all";
+    std::string accuracy = "accurate";
     bool range_multiplier = true;
     std::size_t range_start = 1;
     std::size_t range_end = 1'000'000;
@@ -158,6 +159,10 @@ option_value(std::string_view argument, std::string_view option_name,
                                                    read_index, argc, argv)) {
             options.backend = *value;
 
+        } else if (const auto value = option_value(argument, "--accuracy",
+                                                   read_index, argc, argv)) {
+            options.accuracy = *value;
+
         } else if (const auto value = option_value(argument, "--range_start",
                                                    read_index, argc, argv)) {
             options.extra_sizes = {};
@@ -231,39 +236,43 @@ make_benchmark_name(const Settings &settings, std::string_view dtype_name,
 
 // Google Benchmark stops the clock when the state loop finishes. Resolve
 // labels here, without instrumenting the measured operation or its hot loop.
-template <typename Target, typename dtype, md::Backend backend>
+template <typename Target, typename dtype, auto policy>
 inline void measure(benchmark::State &state) {
     constexpr auto path = Target::dispatch;
     const auto n = static_cast<std::size_t>(state.range(0));
     if constexpr (path == Dispatch::rows) {
         // The operation's own decision needs the actual multidimensional view.
-        const auto selected = Target::template run<dtype, backend>(state);
+        const auto selected = Target::template run<dtype, policy>(state);
         if (n)
             label_backend(state, selected);
     } else if constexpr (path == Dispatch::fixed || path == Dispatch::single) {
         if constexpr (path == Dispatch::fixed) {
             Target::template run<dtype>(state);
         } else {
-            Target::template run<dtype, backend>(state);
+            Target::template run<dtype, policy>(state);
         }
-        if (n)
-            state.SetLabel(Target::kernel(n));
+        if (n) {
+            if constexpr (requires { Target::template kernel<policy>(n); })
+                state.SetLabel(Target::template kernel<policy>(n));
+            else
+                state.SetLabel(Target::kernel(n));
+        }
     } else {
-        Target::template run<dtype, backend>(state);
+        Target::template run<dtype, policy>(state);
         if constexpr (path == Dispatch::elementwise) {
             // Packed 1-D built-ins follow run_builtin with these extents.
             if (n)
                 label_backend(state,
                               md::core::detail::select_elementwise_backend(
-                                  backend, n, n, n));
+                                  policy.backend, n, n, n));
         } else {
             static_assert(path == Dispatch::batch);
             // Generic batch_impl uses its ordered loop unless explicitly
             // asked for OpenMP. All these targets have positive batch rank.
             if (n)
-                label_backend(state, backend == md::Backend::AUTO
+                label_backend(state, policy.backend == md::Backend::AUTO
                                          ? md::Backend::NATIVE
-                                         : backend);
+                                         : policy.backend);
         }
     }
     if (!n)
@@ -271,54 +280,86 @@ inline void measure(benchmark::State &state) {
     state.SetComplexityN(state.range(0));
 }
 
+template <typename Target, typename dtype, md::Backend backend,
+          md::Accuracy accuracy>
+inline void register_policy(const Options &options, const Settings &settings,
+                            std::string_view dtype_name,
+                            std::string_view mpmode_name,
+                            std::string_view accuracy_name) {
+    std::string name =
+        make_benchmark_name(settings, dtype_name, mpmode_name);
+    if (options.accuracy == "all")
+        name += "/" + std::string(accuracy_name);
+    if constexpr (requires { Target::suffix; })
+        name += Target::suffix;
+
+    auto *registered = benchmark::RegisterBenchmark(
+        name.c_str(), &measure<Target, dtype, md::Policy<accuracy, backend>{}>);
+
+    registered->Unit(settings.unit);
+
+    if (options.range_multiplier) {
+        registered->RangeMultiplier(static_cast<int>(options.range_step))
+            ->Range(static_cast<std::int64_t>(options.range_start),
+                    static_cast<std::int64_t>(options.range_end));
+    } else {
+        // DenseRange adds the step once past the last argument, even
+        // when that argument is INT64_MAX. Stop before the addition.
+        for (auto n = options.range_start;; n += options.range_step) {
+            registered->Arg(static_cast<std::int64_t>(n));
+            if (options.range_end - n < options.range_step)
+                break;
+        }
+    }
+
+    for (const auto n : options.extra_sizes)
+        registered->Arg(n);
+
+    if (settings.use_real_time) {
+        registered->UseRealTime();
+    }
+    // BigO and RMS inherit the first label. Never fit across runtime
+    // dispatch paths, and never feed a zero size to a complexity fit.
+    constexpr bool varies = Target::dispatch == Dispatch::rows ||
+                            (Target::dispatch == Dispatch::elementwise &&
+                             backend == md::Backend::AUTO);
+    if (!varies && options.range_start != 0 &&
+        settings.complexity != benchmark::oNone) {
+        registered->Complexity(settings.complexity);
+    }
+}
+
+// Only instantiate multiple kernels for floating-point workloads that
+// exercise policy-dependent arithmetic. Single-policy runs keep their
+// original names and record the policy in the report context.
 template <typename Target, typename dtype, md::Backend backend>
 [[nodiscard]] inline std::size_t
 register_one(const Options &options, const Settings &settings,
-             std::string_view dtype_name, std::string_view mpmode_name) {
+             std::string_view dtype_name, std::string_view backend_name) {
     if constexpr (!target_supports<Target, dtype, backend>()) {
         return 0;
     } else {
-        std::string name =
-            make_benchmark_name(settings, dtype_name, mpmode_name);
-        if constexpr (requires { Target::suffix; })
-            name += Target::suffix;
-
-        auto *registered = benchmark::RegisterBenchmark(
-            name.c_str(), &measure<Target, dtype, backend>);
-
-        registered->Unit(settings.unit);
-
-        if (options.range_multiplier) {
-            registered->RangeMultiplier(static_cast<int>(options.range_step))
-                ->Range(static_cast<std::int64_t>(options.range_start),
-                        static_cast<std::int64_t>(options.range_end));
-        } else {
-            // DenseRange adds the step once past the last argument, even
-            // when that argument is INT64_MAX. Stop before the addition.
-            for (auto n = options.range_start;; n += options.range_step) {
-                registered->Arg(static_cast<std::int64_t>(n));
-                if (options.range_end - n < options.range_step)
-                    break;
+        constexpr bool selectable = [] {
+            if constexpr (requires { Target::compare_accuracy; })
+                return Target::compare_accuracy &&
+                       (std::same_as<dtype, float> || std::same_as<dtype, double>);
+            return false;
+        }();
+        const bool all = options.accuracy == "all";
+        std::size_t count = 0;
+        const auto add = [&]<md::Accuracy A>(std::string_view name) {
+            if (options.accuracy == name || (all && selectable)) {
+                register_policy<Target, dtype, backend, A>(
+                    options, settings, dtype_name, backend_name, name);
+                ++count;
             }
+        };
+        if constexpr (selectable) {
+            add.template operator()<md::Accuracy::FAST>("fast");
+            add.template operator()<md::Accuracy::BALANCED>("balanced");
         }
-
-        for (const auto n : options.extra_sizes)
-            registered->Arg(n);
-
-        if (settings.use_real_time) {
-            registered->UseRealTime();
-        }
-        // BigO and RMS inherit the first label. Never fit across runtime
-        // dispatch paths, and never feed a zero size to a complexity fit.
-        constexpr bool varies = Target::dispatch == Dispatch::rows ||
-                                (Target::dispatch == Dispatch::elementwise &&
-                                 backend == md::Backend::AUTO);
-        if (!varies && options.range_start != 0 &&
-            settings.complexity != benchmark::oNone) {
-            registered->Complexity(settings.complexity);
-        }
-
-        return 1;
+        add.template operator()<md::Accuracy::ACCURATE>("accurate");
+        return count;
     }
 }
 
@@ -432,6 +473,7 @@ inline void add_context(const Options &options, const Settings &settings) {
 
     add("dtype", options.dtype);
     add("backend", options.backend);
+    add("accuracy", options.accuracy);
     add("shape", settings.shape);
     add("layout", "contiguous row-major");
     add("cpu", proc_value("/proc/cpuinfo", "model name"));
@@ -497,6 +539,7 @@ template <typename... Targets>
         if (registered_count == 0) {
             std::cerr << "No benchmark combination matched dtype="
                       << options.dtype << ", backend=" << options.backend
+                      << ", accuracy=" << options.accuracy
                       << '\n';
             return EXIT_FAILURE;
         }

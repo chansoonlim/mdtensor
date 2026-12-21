@@ -12,7 +12,7 @@
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -24,13 +24,13 @@ struct Target {
                 in2(i) = dtype{1};
         }
 
-        using result_t = decltype(md::divide<void, backend>(in1, in2));
+        using result_t = decltype(md::divide(policy, in1, in2));
         auto out = md::empty<typename result_t::value_type>(len);
 
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::divide<void, backend>(in1, in2, out));
+            static_cast<void>(md::divide(policy, in1, in2, out));
             benchmark::ClobberMemory();
         }
     }

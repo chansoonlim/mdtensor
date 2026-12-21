@@ -465,12 +465,12 @@ TEST(Linspace, ValidateDeclaredEndpointsOnceBeforeWriting) {
     // The unrounded endpoint would fit after flooring, but its float
     // representation is 128. Catch this before entering a worker team.
 #ifdef MDTENSOR_USE_OPENMP
-    constexpr auto backend = md::Backend::OPENMP;
+    constexpr auto policy = md::exec::openmp;
 #else
-    constexpr auto backend = md::Backend::NATIVE;
+    constexpr auto policy = md::exec::native;
 #endif
     EXPECT_THROW(
-        static_cast<void>(md::linspace<0, I, backend>(3, 0., hi, true, out)),
+        static_cast<void>(md::linspace<0, I>(policy, 3, 0., hi, true, out)),
         std::invalid_argument);
     EXPECT_MD_EQ(out, 9);
     reads[0] = reads[1] = 0;

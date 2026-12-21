@@ -159,11 +159,22 @@ int main(int argc, char **argv) {
             for (unsigned i = 0; i < 3; ++i)
                 b[i] = std::ldexp(s.b[i], k);
             for (auto mode : modes) {
-                Vec3 out{};
-                const bool ok = env.call(
-                    mode, [&] { return solve_system(s.a, b, out); });
-                if (!ok || !reference::solve(s.a, s.b, s.x, out, k).within(1e-9L))
-                    fail("solve", k, mode, id, ok);
+                const auto check = [&](const char *name, auto solve) {
+                    Vec3 out{};
+                    const bool ok = env.call(mode, [&] {
+                        return solve(s.a, b, out);
+                    });
+                    if (!ok || !reference::solve(s.a, s.b, s.x, out, k)
+                                    .within(1e-9L))
+                        fail(name, k, mode, id, ok);
+                };
+                check("solve", solve_system<3>);
+                // Compare all three on the shared domain. The extreme
+                // exponents intentionally exceed the bounded work range.
+                if (k == 0) {
+                    check("solve/fast", solve_system<3, Variant::fast>);
+                    check("solve/balanced", solve_system<3, Variant::balanced>);
+                }
             }
         }
         // max |Aij| <= 4, so all scaled coefficients remain finite.
@@ -173,10 +184,17 @@ int main(int argc, char **argv) {
                 for (double &v : row)
                     v = std::ldexp(v, k);
             for (auto mode : modes) {
-                Mat3 out{};
-                const bool ok = env.call(mode, [&] { return inverse3(a, out); });
-                if (!ok || !(reference::inverse(s.a, out, k) <= 1e-12L))
-                    fail("inv", k, mode, id, ok);
+                const auto check = [&](const char *name, auto inv) {
+                    Mat3 out{};
+                    const bool ok = env.call(mode, [&] { return inv(a, out); });
+                    if (!ok || !(reference::inverse(s.a, out, k) <= 1e-12L))
+                        fail(name, k, mode, id, ok);
+                };
+                check("inv", inverse3<>);
+                if (k == 0) {
+                    check("inv/fast", inverse3<Variant::fast>);
+                    check("inv/balanced", inverse3<Variant::balanced>);
+                }
             }
         }
     }

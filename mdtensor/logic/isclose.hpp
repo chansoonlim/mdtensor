@@ -35,6 +35,15 @@ struct default_tolerance {
     double value;
 };
 
+// Constrain both entry points before any view conversion. A misplaced
+// execution policy must not bind as an operand or an explicit tolerance.
+template <class T>
+concept close_operand_c = core::readable_operand_c<T>;
+
+template <class T>
+concept tolerance_c = close_operand_c<T> ||
+                      std::same_as<std::remove_cvref_t<T>, default_tolerance>;
+
 template <typename T, typename Tol>
 [[nodiscard]] constexpr decltype(auto) close_tolerance(Tol &tol) {
     if constexpr (std::is_same_v<std::remove_cv_t<Tol>, default_tolerance>) {
@@ -189,13 +198,14 @@ constexpr void isclose_ufunc(auto &&in1, auto &&in2, auto &&out, auto &&rtol,
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename rtol_t = detail::default_tolerance,
-          typename atol_t = detail::default_tolerance,
+template <core::policy_c P,
+          detail::tolerance_c rtol_t = detail::default_tolerance,
+          detail::tolerance_c atol_t = detail::default_tolerance,
           typename out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
+isclose(P, detail::close_operand_c auto &&in1,
+        detail::close_operand_c auto &&in2,
+        rtol_t &&rtol = rtol_t{1e-05},
         atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
         const bool equal_nan = false)
     requires core::ufunc_output_c<out_t, bool>
@@ -210,11 +220,28 @@ isclose(auto &&in1, auto &&in2, rtol_t &&rtol = rtol_t{1e-05},
                             const auto &) {
             ufunc::isclose_ufunc<protect>(left, right, dst, rt, at, equal_nan);
         };
-        return core::detail::apply_elementwise<bool, backend, mode>(
+        return core::detail::apply_elementwise<bool, P::backend>(
             core::detail::arithmetic_kernel<ref_t>(op),
             std::forward<out_t>(out), std::nullopt, x, y, r, a);
     };
     return detail::with_close_inputs(in1, in2, rtol, atol, run);
+}
+
+template <detail::tolerance_c rtol_t = detail::default_tolerance,
+          detail::tolerance_c atol_t = detail::default_tolerance,
+          typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+isclose(detail::close_operand_c auto &&in1,
+        detail::close_operand_c auto &&in2,
+        rtol_t &&rtol = rtol_t{1e-05},
+        atol_t &&atol = atol_t{1e-08}, out_t &&out = out_t{std::nullopt},
+        const bool equal_nan = false)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return mdtensor::isclose(
+        exec::accurate, std::forward<decltype(in1)>(in1),
+        std::forward<decltype(in2)>(in2), std::forward<rtol_t>(rtol),
+        std::forward<atol_t>(atol), std::forward<out_t>(out), equal_nan);
 }
 
 } // namespace mdtensor

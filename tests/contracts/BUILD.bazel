@@ -4,3 +4,8 @@ mdtensor_cc_test(
     name = "main",
     srcs = ["main.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "policy",
+    srcs = ["policy.cpp"],
+)

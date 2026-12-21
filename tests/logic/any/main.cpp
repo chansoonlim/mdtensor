@@ -168,9 +168,9 @@ TEST(compile_time, 6) {
 
 namespace {
 #ifdef MDTENSOR_USE_OPENMP
-constexpr auto backend = md::Backend::OPENMP;
+constexpr auto policy = md::exec::openmp;
 #else
-constexpr auto backend = md::Backend::AUTO;
+constexpr auto policy = md::exec::accurate;
 #endif
 
 TEST(AnyColumns, StridedViewsAndBroadcastRowMask) {
@@ -186,11 +186,11 @@ TEST(AnyColumns, StridedViewsAndBroadcastRowMask) {
     Output out(result.data(), Output::mapping_type{{}, std::array{2}});
     constexpr md::tensor<bool, md::extents<std::size_t, 3, 1>> where{
         {true, false, true}};
-    static_cast<void>(md::any<false, backend>(x, md::axes<0>{}, out, where));
+    static_cast<void>(md::any(policy, x, md::axes<0>{}, out, where));
     EXPECT_EQ(result, (std::array{0, 7, 1, 7, 1, 7, 0, 7, 1, 7}));
 
     const md::tensor<int, md::dims<2>> empty{md::dims<2>{0, 5}};
-    static_cast<void>(md::any<false, backend>(empty, md::axes<0>{}, out));
+    static_cast<void>(md::any(policy, empty, md::axes<0>{}, out));
     EXPECT_EQ(result, (std::array{0, 7, 0, 7, 0, 7, 0, 7, 0, 7}));
 }
 
@@ -198,11 +198,11 @@ TEST(AnyColumns, MultipleAxesPreserveStaticShape) {
     constexpr md::tensor<int, md::extents<std::size_t, 2, 3, 2>> x{
         {0, 0, 0, 1, 0, 0, 0, 0, 0, 0, -1, 0}};
     constexpr auto axes = md::axes<-1, 0>{};
-    constexpr auto expected = md::any<true, backend>(x, axes);
+    constexpr auto expected = md::any<true>(policy, x, axes);
     static_assert(decltype(expected)::static_extent(0) == 1);
     static_assert(decltype(expected)::static_extent(1) == 3);
     static_assert(decltype(expected)::static_extent(2) == 1);
     static_assert(!expected(0, 0, 0) && expected(0, 1, 0) && expected(0, 2, 0));
-    EXPECT_MD_EQ((md::any<true, backend>(x, axes)), expected);
+    EXPECT_MD_EQ((md::any<true>(policy, x, axes)), expected);
 }
 } // namespace

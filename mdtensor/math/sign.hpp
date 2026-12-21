@@ -77,19 +77,17 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
 } // namespace ufunc
 
 template <typename dtype = detail::default_sign_dtype,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t,
+          core::policy_c P, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
-                                  out_t &&out = out_t{std::nullopt},
-                                  const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto
+sign(P, const core::arithmetic_tensor_c auto &in,
+     out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
     requires detail::sign_dtype_c<dtype, decltype(in)> &&
              core::ufunc_output_c<out_t,
                                   detail::sign_calc_t<dtype, decltype(in)>>
 {
     using calc_t = detail::sign_calc_t<dtype, decltype(in)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
+    return core::detail::apply_elementwise<calc_t, P::backend>(
         [](const auto &x, auto &dst, const auto &mask) {
             // An explicit NumPy loop casts before comparison. Keep fractional
             // signs for the C++ floating-to-signed extension and avoid casting
@@ -106,6 +104,20 @@ template <typename dtype = detail::default_sign_dtype,
             }
         },
         std::forward<out_t>(out), where, in);
+}
+
+template <typename dtype = detail::default_sign_dtype,
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
+                                  out_t &&out = out_t{std::nullopt},
+                                  const where_t &where = std::nullopt)
+    requires detail::sign_dtype_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<out_t,
+                                  detail::sign_calc_t<dtype, decltype(in)>>
+{
+    return mdtensor::sign<dtype>(exec::accurate, in,
+                                 std::forward<out_t>(out), where);
 }
 
 } // namespace mdtensor

@@ -142,15 +142,15 @@ TEST(BooleanLinalg, WiderOutputsRespectTheCalculationType) {
     EXPECT_EQ(inv(0, 0), 1.f / 3.f);
 
     const auto rows = md::ones<bool>(md::dims<2>{1, 2});
-    static_cast<void>(md::linalg::norm<float, md::Backend::SIMD>(rows, x));
+    static_cast<void>(md::linalg::norm<float>(md::exec::simd, rows, x));
     EXPECT_EQ(x(0), md::linalg::norm<float>(rows)(0));
 }
 
 TEST(BooleanLinalg, NormAccumulatesNumerically) {
     const auto mask = md::ones<bool>(md::dims<1>{4});
     EXPECT_EQ(md::linalg::norm(mask), 2.);
-    EXPECT_EQ((md::linalg::norm<double, md::Backend::NATIVE>(mask)), 2.);
-    EXPECT_EQ((md::linalg::norm<float, md::Backend::SIMD>(mask)), 2.f);
+    EXPECT_EQ((md::linalg::norm<double>(md::exec::native, mask)), 2.);
+    EXPECT_EQ((md::linalg::norm<float>(md::exec::simd, mask)), 2.f);
 }
 
 TEST(BooleanLinalg, ReportsSingularityPerMatrix) {

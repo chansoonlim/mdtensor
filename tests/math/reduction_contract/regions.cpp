@@ -37,7 +37,7 @@ namespace md = mdtensor;
 
 namespace {
 std::atomic<unsigned> regions{0};
-constexpr auto backend = md::Backend::OPENMP;
+constexpr auto policy = md::exec::openmp;
 constexpr auto first = md::axes<0>{};
 } // namespace
 
@@ -110,7 +110,7 @@ TEST(ComparisonDispatch, MixedWorkerModesAtAutoThreshold) {
         MixedTeam team;
         regions = 0;
         observe = &team;
-        const auto out = md::less<md::Backend::AUTO>(a, b);
+        const auto out = md::less(md::exec::accurate, a, b);
         observe = nullptr;
         EXPECT_EQ(regions.load(), n == 131072 ? 1u : 0u);
         EXPECT_EQ(team.size, n == 131072 ? 4 : 0);
@@ -139,7 +139,7 @@ TEST(NumericReduction, OneRegionPerPass) {
         const unsigned passes = cols == 0 ? 0 : 1;
 
         regions = 0;
-        static_cast<void>(md::sum<int, false, backend>(x, first, out, 7, mask));
+        static_cast<void>(md::sum<int>(policy, x, first, out, 7, mask));
         EXPECT_EQ(regions.load(), passes);
         // Sum of the first 256 odd numbers plus one offset per selected row.
         for (int j = 0; j < cols; ++j) {
@@ -147,7 +147,7 @@ TEST(NumericReduction, OneRegionPerPass) {
         }
 
         regions = 0;
-        const auto hi = md::max<int, false, backend>(x, first);
+        const auto hi = md::max<int>(policy, x, first);
         EXPECT_EQ(regions.load(), passes);
         for (int j = 0; j < cols; ++j)
             EXPECT_EQ(hi(j), rows - 1 + j);
@@ -155,7 +155,7 @@ TEST(NumericReduction, OneRegionPerPass) {
         // A supplied output requires checking all selections before writing.
         regions = 0;
         static_cast<void>(
-            md::min<int, false, backend>(x, first, out, std::nullopt, mask));
+            md::min<int>(policy, x, first, out, std::nullopt, mask));
         EXPECT_GE(regions.load(), passes);
         EXPECT_LE(regions.load(), 2 * passes);
         for (int j = 0; j < cols; ++j)
@@ -170,18 +170,18 @@ TEST(NumericReduction, PreserveNaNsAndZeroTies) {
         {nan, 0.f, nan, nan, -0.f, 2.f, nan, -0.f, 3.f}, 3, 3};
     // nanmin/nanmax keep the first equal zero. max keeps the last.
     regions = 0;
-    const auto lo = md::nanmin<void, false, backend>(x, first);
+    const auto lo = md::nanmin(policy, x, first);
     EXPECT_EQ(regions.load(), 1u);
     EXPECT_MD_EQ_NAN(lo, (Row{{nan, 0.f, 2.f}}));
     EXPECT_EQ(std::bit_cast<std::uint32_t>(lo(1)), 0u);
 
     regions = 0;
-    const auto hi = md::nanmax<void, false, backend>(x, first);
+    const auto hi = md::nanmax(policy, x, first);
     EXPECT_EQ(regions.load(), 1u);
     EXPECT_MD_EQ_NAN(hi, (Row{{nan, 0.f, 3.f}}));
     EXPECT_EQ(std::bit_cast<std::uint32_t>(hi(1)), 0u);
 
-    const auto plain = md::max<void, false, backend>(x, first);
+    const auto plain = md::max(policy, x, first);
     EXPECT_MD_EQ_NAN(plain, (Row{{nan, -0.f, nan}}));
     EXPECT_EQ(std::bit_cast<std::uint32_t>(plain(1)), 0x80000000u);
 }
@@ -189,14 +189,14 @@ TEST(NumericReduction, PreserveNaNsAndZeroTies) {
 TEST(NumericReduction, EmptyOutputStillValidatesInputs) {
     const auto empty = md::ones<int>(md::dims<2>{3, 0});
     const auto wrong = md::ones<int>(md::dims<1>{2});
-    EXPECT_THROW(static_cast<void>(md::sum<int, false, backend>(
-                     empty, first, std::nullopt, wrong)),
+    EXPECT_THROW(static_cast<void>(md::sum<int>(
+                     policy, empty, first, std::nullopt, wrong)),
                  std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(md::max<int, false, backend>(
-                     empty, first, std::nullopt, wrong)),
+    EXPECT_THROW(static_cast<void>(md::max<int>(
+                     policy, empty, first, std::nullopt, wrong)),
                  std::invalid_argument);
     const auto both = md::ones<int>(md::dims<2>{0, 0});
-    EXPECT_THROW(static_cast<void>(md::min<int, false, backend>(both, first)),
+    EXPECT_THROW(static_cast<void>(md::min<int>(policy, both, first)),
                  std::runtime_error);
 }
 
@@ -208,7 +208,7 @@ TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
     auto owner = md::ones<int>(md::dims<2>{1, rows});
     md_test::for_each_denormal_mode([&] {
         int team = 1;
-        md::detail::sum_batch<float, backend, 2, false>(
+        md::detail::sum_batch<float, policy.backend, 2, false>(
             [&]<bool protect>(const auto &, auto &out) {
                 // Workers may retain their own mode from an earlier team.
                 out = protect == md::core::detail::protect_subnormals()
@@ -228,7 +228,7 @@ TEST(NumericReduction, FloatingSumSharesShortBatchPrefixes) {
     });
 
     regions = 0;
-    const auto sums = md::sum<float, false, backend>(x, md::axes<2>{});
+    const auto sums = md::sum<float>(policy, x, md::axes<2>{});
     const bool parallel =
         omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
     EXPECT_EQ(regions.load(), parallel ? 1u : 0u);
@@ -240,14 +240,14 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
     // One independent output, even though two axes are reduced.
     auto x = md::ones<float>(md::dims<3>{1, 8, 16});
     regions = 0;
-    const auto sum = md::sum<float, false, backend>(x, md::axes<1, 2>{});
+    const auto sum = md::sum<float>(policy, x, md::axes<1, 2>{});
     EXPECT_EQ(regions.load(), 0u);
     EXPECT_EQ(sum(0), 128.f);
 
     const auto empty = md::ones<float>(md::dims<3>{1, 8, 0});
     regions = 0;
     const auto seeded =
-        md::sum<float, false, backend>(empty, md::axes<2>{}, std::nullopt, 7.f);
+        md::sum<float>(policy, empty, md::axes<2>{}, std::nullopt, 7.f);
     EXPECT_EQ(regions.load(), 0u);
     for (int i = 0; i < 8; ++i)
         EXPECT_EQ(seeded(0, i), 7.f);
@@ -260,7 +260,7 @@ TEST(NumericReduction, FloatingSumSkipsUnneededTeams) {
         {
             regions = 0;
             static_cast<void>(
-                md::sum<float, false, backend>(x, md::axes<2>{}, out));
+                md::sum<float>(policy, x, md::axes<2>{}, out));
         }
     }
     EXPECT_EQ(regions.load(), 0u);
@@ -307,21 +307,22 @@ TEST(NumericReduction, CustomFloatingOperandsStayOrdered) {
     const auto dst = ordered(out.data(), rows);
 
     regions = 0;
-    const auto y = md::sum<void, false, backend>(input, last);
+    const auto y = md::sum(policy, input, last);
     EXPECT_EQ(y(7), 2.f);
-    static_cast<void>(md::sum<void, false, backend>(
-        x, last, md::noalias(out), ordered(seed.data(), rows)));
+    static_cast<void>(
+        md::sum(policy, x, last, md::noalias(out), ordered(seed.data(), rows)));
     EXPECT_EQ(out(7), 3.f);
-    static_cast<void>(md::sum<void, false, backend>(
-        x, last, md::noalias(out), 2.f, ordered(mask.data(), shape)));
+    static_cast<void>(md::sum(policy, x, last, md::noalias(out), 2.f,
+                              ordered(mask.data(), shape)));
     EXPECT_EQ(out(7), 4.f);
-    static_cast<void>(md::sum<void, false, backend>(x, last, dst));
+    static_cast<void>(md::sum(policy, x, last, dst));
     EXPECT_EQ(out(7), 2.f);
-    static_cast<void>(md::sum<void, false, backend>(x, last, dst, 7.f, false));
+    static_cast<void>(md::sum(policy, x, last, dst, 7.f, false));
     EXPECT_EQ(out(7), 7.f);
     ASSERT_EQ(regions.load(), 0u);
-    EXPECT_THROW(static_cast<void>(md::sum<void, false, backend>(
-                     ordered(x.data(), shape, true), last, md::noalias(out))),
+    EXPECT_THROW(static_cast<void>(md::sum(
+                     policy, ordered(x.data(), shape, true), last,
+                     md::noalias(out))),
                  std::runtime_error);
     EXPECT_EQ(regions.load(), 0u);
 }
@@ -333,19 +334,18 @@ TEST(NumericReduction, VectorBatchesKeepUserAccessOnCaller) {
     auto out = md::ones<float>(rows);
 
     regions = 0;
-    const auto direct = md::linalg::norm<void, backend>(x);
+    const auto direct = md::linalg::norm(policy, x);
     EXPECT_EQ(direct(7), 1.f);
     EXPECT_EQ(regions.load(), 1u);
 
     regions = 0;
-    const auto y = md::linalg::norm<void, backend>(ordered(x.data(), shape));
+    const auto y = md::linalg::norm(policy, ordered(x.data(), shape));
     EXPECT_EQ(y(7), 1.f);
-    static_cast<void>(md::linalg::norm<void, backend>(
-        x, ordered(out.data(), rows)));
+    static_cast<void>(md::linalg::norm(policy, x, ordered(out.data(), rows)));
     EXPECT_EQ(out(7), 1.f);
     ASSERT_EQ(regions.load(), 0u);
-    EXPECT_THROW(static_cast<void>(md::linalg::norm<void, backend>(
-                     ordered(x.data(), shape, true), md::noalias(out))),
+    EXPECT_THROW(static_cast<void>(md::linalg::norm(
+                     policy, ordered(x.data(), shape, true), md::noalias(out))),
                  std::runtime_error);
     EXPECT_EQ(regions.load(), 0u);
 }

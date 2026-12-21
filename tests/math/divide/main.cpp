@@ -137,9 +137,10 @@ void check_broadcast_division() {
             b(i) = divisor;
             expected(i) = (value > 0 ? 1 : -1) * (i % 2 ? T{1} : T{0.5});
         }
-        EXPECT_MD_EQ((md::divide<void, backend>(a, b)), expected);
-        EXPECT_MD_EQ((md::divide<void, backend>(a, one)), expected);
-        EXPECT_MD_EQ((md::divide<void, backend>(a, divisor)), expected);
+        constexpr auto policy = md::exec::accurate.on<backend>();
+        EXPECT_MD_EQ((md::divide(policy, a, b)), expected);
+        EXPECT_MD_EQ((md::divide(policy, a, one)), expected);
+        EXPECT_MD_EQ((md::divide(policy, a, divisor)), expected);
     }
 }
 

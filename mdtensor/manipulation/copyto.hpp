@@ -139,11 +139,9 @@ constexpr void copy_fresh(const auto &dst, const auto &src) {
 
 } // namespace detail
 
-template <core::ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-constexpr void copyto(core::ufunc_destination_c auto &&dst,
+constexpr void copyto(P, core::ufunc_destination_c auto &&dst,
                       core::arithmetic_tensor_c auto &&src,
                       where_t &&where = where_t{std::nullopt})
     requires core::same_kind_cast_c<
@@ -159,8 +157,26 @@ constexpr void copyto(core::ufunc_destination_c auto &&dst,
     if (!detail::copy_shape<false>(dst_mds.extents(), src_mds.extents(),
                                    mask.extents()))
         throw std::invalid_argument("Incompatible copyto shapes.");
-    constexpr auto policy = core::alias_mode_v<decltype(dst), mode>;
-    detail::copy_values<dtype, backend, policy, false>(dst_mds, src_mds, mask);
+    constexpr auto policy = core::alias_mode_v<decltype(dst)>;
+    detail::copy_values<dtype, P::backend, policy, false>(dst_mds, src_mds,
+                                                         mask);
+}
+
+template <core::ufunc_dtype_c dtype = void,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+constexpr void copyto(core::ufunc_destination_c auto &&dst,
+                      core::arithmetic_tensor_c auto &&src,
+                      where_t &&where = where_t{std::nullopt})
+    requires requires {
+        mdtensor::copyto<dtype>(exec::accurate,
+                                std::forward<decltype(dst)>(dst),
+                                std::forward<decltype(src)>(src),
+                                std::forward<where_t>(where));
+    }
+{
+    mdtensor::copyto<dtype>(exec::accurate, std::forward<decltype(dst)>(dst),
+                            std::forward<decltype(src)>(src),
+                            std::forward<where_t>(where));
 }
 
 } // namespace mdtensor

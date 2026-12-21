@@ -87,6 +87,18 @@ c extents: (3, 2, 2)
 c: [[[3, 3], [3, 3]], [[3, 3], [3, 3]], [[3, 3], [3, 3]]]
 ```
 
+### Execution policy and output storage
+
+Pass a policy as the first argument to select accuracy and backend at compile time. Omitting it selects `ACCURATE` and `AUTO`. The following example uses a separate output buffer.
+
+```cpp
+constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
+auto out = md::empty<double>(md::extents<std::size_t, 3, 2, 2>{});
+(void)md::add<double>(control, a, b, md::noalias(out));
+```
+
+Use a bare output for automatic overlap checks. Use `md::noalias(out)` only when the output is disjoint from the inputs. `md::always_copy(out)` requests input snapshots. In `solve` and `inv`, check the validity flag before reading the result. `FAST` and `BALANCED` may reject a nonsingular system to limit the work spent on numerical recovery. See [AGENTS.md](AGENTS.md) for details.
+
 ---
 
 ## Implemented APIs by module

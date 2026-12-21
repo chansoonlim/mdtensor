@@ -16,13 +16,15 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::floating_c calc_t>
+template <core::floating_c calc_t,
+          core::Accuracy accuracy = core::Accuracy::ACCURATE>
 [[nodiscard]] constexpr bool solve_ufunc(auto &&a, auto &&b, auto &&x) {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
 
-    return detail::solve_columns<calc_t, decltype(b_mds)::static_extent(0)>(
+    return detail::solve_columns<calc_t, decltype(b_mds)::static_extent(0),
+                                 accuracy>(
         a_mds, x_mds, [&](auto i, auto col) {
             if constexpr (decltype(b_mds)::rank() == 1) {
                 return b_mds(i);
@@ -34,12 +36,11 @@ template <core::floating_c calc_t>
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
+[[nodiscard]] constexpr auto solve(P, auto &&a, auto &&b,
                                    out_t &&out = out_t{std::nullopt})
-    requires detail::solve_inputs_c<decltype(a), decltype(b)>
+    requires detail::solve_call_c<dtype, decltype(a), decltype(b), out_t>
 {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
@@ -59,13 +60,13 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2, rhs_rank>{}, core::extents<std::uint8_t>{},
         a_mds, b_mds);
 
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    constexpr auto policy = core::alias_mode_v<out_t>;
     const auto run = [&](const auto &lhs, const auto &rhs) {
-        core::batch<backend, policy>(
+        core::batch<P::backend, policy>(
             [](auto &&a, auto &&b, auto &&o, auto &&valid) {
-                valid = ufunc::solve_ufunc<calc_t>(std::forward<decltype(a)>(a),
-                                                   std::forward<decltype(b)>(b),
-                                                   std::forward<decltype(o)>(o));
+                valid = ufunc::solve_ufunc<calc_t, P::accuracy>(
+                    std::forward<decltype(a)>(a), std::forward<decltype(b)>(b),
+                    std::forward<decltype(o)>(o));
             },
             std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
             std::integer_sequence<bool, true, true, false, false>{}, lhs, rhs,
@@ -83,6 +84,16 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     }
 
     return std::pair{std::move(out_md), std::move(valid)};
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
+                                   out_t &&out = out_t{std::nullopt})
+    requires detail::solve_call_c<dtype, decltype(a), decltype(b), out_t>
+{
+    return mdtensor::linalg::solve<dtype>(
+        exec::accurate, std::forward<decltype(a)>(a),
+        std::forward<decltype(b)>(b), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

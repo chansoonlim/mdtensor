@@ -112,10 +112,11 @@ constexpr void with_reduction_inputs(const auto &values, const auto &mask,
         }
         execute(values, mask);
     };
-    // A broadcast floating seed can be read more than once even without
-    // a range check. Preserve the single read for Boolean results too.
-    if constexpr (core::integral_c<Calc> &&
-                  core::floating_tensor_c<decltype(initial)>) {
+    // An output alias tag changes overlap handling, never how often a
+    // broadcast seed is read. Stabilize custom and volatile seeds at their
+    // original shape. Direct views still take the allocation-free path.
+    if constexpr (!core::detail::direct_view<
+                      decltype(core::to_const_mdspan(initial))>) {
         core::detail::with_stable_input(core::to_const_mdspan(initial), seeded);
     } else {
         seeded(initial);
@@ -238,7 +239,8 @@ constexpr void with_accumulator(auto &result, auto &&reduce) {
                       std::numeric_limits<storage_t>::digits) {
         auto tmp = core::make_tensor<Calc>(core::to_mdspan(result).extents());
         reduce(tmp);
-        copyto<void, backend, core::AliasMode::NO_ALIAS>(result, tmp);
+        mdtensor::copyto(exec::accurate.on<backend>(), mdtensor::noalias(result),
+                         tmp);
     } else {
         reduce(result);
     }

@@ -14,7 +14,22 @@ first_block() {
         body { print }' "$2"
 }
 
-first_block cpp README.md > "$tmp/example.cpp"
+# Run the policy snippet in the scope of the broadcast example. Keep
+# translations in sync without comparing localized prose.
+example() {
+    awk '/^```cpp$/ { ++block; body = 1; next }
+         body && /^```$/ { body = 0; next }
+         body && block == 1 && $0 != "}" { print }
+         body && block == 2 { print; policy = 1 }
+         END { if (!policy) exit 1
+               print "return md::array_equal(c, out) ? 0 : 1;"
+               print "}" }' "$1"
+}
+example README.md > "$tmp/example.cpp"
+for readme in README-ko.md README-jp.md README-cn.md; do
+    example "$readme" > "$tmp/translation.cpp"
+    diff -u "$tmp/example.cpp" "$tmp/translation.cpp"
+done
 first_block text README.md > "$tmp/expected"
 first_block cpp AGENTS.md > "$tmp/guide.cpp"
 test -s "$tmp/guide.cpp" && test -s "$tmp/expected" || exit 1

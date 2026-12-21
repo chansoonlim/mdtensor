@@ -35,15 +35,21 @@ constexpr void fill_ufunc(core::arithmetic_c auto &out,
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO>
-constexpr void fill(auto &&out, const core::arithmetic_c auto val) {
+template <core::policy_c P>
+constexpr void fill(P, core::ufunc_destination_c auto &&out,
+                    const core::arithmetic_c auto val) {
     const auto out_mds =
         core::to_output_mdspan(core::forward_output<decltype(out)>(out));
 
     // Convert once, before any writes or parallel execution.
     typename decltype(out_mds)::value_type value{};
     ufunc::fill_ufunc(value, val);
-    core::batch<backend>([&](auto &dst) { dst = value; }, out_mds);
+    core::batch<P::backend>([&](auto &dst) { dst = value; }, out_mds);
+}
+
+constexpr void fill(core::ufunc_destination_c auto &&out,
+                    const core::arithmetic_c auto val) {
+    mdtensor::fill(exec::accurate, std::forward<decltype(out)>(out), val);
 }
 
 } // namespace mdtensor

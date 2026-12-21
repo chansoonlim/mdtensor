@@ -1183,12 +1183,12 @@ template <bool upper, core::floating_c calc_t>
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
+[[nodiscard]] constexpr auto cholesky(P, auto &&in,
+                                      const bool upper = false,
                                       out_t &&out = out_t{std::nullopt})
-    requires detail::square_matrix_c<decltype(in)>
+    requires detail::square_call_c<dtype, decltype(in), out_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     detail::check_square(in_mds);
@@ -1203,9 +1203,9 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     const auto run_batch = [&]<bool upper_v>() {
         using In = decltype(in_mds);
         using T = typename In::value_type;
-        constexpr auto policy = core::alias_mode_v<out_t, mode>;
+        constexpr auto policy = core::alias_mode_v<out_t>;
         const auto factor = [&](const auto &matrix) {
-            core::batch<backend, core::AliasMode::NO_ALIAS>(
+            core::batch<P::backend, core::AliasMode::NO_ALIAS>(
                 [](auto &&src, auto &&dst, auto &&ok) {
                     ok = ufunc::cholesky_ufunc<upper_v, calc_t>(src, dst);
                 },
@@ -1260,6 +1260,16 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     }
 
     return std::pair{std::move(out_md), std::move(valid)};
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto cholesky(auto &&in, const bool upper = false,
+                                      out_t &&out = out_t{std::nullopt})
+    requires detail::square_call_c<dtype, decltype(in), out_t>
+{
+    return mdtensor::linalg::cholesky<dtype>(
+        exec::accurate, std::forward<decltype(in)>(in), upper,
+        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

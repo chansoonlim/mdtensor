@@ -102,20 +102,20 @@ template <core::arithmetic_c calc_t>
 /// For example, dot<int>(2.9, 3.9) returns 6. Nonfinite inputs or truncated
 /// values outside the integer range throw std::invalid_argument before writing.
 /// matmul, matvec and vecmat use multiply's same_kind input rule instead.
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto dot(auto &&in1, auto &&in2,
+[[nodiscard]] constexpr auto dot(P exec, auto &&in1, auto &&in2,
                                  out_t &&out = out_t{std::nullopt})
     requires detail::product_inputs_c<detail::product_kind::dot, dtype,
                                       decltype(in1), decltype(in2), out_t>
 {
+    constexpr auto backend = P::backend;
     const auto a = core::to_const_mdspan(std::forward<decltype(in1)>(in1));
     const auto b = core::to_const_mdspan(std::forward<decltype(in2)>(in2));
 
     constexpr auto ra = decltype(a)::rank();
     constexpr auto rb = decltype(b)::rank();
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    constexpr auto policy = core::alias_mode_v<out_t>;
 
     using calc_t = core::calc_type_t<dtype, decltype(a), decltype(b)>;
 
@@ -200,7 +200,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         }
 
         if (a.extent(ra - 1) == 0) {
-            fill<backend>(result, calc_t{});
+            mdtensor::fill(exec, result, calc_t{});
             return result;
         }
 
@@ -225,6 +225,17 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         return result;
     }
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto dot(auto &&in1, auto &&in2,
+                                 out_t &&out = out_t{std::nullopt})
+    requires detail::product_inputs_c<detail::product_kind::dot, dtype,
+                                      decltype(in1), decltype(in2), out_t>
+{
+    return mdtensor::linalg::dot<dtype>(
+        exec::accurate, std::forward<decltype(in1)>(in1),
+        std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

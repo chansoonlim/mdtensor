@@ -14,6 +14,8 @@ compare = Path(__file__).resolve().parents[2] / "benchmarks" / "compare.py"
 for workers in ("1", "4"):
     report = json.loads((directory / f"{workers}.json").read_text())
     context = report["context"]
+    if context["mdtensor.accuracy"] != "accurate":
+        raise SystemExit("Unexpected default numerical policy")
     if context["mdtensor.shape"] != "n" or context["mdtensor.layout"] != "contiguous row-major":
         raise SystemExit("Unexpected add workload")
     for key in ("omp_num_threads", "omp_max_threads", "omp_thread_limit", "omp_probe_team"):

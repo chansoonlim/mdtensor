@@ -58,9 +58,9 @@ TEST(BooleanReduction, EmptyReducedAndRetainedAxes) {
 
 TEST(BooleanReduction, MiddleAndLastRowsDecideColumns) {
 #ifdef MDTENSOR_USE_OPENMP
-    constexpr auto backend = md::Backend::OPENMP;
+    constexpr auto policy = md::exec::openmp;
 #else
-    constexpr auto backend = md::Backend::AUTO;
+    constexpr auto policy = md::exec::accurate;
 #endif
     constexpr md::tensor<bool, md::extents<std::size_t, 3, 1>> where{
         {true, false, true}};
@@ -77,13 +77,13 @@ TEST(BooleanReduction, MiddleAndLastRowsDecideColumns) {
                 x(1, j) = bits & 2;
                 x(2, j) = bits & 1;
             }
-            const auto all_rows = md::all<false, backend>(x, along_rows);
-            const auto any_row = md::any<false, backend>(x, along_rows);
+            const auto all_rows = md::all(policy, x, along_rows);
+            const auto any_row = md::any(policy, x, along_rows);
             // A broadcast mask forces the general slice path.
             const auto masked_all =
-                md::all<false, backend>(x, along_rows, std::nullopt, where);
+                md::all(policy, x, along_rows, std::nullopt, where);
             const auto masked_any =
-                md::any<false, backend>(x, along_rows, std::nullopt, where);
+                md::any(policy, x, along_rows, std::nullopt, where);
             for (int j = 0; j < width; ++j) {
                 SCOPED_TRACE(j);
                 EXPECT_EQ(all_rows(j), x(0, j) && x(1, j) && x(2, j));

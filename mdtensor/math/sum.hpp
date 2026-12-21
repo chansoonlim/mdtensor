@@ -230,7 +230,32 @@ template <typename View>
 concept direct_sum_operand = core::detail::direct_view<View> &&
                              !std::is_volatile_v<typename View::element_type>;
 
-template <bool scalar_mask, bool Protect, typename Row, typename Calc>
+// Use blocks of 128, 256 or 1024 terms with 8, 16 or 32 independent
+// lanes. Wider blocks reduce recursion but change rounding under cancellation.
+// Only direct, unmasked, unseeded, same-dtype rows can retry after overflow
+// without rereading an accessor or splitting the selected input differently.
+template <core::Accuracy A>
+inline constexpr std::size_t sum_leaf_size =
+    A == core::Accuracy::FAST       ? 1024
+    : A == core::Accuracy::BALANCED ? 256
+                                    : sum_block_size;
+
+template <std::size_t Leaf, bool Small, core::floating_c Calc>
+[[nodiscard]] constexpr Calc contiguous_sum(const Calc *p, std::size_t n) {
+    if constexpr (!Small && Leaf > sum_block_size) {
+        // Keep constant evaluation on the original tree. An overflow cannot
+        // be caught and retried inside a constant expression.
+        if (!std::is_constant_evaluated() && n > sum_block_size) {
+            const auto x = pairwise_sum<Calc, false, false, Leaf>(p, 0, n);
+            if (core::is_finite_value(x))
+                return x;
+        }
+    }
+    return pairwise_sum<Calc, Small>(p, 0, n);
+}
+
+template <bool scalar_mask, bool Protect, std::size_t Leaf, typename Row,
+          typename Calc>
 #if defined(__ASSOCIATIVE_MATH__) && defined(REAL_GCC)
 __attribute__((optimize("no-associative-math")))
 #endif
@@ -280,7 +305,11 @@ sum_row(const Row &row, const auto &mask, Calc seed,
                         tiny |= m - 1 < limit - 1;
                     }
                     if (!tiny)
-                        return pairwise_sum<Calc, small>(p, 0, length);
+                        return contiguous_sum<Leaf, small>(p, length);
+                } else if constexpr (!Protect &&
+                                     std::same_as<Calc,
+                                                  typename Row::value_type>) {
+                    return contiguous_sum<Leaf, small>(p, length);
                 }
                 return pairwise_sum<Calc, small, Protect>(p, 0, length);
             }
@@ -323,7 +352,7 @@ sum_row(const Row &row, const auto &mask, Calc seed,
 // unsigned modular arithmetic (or logical OR for an explicit bool dtype).
 struct integer_sum_plan {};
 
-template <bool scalar_mask, bool, core::integral_c Calc>
+template <bool scalar_mask, bool, std::size_t, core::integral_c Calc>
 [[nodiscard]] constexpr Calc sum_row(const auto &row, const auto &mask,
                                      Calc seed, integer_sum_plan) {
     const auto n = static_cast<std::size_t>(row.extent(0));
@@ -337,6 +366,13 @@ template <bool scalar_mask, bool, core::integral_c Calc>
 }
 
 #ifdef MDTENSOR_USE_OPENMP
+
+[[nodiscard]] inline bool parallel_floating_sum_rows(const auto &dest) {
+    // Multiple axes can contribute to one floating reduction. Count output
+    // elements and skip even serialized outer teams.
+    return dest.size() > 1 && omp_get_level() == 0 &&
+           omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
+}
 
 template <core::Backend backend, std::size_t brank>
 [[nodiscard]] inline bool parallel_sum_rows(const auto &src) {
@@ -400,10 +436,7 @@ constexpr void sum_batch(auto &&op, const Src &src, const Dest &dest,
             if constexpr (integer_rows) {
                 return parallel_sum_rows<backend, brank>(src);
             } else {
-                // Multiple axes can contribute to one floating reduction.
-                // Count output elements, and skip even serialized outer teams.
-                return dest.size() > 1 && omp_get_level() == 0 &&
-                       omp_get_max_threads() > 1 && omp_get_thread_limit() > 1;
+                return parallel_floating_sum_rows(dest);
             }
         };
         if (!std::is_constant_evaluated() && parallel()) {
@@ -456,8 +489,8 @@ constexpr void snapshot_sum_rows(const Rows &rows, const auto &selection,
 }
 
 template <class calc_t, bool keepdims, core::Backend backend,
-          core::AliasMode policy, bool fresh, class view_t, class mask_t,
-          class initial_t>
+          core::AliasMode policy, bool fresh, std::size_t Leaf, class view_t,
+          class mask_t, class initial_t>
 constexpr void sum_into(auto &result, auto dims, const view_t &values,
                         const mask_t &mask, const initial_t &initial) {
     constexpr auto rank = view_t::rank();
@@ -478,10 +511,12 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
         detail::reduce_numeric<keepdims, backend, policy>(
             [&] {
                 if constexpr (core::nullopt_t_c<initial_t>) {
-                    fill<setup>(sums, calc_t{0});
+                    mdtensor::fill(exec::accurate.on<setup>(), sums, calc_t{0});
                 } else {
-                    static_cast<void>(full<calc_t, setup, policy>(
-                        core::to_mdspan(sums).extents(), initial, sums));
+                    static_cast<void>(mdtensor::full<calc_t>(
+                        exec::accurate.on<setup>(),
+                        core::to_mdspan(sums).extents(), initial,
+                        mdtensor::with_alias_mode<policy>(sums)));
                 }
             },
             [](const auto &value, auto &sum, const auto &selected) {
@@ -528,10 +563,11 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
                                                  : setup;
             if constexpr (scalar_seed) {
                 // An empty reduction axis can leave a nonempty output.
-                fill<init>(result, seed);
+                mdtensor::fill(exec::accurate.on<init>(), result, seed);
             } else {
-                static_cast<void>(
-                    full<calc_t, init, policy>(dest.extents(), seeds, dest));
+                static_cast<void>(mdtensor::full<calc_t>(
+                    exec::accurate.on<init>(), dest.extents(), seeds,
+                    mdtensor::with_alias_mode<policy>(dest)));
             }
             return;
         }
@@ -569,7 +605,7 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
                                                const auto &selected) {
                         using storage_t = typename dest_t::value_type;
                         out = core::detail::fp_cast<storage_t>(
-                            detail::sum_row<scalar_mask, protect>(
+                            detail::sum_row<scalar_mask, protect, Leaf>(
                                 row, selected, seed, plan));
                     },
                     src, out_rows, masks);
@@ -586,7 +622,7 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
                                              const auto &start) {
                             using storage_t = typename dest_t::value_type;
                             out = core::detail::fp_cast<storage_t>(
-                                detail::sum_row<scalar_mask, protect>(
+                                detail::sum_row<scalar_mask, protect, Leaf>(
                                     row, selected,
                                     core::detail::fp_cast<calc_t>(start), plan));
                         },
@@ -627,16 +663,15 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
 } // namespace detail
 
 template <typename dtype = void, bool keepdims = false,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO, std::integral axes_t,
-          axes_t... axes, typename out_t = std::nullopt_t,
-          typename initial_t = std::nullopt_t,
+          core::policy_c P, std::integral axes_t, axes_t... axes,
+          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
-                                 std::integer_sequence<axes_t, axes...> dims,
-                                 out_t &&out = out_t{std::nullopt},
-                                 const initial_t &initial = std::nullopt,
-                                 const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto
+sum(P, const core::arithmetic_tensor_c auto &in,
+    std::integer_sequence<axes_t, axes...> dims,
+    out_t &&out = out_t{std::nullopt},
+    const initial_t &initial = std::nullopt,
+    const where_t &where = std::nullopt)
     requires(core::ufunc_dtype_c<dtype> &&
              core::ufunc_output_c<
                  out_t, detail::sum_accumulator_t<dtype, decltype(in)>> &&
@@ -647,7 +682,7 @@ template <typename dtype = void, bool keepdims = false,
     const auto values = core::to_const_mdspan(in);
     const auto mask = core::to_const_mdspan(where);
     constexpr auto policy = core::detail::checked_input_policy<
-        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        core::alias_mode_v<out_t>, core::nullopt_t_c<out_t>,
         decltype(values), decltype(mask),
         decltype(core::to_const_mdspan(initial))>;
     auto result = detail::reduction_result<calc_t, keepdims>(
@@ -655,30 +690,83 @@ template <typename dtype = void, bool keepdims = false,
     if (core::to_mdspan(result).empty())
         return result;
 
+    constexpr auto leaf = [] {
+        using value_t = typename decltype(values)::value_type;
+        if constexpr (core::detail::binary_float<calc_t> &&
+                      std::same_as<calc_t, value_t> &&
+                      detail::direct_sum_operand<decltype(values)> &&
+                      core::is_always_c_contiguous<decltype(values)>() &&
+                      core::nullopt_t_c<initial_t> &&
+                      core::nullopt_t_c<where_t>)
+            return detail::sum_leaf_size<P::accuracy>;
+        else
+            return detail::sum_block_size;
+    }();
+    // Staging a custom seed must not turn an ordered sum into a team
+    // launch. Decide eligibility from the original operand.
+    constexpr auto backend =
+        detail::direct_sum_operand<decltype(core::to_const_mdspan(initial))>
+            ? P::backend
+            : core::Backend::NATIVE;
     detail::with_reduction_inputs<calc_t, false>(
         values, mask, initial,
         [&](const auto &src, const auto &use, const auto &seed) {
             detail::sum_into<calc_t, keepdims, backend, policy,
-                             core::nullopt_t_c<out_t>>(
+                             core::nullopt_t_c<out_t>, leaf>(
                 result, dims, src, use, seed);
         });
     return result;
 }
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename initial_t = std::nullopt_t,
           typename where_t = std::nullopt_t>
     requires(!core::integer_sequence_c<initial_t> &&
              core::ufunc_dtype_c<dtype>)
-[[nodiscard]] constexpr auto sum(const core::arithmetic_tensor_c auto &in,
-                                 const initial_t &initial = std::nullopt,
-                                 const where_t &where = std::nullopt)
+[[nodiscard]] constexpr auto
+sum(P execution, const core::arithmetic_tensor_c auto &in,
+    const initial_t &initial = std::nullopt,
+    const where_t &where = std::nullopt)
     requires core::reduction_shape_c<decltype(in), axes<>, false,
                                      std::nullopt_t, where_t, initial_t>
 {
-    return sum<dtype, false, backend, mode>(in, axes<>{}, std::nullopt, initial,
-                                            where);
+    return mdtensor::sum<dtype>(
+        execution, in, axes<>{}, std::nullopt, initial, where);
+}
+
+template <typename dtype = void, bool keepdims = false,
+          std::integral axes_t, axes_t... axes,
+          typename out_t = std::nullopt_t, typename initial_t = std::nullopt_t,
+          typename where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+sum(const core::arithmetic_tensor_c auto &in,
+    std::integer_sequence<axes_t, axes...> dims,
+    out_t &&out = out_t{std::nullopt},
+    const initial_t &initial = std::nullopt,
+    const where_t &where = std::nullopt)
+    requires(core::ufunc_dtype_c<dtype> &&
+             core::ufunc_output_c<
+                 out_t, detail::sum_accumulator_t<dtype, decltype(in)>> &&
+             core::reduction_shape_c<decltype(in), decltype(dims), keepdims,
+                                     out_t, where_t, initial_t>)
+{
+    return mdtensor::sum<dtype, keepdims>(
+        exec::accurate, in, dims, std::forward<out_t>(out), initial, where);
+}
+
+template <typename dtype = void, typename initial_t = std::nullopt_t,
+          typename where_t = std::nullopt_t>
+    requires(!core::integer_sequence_c<initial_t> &&
+             core::ufunc_dtype_c<dtype>)
+[[nodiscard]] constexpr auto
+sum(const core::arithmetic_tensor_c auto &in,
+    const initial_t &initial = std::nullopt,
+    const where_t &where = std::nullopt)
+    requires core::reduction_shape_c<decltype(in), axes<>, false,
+                                     std::nullopt_t, where_t, initial_t>
+{
+    return mdtensor::sum<dtype>(
+        exec::accurate, in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

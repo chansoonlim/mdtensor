@@ -18,7 +18,7 @@ struct Target {
         return !std::is_same_v<dtype, bool>;
     }
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -29,7 +29,7 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::negative<void, backend>(in, out));
+            static_cast<void>(md::negative(policy, in, out));
             benchmark::ClobberMemory();
         }
     }

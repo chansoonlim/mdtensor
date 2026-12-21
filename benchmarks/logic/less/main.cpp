@@ -12,9 +12,9 @@
 struct Operation {
     static constexpr std::less<> reference{};
 
-    template <md::Backend backend>
+    template <auto policy>
     static void apply(const auto &a, const auto &b, auto &out) {
-        static_cast<void>(md::less<backend>(a, b, out));
+        static_cast<void>(md::less(policy, a, b, out));
     }
 };
 

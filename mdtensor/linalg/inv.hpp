@@ -16,7 +16,8 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::floating_c calc_t>
+template <core::floating_c calc_t,
+          core::Accuracy accuracy = core::Accuracy::ACCURATE>
 [[nodiscard]] constexpr bool inv_ufunc_native(auto &&in, auto &&out) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto out_mds =
@@ -24,18 +25,19 @@ template <core::floating_c calc_t>
 
     // Generate the identity on demand. Its order also equals the output
     // column count, which can be the only statically known dimension.
-    return detail::solve_columns<calc_t, decltype(out_mds)::static_extent(1)>(
+    return detail::solve_columns<calc_t, decltype(out_mds)::static_extent(1),
+                                 accuracy>(
         in_mds, out_mds,
         [](std::size_t i, std::size_t col) { return i == col; });
 }
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt})
-    requires detail::square_matrix_c<decltype(in)>
+[[nodiscard]] constexpr auto inv(P, auto &&in,
+                                 out_t &&out = out_t{std::nullopt})
+    requires detail::square_call_c<dtype, decltype(in), out_t>
 {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     detail::check_square(in_mds);
@@ -47,11 +49,11 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    constexpr auto policy = core::alias_mode_v<out_t>;
     const auto run = [&](const auto &matrix) {
-        core::batch<backend, policy>(
+        core::batch<P::backend, policy>(
             [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::inv_ufunc_native<calc_t>(
+                valid = ufunc::inv_ufunc_native<calc_t, P::accuracy>(
                     std::forward<decltype(in)>(in),
                     std::forward<decltype(out)>(out));
             },
@@ -71,6 +73,15 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     }
 
     return std::pair{std::move(out_md), std::move(valid)};
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt})
+    requires detail::square_call_c<dtype, decltype(in), out_t>
+{
+    return mdtensor::linalg::inv<dtype>(
+        exec::accurate, std::forward<decltype(in)>(in),
+        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

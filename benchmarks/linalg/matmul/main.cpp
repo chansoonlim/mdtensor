@@ -24,7 +24,7 @@ template <std::size_t Rank> struct Target {
         return Rank == 2 || std::is_same_v<dtype, float>;
     }
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline md::Backend run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -44,12 +44,13 @@ template <std::size_t Rank> struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::linalg::matmul<void, backend>(in1, in2, out));
+            static_cast<void>(md::linalg::matmul(policy, in1, in2, out));
             benchmark::ClobberMemory();
         }
 
         auto selected = md::Backend::NATIVE;
 #ifdef MDTENSOR_USE_OPENMP
+        constexpr auto backend = policy.backend;
         if constexpr (backend == md::Backend::AUTO ||
                       backend == md::Backend::OPENMP) {
             if (md::linalg::detail::parallel_matmul<backend>(

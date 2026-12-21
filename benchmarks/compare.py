@@ -70,7 +70,8 @@ def compare(before, after):
 CONTEXT = ("host_name", "num_cpus", "library_version", "library_build_type",
            "mdtensor.cpu", "mdtensor.affinity", "mdtensor.compiler",
            "mdtensor.cplusplus", "mdtensor.flags", "mdtensor.fp",
-           "mdtensor.shape", "mdtensor.layout", "mdtensor.openmp")
+           "mdtensor.shape", "mdtensor.layout", "mdtensor.openmp",
+           "mdtensor.accuracy")
 OPENMP = ("mdtensor.omp_num_threads", "mdtensor.omp_max_threads",
           "mdtensor.omp_thread_limit", "mdtensor.omp_dynamic",
           "mdtensor.omp_proc_bind", "mdtensor.omp_places",

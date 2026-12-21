@@ -12,7 +12,7 @@
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::batch;
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -21,7 +21,7 @@ struct Target {
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            auto out = md::copy<void, backend>(in);
+            auto out = md::copy(policy, in);
 
             benchmark::DoNotOptimize(out);
             benchmark::ClobberMemory();

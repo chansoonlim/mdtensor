@@ -35,7 +35,7 @@ extern "C" void __wrap_GOMP_parallel(void (*fn)(void *), void *arg,
 }
 
 TEST(BooleanReduction, OneRegionPerOutputBatch) {
-    constexpr auto backend = md::Backend::OPENMP;
+    constexpr auto policy = md::exec::openmp;
     for (int n : {0, 1, 37, 512}) {
         SCOPED_TRACE(n);
         auto x = md::ones<bool>(md::dims<2>{n, n});
@@ -44,7 +44,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
         auto out = md::ones<bool>(md::dims<1>{n});
         const auto expected = n == 0 ? 0u : 1u;
         regions = 0;
-        static_cast<void>(md::all<false, backend>(x, md::axes<0>{}, out));
+        static_cast<void>(md::all(policy, x, md::axes<0>{}, out));
         EXPECT_EQ(regions.load(), expected);
         for (int j = 0; j < n; ++j)
             EXPECT_EQ(out(j), j != n - 1);
@@ -54,7 +54,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
         if (n > 0)
             x(n / 2, n - 1) = true;
         regions = 0;
-        static_cast<void>(md::any<false, backend>(x, md::axes<0>{}, out));
+        static_cast<void>(md::any(policy, x, md::axes<0>{}, out));
         EXPECT_EQ(regions.load(), expected);
         for (int j = 0; j < n; ++j)
             EXPECT_EQ(out(j), j == n - 1);
@@ -63,7 +63,7 @@ TEST(BooleanReduction, OneRegionPerOutputBatch) {
         // form just one team. Excluding every value leaves the identity.
         regions = 0;
         static_cast<void>(
-            md::any<false, backend>(x, md::axes<1>{}, out, false));
+            md::any(policy, x, md::axes<1>{}, out, false));
         EXPECT_EQ(regions.load(), expected);
         for (int j = 0; j < n; ++j)
             EXPECT_FALSE(out(j));

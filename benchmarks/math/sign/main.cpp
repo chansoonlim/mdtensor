@@ -12,7 +12,7 @@
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
 
-    template <typename dtype, md::Backend backend>
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
@@ -27,7 +27,7 @@ struct Target {
 
         for (auto _ : state) {
             static_cast<void>(
-                md::sign<md::detail::default_sign_dtype, backend>(in, out));
+                md::sign(policy, in, out));
             benchmark::ClobberMemory();
         }
 

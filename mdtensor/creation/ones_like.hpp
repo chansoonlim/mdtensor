@@ -13,17 +13,27 @@
 
 namespace mdtensor {
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto ones_like(auto &&in,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones_like(P policy,
+                                       detail::creation_source_c auto &&in,
                                        out_t &&out = out_t{std::nullopt}) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using value_t = core::calc_type_t<dtype, decltype(in_mds)>;
 
-    return full_like<value_t, backend>(std::forward<decltype(in)>(in),
-                                       value_t{1},
-                                       std::forward<decltype(out)>(out));
+    return mdtensor::full_like<value_t>(
+        policy, std::forward<decltype(in)>(in), value_t{1},
+        std::forward<out_t>(out));
+}
+
+template <core::ufunc_dtype_c dtype = void,
+          detail::creation_output_c out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto ones_like(detail::creation_source_c auto &&in,
+                                       out_t &&out = out_t{std::nullopt}) {
+    return mdtensor::ones_like<dtype>(
+        exec::accurate, std::forward<decltype(in)>(in),
+        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor
