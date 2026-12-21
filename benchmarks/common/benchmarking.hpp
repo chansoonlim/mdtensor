@@ -235,14 +235,17 @@ make_benchmark_name(const Settings &settings, std::string_view dtype_name,
     return prefix + std::string(dtype_name) + "/" + std::string(mpmode_name);
 }
 
-// Google Benchmark stops the clock when the state loop finishes. Resolve
-// labels here, without instrumenting the measured operation or its hot loop.
+// Google Benchmark stops the clock when the state loop finishes. Label
+// the operation's actual choice whenever the target returns it.
 template <typename Target, typename dtype, auto policy>
 inline void measure(benchmark::State &state) {
     constexpr auto path = Target::dispatch;
     const auto n = static_cast<std::size_t>(state.range(0));
-    if constexpr (path == Dispatch::rows) {
-        // The operation's own decision needs the actual multidimensional view.
+    if constexpr (path == Dispatch::rows ||
+                  (path == Dispatch::elementwise && requires {
+                       { Target::template run<dtype, policy>(state) }
+                           -> std::same_as<md::Backend>;
+                   })) {
         const auto selected = Target::template run<dtype, policy>(state);
         if (n)
             label_backend(state, selected);
@@ -410,6 +413,8 @@ template <typename Target, typename dtype>
 template <typename Target>
 [[nodiscard]] inline std::size_t register_benchmarks(const Options &options,
                                                      const Settings &settings) {
+    if constexpr (requires { Target::configure(options); })
+        Target::configure(options);
     const bool all = options.dtype == "all";
     std::size_t count = 0;
 

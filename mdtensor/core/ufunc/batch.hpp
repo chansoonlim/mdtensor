@@ -252,18 +252,41 @@ template <class T, class Op> constexpr auto arithmetic_kernel(Op op) {
     }
 }
 
+// Only explicitly observed built-ins carry a request and report the loop
+// actually entered. Ordinary kernels have no runtime state or extra branch.
+template <class Kernel> struct routed_kernel {
+    Kernel kernel;
+    Backend preferred;
+    Backend &actual;
+};
+
+template <class T> inline constexpr bool is_routed = false;
+template <class K> inline constexpr bool is_routed<routed_kernel<K>> = true;
+
 template <Backend backend, typename Shape, bool... input, typename... Views>
-constexpr void run_builtin(auto &op, const Shape &shape,
+constexpr void run_builtin(auto &call, const Shape &shape,
                            std::integer_sequence<bool, input...>,
                            const Views &...views) {
+    constexpr bool routed = is_routed<std::remove_cvref_t<decltype(call)>>;
+    auto &op = [&]() -> auto & {
+        if constexpr (routed)
+            return call.kernel;
+        else
+            return call;
+    }();
     constexpr auto rank = Shape::rank();
     if constexpr (rank > 0 && backend != Backend::NATIVE &&
                   (direct_view<Views> && ...)) {
         if (!std::is_constant_evaluated() &&
             ((input || views.is_unique()) && ...)) {
+            auto requested = backend;
+            if constexpr (routed && backend == Backend::AUTO)
+                requested = call.preferred;
             const auto selected = select_elementwise_backend(
-                backend, shape.extent(0), shape.extent(rank - 1),
+                requested, shape.extent(0), shape.extent(rank - 1),
                 extents_size(shape));
+            if constexpr (routed)
+                call.actual = selected;
 #ifdef MDTENSOR_USE_OPENMP
             if (selected == Backend::OPENMP) {
                 return parallel_elementwise_loop<rank>(op, views...);
@@ -278,6 +301,8 @@ constexpr void run_builtin(auto &op, const Shape &shape,
             }
         }
     }
+    if constexpr (routed)
+        call.actual = Backend::NATIVE;
     if constexpr (rank > 0 && (direct_view<Views> && ...) &&
                   requires { op.gradual; }) {
         if (!std::is_constant_evaluated() && !protect_subnormals())

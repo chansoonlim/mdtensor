@@ -1,6 +1,20 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//:macro.bzl", "mdtensor_benchmark")
 
 mdtensor_benchmark(
     name = "main",
     srcs = ["main.cpp"],
+)
+
+# Use the consumer's Bazel configuration, including its ISA and parallel
+# runtime. The existing :main keeps its usual native benchmark settings.
+cc_binary(
+    name = "deployment",
+    srcs = ["main.cpp"],
+    tags = ["manual"],
+    deps = [
+        "//:mdtensor",
+        "//benchmarks/common:benchmarking",
+        "@google_benchmark//:benchmark",
+    ],
 )

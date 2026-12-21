@@ -14,3 +14,13 @@ mdtensor_cc_test(
     name = "access",
     srcs = ["access.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "tuning",
+    srcs = ["tuning.cpp"],
+)
+
+mdtensor_cc_test(
+    name = "profile",
+    srcs = ["profile.cpp"],
+)

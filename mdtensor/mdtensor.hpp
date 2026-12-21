@@ -19,4 +19,5 @@
 #include "manipulation/manipulation.hpp"
 #include "math/math.hpp"
 #include "random/random.hpp"
+#include "tuning.hpp"
 #include "util/util.hpp"

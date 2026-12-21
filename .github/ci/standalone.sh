@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Check benchmark aggregation on the host without timing a shared runner.
 python3 -B -m unittest discover -s benchmarks -p test_compare.py
+python3 -B -m unittest discover -s tools/tuning
 
 first_block() {
     awk -v lang="$1" '$0 == "```" lang { body = 1; next }

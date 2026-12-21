@@ -22,6 +22,7 @@
 #include "mdtensor/manipulation/concatenate.hpp"
 #include "mdtensor/manipulation/flatten.hpp"
 #include "mdtensor/math/add.hpp"
+#include "mdtensor/tuning.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -63,6 +64,40 @@ extern "C" void *__wrap__Znwm(std::size_t n) {
 extern "C" void *__wrap__Znam(std::size_t n) {
     record(n);
     return __real__Znam(n);
+}
+
+TEST(AliasCost, TunedAndPreparedAddUsePreallocatedOutput) {
+    // Both validated scopes choose SIMD for 4096 elements on one worker.
+    constexpr md::tuning::Environment env{123, 1};
+    constexpr unsigned char bytes[]{
+        77, 68, 84, 65, 68, 68, 48, 49, 123, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0, 2, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0, 2, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0,
+        2, 0, 0, 0, 2, 0, 0, 0, 12, 0, 119, 48};
+#ifdef MDTENSOR_USE_OPENMP
+    if (omp_get_max_threads() != 1 || omp_get_dynamic())
+        GTEST_SKIP() << "One-worker profile";
+#endif
+    const auto ctx = md::tuning::make_context(
+        md::tuning::Profile::decode(bytes, env), env);
+    md::tensor<float, md::dims<1>> a(4096), b(4096), out(4096);
+    for (std::size_t i = 0; i < 4096; ++i) {
+        a(i) = static_cast<float>(i);
+        b(i) = 1.f;
+    }
+    bool hit = false;
+    const auto lookup = measure([&] {
+        hit = ctx.add(md::exec::balanced, a, b, out).hit;
+    });
+    EXPECT_TRUE(hit);
+    EXPECT_EQ(lookup.calls, 0u);
+    EXPECT_EQ(out(4095), 4096.f);
+    const auto plan = ctx.prepare_add(md::exec::balanced, a, b, out);
+    b(4095) = 2.f;
+    const auto reuse = measure([&] { hit = plan.try_execute(a, b, out); });
+    EXPECT_TRUE(hit);
+    EXPECT_EQ(reuse.calls, 0u);
+    EXPECT_EQ(out(4095), 4097.f);
 }
 
 TEST(AliasCost, DirectTaggedConversionNeedsNoScratch) {

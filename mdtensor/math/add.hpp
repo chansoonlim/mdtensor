@@ -50,6 +50,17 @@ add_ufunc(const core::arithmetic_c auto &in1,
 
 } // namespace ufunc
 
+namespace core::detail {
+
+// Share the exact guarded and gradual kernels with observed add calls.
+template <class T> constexpr auto add_kernel() {
+    return arithmetic_kernel<T>([]<bool protect>(auto &&...xs) {
+        ufunc::add_ufunc<T, protect>(xs...);
+    });
+}
+
+} // namespace core::detail
+
 template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
@@ -63,10 +74,8 @@ template <core::ufunc_dtype_c dtype = void, core::policy_c P,
 {
     using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
     return core::detail::apply_elementwise<calc_t, P::backend>(
-        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
-            ufunc::add_ufunc<calc_t, protect>(xs...);
-        }),
-        std::forward<out_t>(out), where, in1, in2);
+        core::detail::add_kernel<calc_t>(), std::forward<out_t>(out), where,
+        in1, in2);
 }
 
 template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
