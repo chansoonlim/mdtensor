@@ -357,9 +357,21 @@ for target in "${targets[@]}"; do
             check_repetitions
             if [[ -x ${exe%/*}/miss ]]; then
                 (
+                    unset MDTENSOR_TUNING_PROFILE
                     exe=${exe%/*}/miss
                     name=add_miss
                     for path in plain direct prepared executor; do
+                        expect auto 31 32 --benchmark_filter="/$path/" \
+                            "auto/$path/31 selected=native" "auto/$path/32 selected=simd"
+                    done
+                )
+            fi
+            if [[ -x ${exe%/*}/lazy ]]; then
+                (
+                    unset MDTENSOR_TUNING_PLAN
+                    exe=${exe%/*}/lazy
+                    name=add_lazy
+                    for path in plain planned; do
                         expect auto 31 32 --benchmark_filter="/$path/" \
                             "auto/$path/31 selected=native" "auto/$path/32 selected=simd"
                     done

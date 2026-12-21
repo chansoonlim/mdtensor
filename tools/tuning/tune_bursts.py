@@ -8,6 +8,7 @@ import csv
 import json
 import os
 from pathlib import Path
+from statistics import median
 import struct
 import sys
 import tempfile
@@ -16,12 +17,14 @@ import zlib
 import tune_add as add
 from progress import Progress, atomic_json, digest
 import ranges
+from state_cost import predict_burst
 
 FORMAT = "MDTSEQ01"
 MAX_BYTES = 16 * 1024 * 1024
 SIZES = [12288, 32768, 65536, 131071, 131072, 262144]
 CALLS = [1, 2, 4, 8, 16, 32]
 GAPS = [0, 100, 1000, 10000]
+PREPARE_SEEDS = (11, 13, 15)
 
 
 def encode_schedule(key, tables):
@@ -78,13 +81,41 @@ def approved_counts(cases):
             for (gap, n, scope, backend), calls in sorted(wins.items())]
 
 
-def cost_rows(cases, steady):
-    """Compare predictions with actual totals. Only measured totals authorize hits.
+def calibrate_routes(session, models, intervals, data, work):
+    """Isolate plan setup and compare approved scopes on fresh, matched seeds.
 
-    The first-call and sustained terms come from independent discovery rounds.
-    A gap with no k=1 measurement has no fitted intercept. When available,
-    include a measured plan construction exactly once in the prediction.
+    A shared backend prediction cannot capture differences in dispatch overhead.
+    On dual hits time both paths, including one preparation for the whole group.
+    These samples never change approvals or the independent backend forecast.
     """
+    table = work / "approved.bin"
+    table.write_bytes(data)
+    selected = {(n, scope): b for n, _, scope, b in intervals}
+    direct = {n for n, scope in selected if scope == "api_out"}
+    dual = {n for n in direct if (n, "prepared_execute") in selected}
+    session.progress.stage("plan setup", (len(models) + len(dual)) * len(PREPARE_SEEDS))
+    for model in models:
+        n = model["n"]
+        times = {scope: [] for scope in add.DYNAMIC}
+        for i, seed in enumerate(PREPARE_SEEDS):
+            scopes = add.DYNAMIC if n in dual else ("prepared_execute",)
+            for scope in (scopes[::-1] if i % 2 else scopes):
+                backend = selected.get((n, scope))
+                _, measured = session.measure(n, "auto", seed, scope,
+                                              backend or model["baseline"], table,
+                                              "hit" if backend else "miss")
+                times[scope].append(measured["burst"])
+        model["predicted_prepare_ns"] = median(session.preparations[n, seed, False]
+                                               for seed in PREPARE_SEEDS)
+        if n in dual:
+            model["scope_group_ns"] = {scope: median(values) for scope, values in times.items()}
+
+
+def cost_rows(cases, steady):
+    """Compare conditional predictions with measured totals. Only audits authorize hits."""
+    def error(estimate, measured):
+        return None if estimate is None else 100 * (estimate / measured - 1)
+
     starts = {(c["idle_us"], m["n"]): m["costs"] for c in cases if c["calls"] == 1
               for m in c["models"]}
     slopes = {m["n"]: m["costs"] for m in steady["models"]} if steady else {}
@@ -100,15 +131,21 @@ def cost_rows(cases, steady):
             source = row["selected"] if row["hit"] else "auto"
             first = starts.get((gap, n), {}).get(source, {}).get("median_ns")
             slope = slopes.get(n, {}).get(source, {}).get("median_ns")
-            estimate = None
-            if first is not None and (slope is not None or k == 1):
-                estimate = first + (k - 1) * (slope or 0) + (row["prepare_ns"] or 0)
+            prepare = model.get("predicted_prepare_ns") if scope == "prepared_execute" else 0
+            group = model["costs"][source]["median_ns"]
+            prediction = predict_burst(row["selected"], k, discovery=group,
+                                       first=first, steady=slope, prepare=prepare)
+            measured = row["tuned_ns"]
             yield dict(idle_us=gap, calls=k, n=n, scope=scope, baseline=row["baseline"],
                        candidate=model["candidate"], holdout=reasons[n, scope],
                        hit=row["hit"], selected=row["selected"], first_ns=first, steady_ns=slope,
-                       prepare_ns=row["prepare_ns"], predicted_ns=estimate, plain_ns=row["plain_ns"],
-                       measured_ns=row["tuned_ns"], control_ns=row["control_ns"],
-                       per_call_ns=row["tuned_ns"] / k, speedup=row["speedup"],
+                       prepare_ns=row["prepare_ns"], predicted_prepare_ns=prepare,
+                       prediction_request=source, **prediction,
+                       scope_group_ns=model.get("scope_group_ns", {}).get(scope),
+                       error_pct=error(prediction["predicted_ns"], measured),
+                       linear_error_pct=error(prediction["linear_ns"], measured),
+                       plain_ns=row["plain_ns"], measured_ns=measured, control_ns=row["control_ns"],
+                       per_call_ns=measured / k, speedup=row["speedup"],
                        control_speedup=row["control_speedup"], worst_ratio=max(row["gate_ratios"]))
 
 
@@ -133,11 +170,12 @@ def calibrate(args):
                 progress.prefix = f"burst {len(cases)+1}/{count} idle_us={gap} calls={k} "
                 run.idle_us, run.burst_calls = gap, k
                 session.preparations.clear()
-                models, validation, _, audits, _ = add.measure_table(session, work)
+                models, validation, _, audits, data = add.measure_table(session, work)
                 key = add.environment(session.context)
                 if expected is not None and key != expected:
                     raise ValueError("steady and burst environments differ")
                 tables[gap, k] = audits[-1]["intervals"]
+                calibrate_routes(session, models, tables[gap, k], data, work)
                 cases.append(dict(calls=k, idle_us=gap, models=models, validation=validation,
                                   audits=audits, intervals=tables[gap, k]))
 
@@ -147,7 +185,7 @@ def calibrate(args):
         data = encode_schedule(key, tables)
         atomic_json(work / "profile.json", dict(
             format=FORMAT, fingerprint=key[0], workers=key[1], steady=tables.get((0, 0)),
-            cases=cases, approved_counts=approved_counts(cases),
+            cases=cases, approved_counts=approved_counts(cases), prepare_seeds=PREPARE_SEEDS,
             cost_unit="ns_per_group_including_one_preparation"))
         rows = iter(cost_rows(cases, steady))
         with (work / "costs.csv").open("w", newline="") as f:

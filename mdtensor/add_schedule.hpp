@@ -62,6 +62,16 @@ class AddWorkload {
         return calls_ != 0 || idle_us_ == 0;
     }
 
+    // Convert the caller's expression count to unfused kernel invocations.
+    // An invalid or overflowing key must never turn into steady().
+    [[nodiscard]] constexpr AddWorkload
+    kernels(std::size_t per_expression) const noexcept {
+        if (!valid() || !per_expression ||
+            (calls_ && per_expression > 1024 / calls_))
+            return {1, 0};
+        return {idle_us_, static_cast<std::uint32_t>(calls_ * per_expression)};
+    }
+
     constexpr auto operator<=>(const AddWorkload &) const = default;
 };
 

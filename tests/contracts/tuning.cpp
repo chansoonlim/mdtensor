@@ -288,6 +288,41 @@ TEST_F(AddTuning, MissDoesNotAcquireAMeasuredChoiceOnRebind) {
         EXPECT_EQ(shifted(i), static_cast<float>(i) + 2.f);
 }
 
+TEST_F(AddTuning, PackedMissReportsTheCurrentLoopAcrossBothCrossovers) {
+    const auto ctx = context();
+    const auto seed = md::ones<float>(7);
+    const auto rhs = md::ones<float>(7);
+    auto dst = md::zeros<float>(7);
+    const auto plan = ctx.prepare_add(policy, seed, rhs, dst);
+    ASSERT_FALSE(plan.has_selection());
+#ifdef MDTENSOR_USE_OPENMP
+    omp_set_num_threads(2);
+#endif
+    // Rebind one unselected plan. The table contains other lengths and
+    // neither the original size nor the preparation team selects the loop.
+    for (const auto n : {0u, 1u, 31u, 33u, 131071u, 131072u}) {
+        const auto a = md::ones<float>(n);
+        const auto b = md::full<float>(n, 2.f);
+        auto out = md::zeros<float>(n);
+        const auto baseline = tuning::baseline_add(policy, a, b, out);
+        if (!n) {
+            EXPECT_EQ(baseline.backend, B::AUTO);
+        }
+        for (const bool prepared : {false, true}) {
+            if (n)
+                out(n - 1) = -1.f;
+            const auto d = prepared ? plan.execute(a, b, out)
+                                    : ctx.add(policy, a, b, out);
+            EXPECT_EQ(d.backend, baseline.backend);
+            EXPECT_EQ(d.reason, tuning::Reason::profile_miss);
+            EXPECT_FALSE(d.hit);
+            if (n) {
+                EXPECT_EQ(out(n - 1), 3.f);
+            }
+        }
+    }
+}
+
 TEST_F(AddTuning, LoopExecutorValidatesEachCallOnHitsMissesAndOtherPolicies) {
     float data[33]{}, values[32]{}, dst[32]{};
     const View a(data, 32), b(values, 32), out(dst, 32);

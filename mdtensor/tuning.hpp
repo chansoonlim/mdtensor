@@ -64,24 +64,33 @@ inline std::size_t length(const auto &a, const auto &b, const auto &out) {
     return core::detail::packed_add_length(a, b, out);
 }
 
-// Precondition: the caller has already established matching, packed and
-// pairwise disjoint views. Reuse the regular scalar kernel and the same
-// per-worker underflow policy without a second alias or broadcast pass.
+// The dynamic kernel only needs to return the actual backend. Keep
+// Decision construction with the caller. On GCC, inlining the full set
+// of scalar, SIMD and OpenMP loops into both entry points duplicates
+// their code and spills the aggregate return value even on a miss.
+#if defined(REAL_GCC)
+[[gnu::noinline]]
+#endif
+inline Backend observed_packed(const auto &a, const auto &b, auto &&out,
+                               Backend requested) {
+    auto actual = Backend::AUTO;
+    auto call = core::detail::routed_kernel{
+        core::detail::packed_add_kernel(), requested, actual};
+    core::detail::run_packed_add<Backend::AUTO>(call, a, b, out);
+    return actual;
+}
+
+// Requires nonempty, matching, pairwise disjoint packed operands.
 template <Backend Choice>
 inline Decision run_fixed(const auto &a, const auto &b, auto &&out,
                           Candidate choice = {}) {
-    auto kernel = core::detail::packed_add_kernel();
-    // Dynamic misses carry an AUTO request, so their choice follows the
-    // current selector even after rebinding. A static hit has no lookup.
     if constexpr (Choice == Backend::AUTO) {
-        Decision result{Backend::AUTO, false, choice.reason};
-        auto call = core::detail::routed_kernel{kernel, choice.backend,
-                                                result.backend};
-        core::detail::run_packed_add<Choice>(call, a, b, out);
-        result.hit = choice.reason == Reason::measured &&
-                     result.backend == choice.backend;
-        return result;
+        const auto actual = observed_packed(a, b, out, choice.backend);
+        const bool hit = choice.reason == Reason::measured &&
+                         actual == choice.backend;
+        return {actual, hit, choice.reason};
     } else {
+        auto kernel = core::detail::packed_add_kernel();
         core::detail::run_packed_add<Choice>(kernel, a, b, out);
         return {Choice, true, Reason::measured};
     }
@@ -232,6 +241,8 @@ template <core::policy_c P> class PreparedAdd {
 };
 
 class Context {
+    friend class AddPlanner;
+
     Profile profile_;
     detail::Guard guard_{};
 

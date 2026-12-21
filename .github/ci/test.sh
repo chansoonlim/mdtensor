@@ -60,7 +60,7 @@ fi
 # Compare the same numerical cases with and without relaxed arithmetic.
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
-    //tests/contracts:{main,policy,access,tuning,profile,static_tuning} //tests/stability:{main,policy}
+    //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add} //tests/stability:{main,policy}
     //tests/core/shape_range:main //tests/core/base/submdspan:main
     //tests/creation/{arange,eye,linspace}:main //tests/random/{rand,uniform}:main
     //tests/linalg/{alias,cholesky,contracts,inv,solve,lu,norm}:main
@@ -133,7 +133,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     if [[ $CI_COMPILER == clang ]]; then
         # Keep GNU linker wrappers and the OpenMP runtime probes on GCC.
         check_tests "${args[@]}" -c opt \
-            //tests/contracts:{main,policy,access,tuning,profile,static_tuning} //tests/core/shape_range:main \
+            //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add} //tests/core/shape_range:main \
             //tests/core/{elementwise,batch_while_alias}:main //tests/math/sum:main \
             //tests/creation/eye:main //tests/random/rand:main //tests/util/to_string:main \
             //tests/linalg/{norm,cholesky}:main //tests/linalg/contracts:policy \
@@ -154,14 +154,14 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     # Run the exception paths with ordinary FP semantics and an actual
     # OpenMP team too. Each test executable has its own Bazel process.
     check_tests "${args[@]}" -c opt \
-        "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning} //tests/creation/linspace:main \
+        "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add} //tests/creation/linspace:main \
         //tests/math/{bool_count,denormal,reduction_contract}:main
     test_numerical_fma
     test_robotics
     paths=(creation/arange creation/linspace math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
            linalg/solve linalg/lu linalg/norm linalg/inv math/sum
            linalg/dot linalg/cholesky linalg/matmul linalg/matvec linalg/vecmat)
-    targets=()
+    targets=(//benchmarks/math/add:{static,miss,lazy})
     for path in "${paths[@]}"; do targets+=("//benchmarks/$path:main"); done
     bazelisk --output_user_root=/ci/bazel-root build -c opt "${cache_args[@]}" --disk_cache= "${targets[@]}"
     bash .github/ci/benchmark_backends.sh bazel-bin/benchmarks "${paths[@]}"
@@ -195,7 +195,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     check_tests "${args[@]}" \
-        -c opt "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning} \
+        -c opt "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add} \
         //tests/core/{alias,elementwise}:main \
         //tests/linalg/{alias,dot,matmul,norm}:main \
         //tests/logic/{all,any,boolean_reduction}:main \

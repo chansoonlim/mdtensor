@@ -7,6 +7,32 @@ import state_cost as sc
 
 
 class States(unittest.TestCase):
+    def test_backend_specific_group_prediction(self):
+        data = dict(discovery=520, first=180, steady=30, prepare=15)
+        omp = sc.predict_burst("openmp", 8, **data)
+        self.assertEqual((omp["prediction_source"], omp["predicted_ns"], omp["linear_ns"]),
+                         ("openmp_group", 535, 405))
+        for backend in ("native", "simd"):
+            serial = sc.predict_burst(backend, 8, **data)
+            self.assertEqual((serial["prediction_source"], serial["predicted_ns"],
+                              serial["exact_group_ns"]), ("first_plus_steady", 405, 535))
+        data.update(steady=None, prepare=0)
+        self.assertEqual(sc.predict_burst("simd", 1, **data)["predicted_ns"], 180)
+        self.assertIsNone(sc.predict_burst("simd", 8, **data)["predicted_ns"])
+        data["first"] = None
+        self.assertEqual(sc.predict_burst("openmp", 8, **data)["predicted_ns"], 520)
+        data["prepare"] = None
+        self.assertIsNone(sc.predict_burst("openmp", 8, **data)["predicted_ns"])
+
+    def test_invalid_group_calibration(self):
+        data = dict(backend="openmp", calls=2, discovery=40, first=30, steady=10, prepare=4)
+        for invalid in (dict(backend="auto"), dict(calls=0), dict(calls=True),
+                        dict(discovery=0), dict(first=-1), dict(steady=float("nan")),
+                        dict(prepare=-1), dict(prepare=False), dict(prepare=float("inf")),
+                        dict(discovery=1e308, prepare=1e308)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                sc.predict_burst(**{**data, **invalid})
+
     def test_batch_and_probe_times_are_distinct(self):
         counters = dict(first_call_ns=450, idle_call_ns=200, nested_call_ns=90,
                         nested_hit=0, nested_backend=2)

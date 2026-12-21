@@ -75,6 +75,36 @@ def costs(wall_ns, counters):
     return result
 
 
+def predict_burst(backend, calls, *, discovery, first, steady, prepare):
+    """Estimate an audited path from independent calibration data only.
+
+    discovery is a complete execution at this exact gap, count and size.
+    prepare is zero for direct calls, or one separate plan construction.
+    Missing terms stay missing rather than borrowing a neighbouring key.
+    """
+    if (backend not in ("native", "simd", "openmp") or
+            type(calls) is not int or not 1 <= calls <= 1024 or
+            not _positive(discovery) or
+            any(t is not None and not _positive(t) for t in (first, steady)) or
+            (prepare is not None and
+             (type(prepare) not in (float, int) or not 0 <= prepare < math.inf))):
+        raise ValueError("invalid burst calibration")
+    exact = linear = None
+    if prepare is not None:
+        exact = discovery + prepare
+        if first is not None and (calls == 1 or steady is not None):
+            linear = first + (calls - 1) * (steady or 0) + prepare
+        if not _positive(exact) or (linear is not None and not _positive(linear)):
+            raise ValueError("invalid burst prediction")
+    # Team activation and scheduling can extend beyond the first call.
+    predicted, source = ((exact, "openmp_group") if backend == "openmp"
+                         else (linear, "first_plus_steady"))
+    if predicted is None:
+        source = "unavailable"
+    return dict(predicted_ns=predicted, prediction_source=source,
+                exact_group_ns=exact, linear_ns=linear)
+
+
 def accept(ratios):
     """Require four wins, at least 10% median savings and at most 10% slowdown."""
     return (len(ratios) == 5 and all(_positive(r) and r <= 1.10 for r in ratios)

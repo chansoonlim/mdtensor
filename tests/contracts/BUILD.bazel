@@ -34,3 +34,8 @@ mdtensor_cc_test(
     name = "add_schedule",
     srcs = ["add_schedule.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "lazy_add",
+    srcs = ["lazy_add.cpp"],
+)

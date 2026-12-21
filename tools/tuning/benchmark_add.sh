@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Run after building //benchmarks/math/add:{main,static} in optimized mode.
+# Run after building //benchmarks/math/add:{main,static,miss,lazy} in optimized mode.
 set -euo pipefail
 
 mode=${1-smoke}
@@ -27,9 +27,9 @@ if (( $# == 3 )); then
         resume_bursts=(--resume)
     fi
 fi
-for target in main static; do
+for target in main static miss lazy; do
     if [[ ! -x "$bin/$target" ]]; then
-        echo 'Build first with bazelisk build -c opt //benchmarks/math/add:{main,static}' >&2
+        echo 'Build first with bazelisk build -c opt //benchmarks/math/add:{main,static,miss,lazy}' >&2
         exit 2
     fi
 done
@@ -38,7 +38,7 @@ export OMP_THREAD_LIMIT=${OMP_THREAD_LIMIT:-$OMP_NUM_THREADS}
 export OMP_DYNAMIC=FALSE
 if [[ -z ${MDTENSOR_BENCHMARK_FLAGS:-} ]]; then
     rev=$(git rev-parse HEAD)
-    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v4 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v5 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
 fi
 
 if [[ $mode == full ]]; then
@@ -59,7 +59,17 @@ else
     echo 'Short integration run. Use full for deployment measurements.'
 fi
 if (( $# < 3 )); then
-    out=$(mktemp -d "${TMPDIR:-/tmp}/mdtensor-add-$mode.XXXXXXXX")
+    out=${MDTENSOR_TUNING_OUTPUT:-}
+    if [[ -z $out ]]; then
+        out=$(mktemp -d "${TMPDIR:-/tmp}/mdtensor-add-$mode.XXXXXXXX")
+    else
+        mkdir -p -- "$out"
+        # Let tune_add validate any interrupted pre-checkpoint dynamic stage.
+        if [[ -n $(find "$out" -mindepth 1 -maxdepth 1 ! -name dynamic -print -quit) ]]; then
+            echo 'Choose an empty MDTENSOR_TUNING_OUTPUT or use --resume' >&2
+            exit 2
+        fi
+    fi
 fi
 out=$(cd -- "$out" && pwd -P)
 # Keep a second wrapper from replaying dynamic while static or tar is active.
@@ -89,11 +99,23 @@ fi
 python3 -B tools/tuning/tune_bursts.py "$bin/main" --output "$out/bursts" \
     --progress-interval "$interval" "${resume_bursts[@]}" "${burst_grid[@]}"
 
+python3 -B tools/tuning/export_plan.py "$out"
+options=()
+if [[ $mode == smoke ]]; then options+=(--smoke); fi
+python3 -B tools/tuning/benchmark_executor.py "$bin/miss" --profile-dir "$out/dynamic" \
+    --output "$out/executor" "${options[@]}"
+echo 'Measuring the two-node lazy add plan against two preallocated adds'
+MDTENSOR_TUNING_PLAN="$out/bursts/plan.bin" "$bin/lazy" --strict --probe-team \
+    --dtype=ps --backend=auto --benchmark_min_time="${seconds}s" \
+    --benchmark_repetitions=7 --benchmark_enable_random_interleaving=true \
+    --benchmark_out_format=json --benchmark_out="$out/lazy.json" > "$out/lazy.log"
+
 archive=$(mktemp "$out/.results.XXXXXXXX")
 trap 'rm -f -- "$archive"' EXIT
 tar -czf "$archive" -C "$out" \
     {dynamic,static}/{manifest.json,profile.json,validation.csv,final.csv,states.csv,progress.json,samples.jsonl,profile.bin,machine_profile.hpp} \
-    bursts/{manifest.json,profile.json,costs.csv,progress.json,samples.jsonl,schedule.bin}
+    bursts/{manifest.json,profile.json,costs.csv,progress.json,samples.jsonl,schedule.bin,plan.bin} \
+    executor/{summary.json,raw.json} lazy.json
 mv -f -- "$archive" "$out/results.tar.gz"
 trap - EXIT
 printf 'Results: %s/results.tar.gz\n' "$out"

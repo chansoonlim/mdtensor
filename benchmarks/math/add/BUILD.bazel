@@ -28,3 +28,8 @@ cc_binary(
         "@google_benchmark//:benchmark",
     ],
 )
+
+mdtensor_benchmark(
+    name = "lazy",
+    srcs = ["lazy.cpp"],
+)

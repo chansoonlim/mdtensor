@@ -141,7 +141,7 @@ inline std::uint64_t worker_key() noexcept {
         build_id.find_first_not_of(" \t\r\n") == std::string_view::npos)
         return {};
     detail::Fingerprint key;
-    key.add("mdtensor/add/ps/v4");
+    key.add("mdtensor/add/ps/v5");
     key.add(build_id);
     key.add(__VERSION__);
     key.add(std::to_string(__cplusplus));

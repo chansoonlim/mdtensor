@@ -23,6 +23,7 @@
 #include "mdtensor/manipulation/flatten.hpp"
 #include "mdtensor/math/add.hpp"
 #include "mdtensor/tuning.hpp"
+#include "mdtensor/lazy_add.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -64,6 +65,22 @@ extern "C" void *__wrap__Znwm(std::size_t n) {
 extern "C" void *__wrap__Znam(std::size_t n) {
     record(n);
     return __real__Znam(n);
+}
+
+TEST(AliasCost, LazyAddReusesScratchAndDefersWork) {
+    using W = md::tuning::AddWorkload;
+    md::tensor<float, md::dims<1>> a(127), b(127), out(127);
+    const auto expr = md::lazy::add(md::lazy::add(a, b), a);
+    auto plan = md::lazy::prepare({}, W::steady(), expr, out);
+    a(0) = 3;
+    b(0) = 7;
+    const auto cost = measure([&] {
+        plan.execute();
+        b(0) = out(0);
+        plan.execute();
+    });
+    EXPECT_EQ(out(0), 19);
+    EXPECT_EQ(cost.calls, 0u);
 }
 
 TEST(AliasCost, TunedAndPreparedAddUsePreallocatedOutput) {
