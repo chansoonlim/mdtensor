@@ -22,6 +22,30 @@ concept reduction_input_c =
 
 namespace detail {
 
+// Probe normalization as a constant template argument before asking
+// get_sorted_axes to instantiate its duplicate-axis assertion.
+template <std::size_t Rank, std::integral T, T... axes>
+[[nodiscard]] consteval bool
+valid_reduction_axes(std::integer_sequence<T, axes...>) {
+    if constexpr (sizeof...(axes) > Rank) {
+        return false;
+    } else if constexpr (requires {
+                             typename std::index_sequence<
+                                 normalize_index(axes, Rank - 1)...>;
+                         }) {
+        std::array<bool, Rank> seen{};
+        for (const auto i : std::array<std::size_t, sizeof...(axes)>{
+                 normalize_index(axes, Rank - 1)...}) {
+            if (seen[i])
+                return false;
+            seen[i] = true;
+        }
+        return true;
+    } else {
+        return false;
+    }
+}
+
 // Built-in reductions visit the last reduced axis in the innermost loop.
 // Keep the established descending-axis traversal for user callbacks.
 template <std::size_t Rank, bool row_major, typename Axes>

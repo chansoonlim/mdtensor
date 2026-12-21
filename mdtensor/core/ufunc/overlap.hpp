@@ -191,7 +191,10 @@ template <typename T, bool Partial = false, extents_c E>
 constexpr auto with_snapshot_storage(const E &exts, auto &&run) {
     constexpr std::size_t stack_bytes = 4096;
     constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
-    if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
+    // Include statically empty inputs. Instantiating new T[0] can trip
+    // -Walloc-size even when dispatch skips an empty result at runtime.
+    if constexpr (E::rank_dynamic() == 0 &&
+                  local_size <= stack_bytes / sizeof(T)) {
         std::array<T, local_size> buffer;
         // A masked accessor snapshot can leave holes. Initialize only
         // those stack buffers, never reading a skipped source element.

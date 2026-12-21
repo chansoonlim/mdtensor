@@ -18,11 +18,13 @@ cc_library(
     name = "gtest",
     hdrs = [
         "cmath.hpp",
+        "combinations.hpp",
         "gtest.hpp",
         "property.hpp",
     ],
     deps = [
         ":compare",
+        "//:mdtensor",
         "@googletest//:gtest",
     ],
 )

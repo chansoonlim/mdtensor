@@ -409,38 +409,47 @@ TEST(SolveRetries, ScaledNeighbourColumns) {
     // Adjacent column scales can jointly defeat diagonal dominance.
     // Rescale the equations and permute rows and columns separately.
     constexpr int m = 62, n = m + 2;
-    const auto run = [&](int shift, float d) {
-        SCOPED_TRACE(::testing::Message() << "d=" << d << " shift=" << shift);
+    const auto run = [&](int shift, float d, float r, bool centre) {
+        SCOPED_TRACE(::testing::Message()
+                     << "d=" << d << " shift=" << shift << " r=" << r
+                     << " centre=" << centre);
         const auto row = [=](int i) { return (i + shift) % n; };
         const auto col = [=](int i) { return (3 * i + shift) % n; };
-        for (float r : {.75f, .5f, .25f}) {
-            const auto weight = [=](int i) {
-                return i % 3 == 0 ? 1.f : i % 3 == 1 ? .75f : r;
-            };
-            Matrix a(n, n), q(n, k);
-            a(row(m), col(m)) = a(row(m + 1), col(m)) =
-                a(row(m), col(m + 1)) = 1;
-            a(row(m + 1), col(m + 1)) = 1 - 0x1p-24f;
-            for (int i = 0; i < m; ++i) {
-                const auto scale = shift && i % 2 == 0 ? .5f : 1.f;
-                for (int j = 0; j < m; ++j) {
-                    const auto t = i == j ? d : i + 1 == j || j + 1 == i;
-                    a(row(i), col(j)) = 3 * scale * t * weight(j);
-                }
+        const auto weight = [=](int i) {
+            if (centre)
+                return i == m / 2 ? r : 1.f;
+            return i % 3 == 0 ? 1.f : i % 3 == 1 ? .75f : r;
+        };
+        Matrix a(n, n), q(n, k);
+        a(row(m), col(m)) = a(row(m + 1), col(m)) =
+            a(row(m), col(m + 1)) = 1;
+        a(row(m + 1), col(m + 1)) = 1 - 0x1p-24f;
+        for (int i = 0; i < m; ++i) {
+            const auto scale = shift && i % 2 == 0 ? .5f : 1.f;
+            for (int j = 0; j < m; ++j) {
+                const auto t = i == j ? d : i + 1 == j || j + 1 == i;
+                a(row(i), col(j)) = 3 * scale * t * weight(j);
             }
-            for (int c = 0; c < k; ++c) {
-                q(col(m), c) = 3;
-                q(col(m + 1), c) = -3;
-                for (int i = 0; i < m; ++i)
-                    q(col(i), c) = i == c ? 1 : -1;
-            }
-            check(a, q, 3);
         }
+        for (int c = 0; c < k; ++c) {
+            q(col(m), c) = 3;
+            q(col(m + 1), c) = -3;
+            for (int i = 0; i < m; ++i)
+                q(col(i), c) = i == c ? 1 : -1;
+        }
+        check(a, q, 3);
     };
     // As d approaches 2, several weak rows must be rebalanced together.
     for (float d : {2.125f, 2.03125f, 2.015625f, 2.f})
         for (int shift : {0, 5})
-            run(shift, d);
+            for (float r : {.75f, .5f, .25f})
+                run(shift, d, r, false);
+    // Only three terms contribute error in each interior equation.
+    // Charging for every zero forced repeated exact elimination at
+    // d = 2 + 1/512 even though every component rounds safely.
+    for (float d : {2 + 0x1p-8f, 2 + 0x1p-9f, 2 + 0x1p-10f, 2.f})
+        for (int shift : {0, 5})
+            run(shift, d, 1.f / 32, true);
 }
 
 TEST(SolveRetries, MixedPairAndSmallUniformComponents) {

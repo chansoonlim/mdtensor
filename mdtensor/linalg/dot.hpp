@@ -214,13 +214,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
             typename decltype(core::to_mdspan(result))::value_type;
         detail::with_dot_operands<calc_t>(
             a, columns, [&](const auto &rows, const auto &cols) {
-                core::batch<backend, staging>(
+                detail::product_batch<backend, staging>(
                     [](const auto &x, const auto &y, auto &&dst) {
                         dst = detail::product_result<storage_t>(
                             ufunc::dot_ufunc<calc_t>(x, y));
                     },
                     std::index_sequence<1, 1, 0>{},
-                    std::integer_sequence<bool, true, true, false>{},
                     detail::dot_rows<rb - 1>(rows), cols, result);
             });
 

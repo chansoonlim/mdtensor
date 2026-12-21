@@ -24,6 +24,14 @@ struct Target {
             static_cast<void>(md::arange<dtype>(out.extents(), 0, 1, out));
             benchmark::ClobberMemory();
         }
+
+        // The reference for this unit stride also checks modular integer
+        // conversion and the last partial vector. Keep it outside the timer.
+        for (std::size_t i = 0; i < len; ++i) {
+            if (out(i) != static_cast<dtype>(i))
+                throw std::runtime_error("arange mismatch at index " +
+                                         std::to_string(i));
+        }
     }
 };
 

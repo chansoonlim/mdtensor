@@ -32,6 +32,7 @@ struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "n, nxn";
 
     settings.benchmark_name = "vecmat";
     settings.complexity = benchmark::oNSquared;

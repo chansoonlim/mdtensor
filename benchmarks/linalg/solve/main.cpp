@@ -14,11 +14,12 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include "benchmarks/common/benchmarking.hpp"
 
-enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks };
+enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks, center };
 
 template <Case kind> struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::single;
@@ -31,12 +32,24 @@ template <Case kind> struct Target {
         case Case::mixed: return "/mixed_rhs";
         case Case::scaled: return "/scaled_columns";
         case Case::blocks: return "/independent_blocks";
+        case Case::center: return "/scaled_center";
         }
     }();
 
     static constexpr auto order(std::size_t n) {
         // Reserve the last two equations for a sensitive independent block.
-        return kind == Case::blocks && n >= 2 ? n - 2 : n;
+        constexpr bool pair = kind == Case::blocks || kind == Case::center;
+        return pair && n >= 2 ? n - 2 : n;
+    }
+
+    static constexpr auto column(std::size_t i, std::size_t n) {
+        // Match SolveRetries.ScaledNeighbourColumns at n=64 (shift 0).
+        // Keep the identity when multiplication by 3 is not a permutation.
+        return kind == Case::center && n % 3 != 0 ? (3 * i) % n : i;
+    }
+
+    static constexpr auto center_scale(std::size_t j, std::size_t n) {
+        return j < order(n) && j == order(n) / 2 ? 0x1p-5L : 1.L;
     }
 
     static constexpr long double d = 0x1p-24L;
@@ -51,12 +64,14 @@ template <Case kind> struct Target {
                          std::size_t n, std::size_t k) {
         // Compare each component with its analytic solution. The small
         // mixed-RHS components require a relative bound even near zero.
-        constexpr bool banded = kind == Case::tridiagonal;
-        const auto steps = banded ? 16.L : std::max(16.L, 2.L * n + 1);
-        const auto tolerance = steps * std::numeric_limits<T>::epsilon();
+        constexpr bool inverse = kind == Case::tridiagonal;
+        constexpr bool banded = inverse || kind == Case::center;
+        constexpr auto epsilon = std::numeric_limits<T>::epsilon();
+        const auto tolerance = std::max(16.L, 2.L * n + 1) * epsilon;
+        const auto residual_tolerance = banded ? 16.L * epsilon : tolerance;
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = 0; j < k; ++j) {
-                const auto value = x(i, j);
+                const auto value = x(column(i, n), j);
                 if (!md::core::is_finite_value(value) ||
                     (kind != Case::mixed && std::abs(value) > 1))
                     throw std::runtime_error("solve result out of range");
@@ -66,20 +81,29 @@ template <Case kind> struct Target {
                     const auto want = off + (i == j ? (1 - b_off) / (1 - d) : 0);
                     if (!(std::abs(value - want) <= tolerance * std::abs(want)))
                         throw std::runtime_error("solve mixed RHS mismatch");
-                } else if constexpr (!banded) {
+                } else if constexpr (!inverse) {
                     int expected = 2 * (i == j) - 1;
                     if constexpr (kind == Case::single || kind == Case::multi)
                         expected = (i == j) - (i == (j + 1) % n);
                     if (i >= order(n))
                         expected = i == order(n) ? 3 : -3;
-                    if (!(std::abs(3.L * value - expected) <= tolerance))
+                    auto error = std::abs(3.L * value - expected);
+                    // Long double has no wider substitution type. For 3TC
+                    // check the forward error of Cx, since recovering x at
+                    // the weak column amplifies roundoff by 32. Keep every
+                    // original equation and both narrower bounds unscaled.
+                    if constexpr (kind == Case::center &&
+                                  std::is_same_v<T, long double>)
+                        error *= center_scale(i, n);
+                    if (!(error <= tolerance))
                         throw std::runtime_error("solve forward check failed");
                 }
             }
         }
 
         // Keep setup quadratic. Check every RHS in the first, middle and
-        // last rows, or every equation for one RHS or a tridiagonal A.
+        // last rows, or every equation for one RHS or a banded system
+        // (undo the center case's column permutation when indexing).
         for (std::size_t i = 0; i < n; ++i) {
             if (!banded && k > 1 && i != 0 && i != n / 2 && i != n - 1)
                 continue;
@@ -89,8 +113,9 @@ template <Case kind> struct Target {
                 long double residual = -b(i, j);
                 long double scale = std::abs(residual);
                 for (auto p = begin; p < end; ++p) {
+                    const auto col = column(p, n);
                     const auto term =
-                        static_cast<long double>(a(i, p)) * x(p, j);
+                        static_cast<long double>(a(i, col)) * x(col, j);
                     residual += term;
                     scale += std::abs(term);
                 }
@@ -99,7 +124,7 @@ template <Case kind> struct Target {
                 constexpr auto floor =
                     3.L * std::numeric_limits<T>::denorm_min();
                 if (!md::core::is_finite_value(scale) ||
-                    !(std::abs(residual) <= tolerance * scale + floor))
+                    !(std::abs(residual) <= residual_tolerance * scale + floor))
                     throw std::runtime_error("solve residual too large");
             }
         }
@@ -123,18 +148,26 @@ template <Case kind> struct Target {
                     a(i, j) = i == j ? 4 : i + 1 == j || j + 1 == i ? -1 : 0;
                 } else if constexpr (kind == Case::mixed) {
                     a(i, j) = i == j ? 1 : d;
-                } else if constexpr (kind == Case::scaled || kind == Case::blocks) {
-                    // 3TC with T=tridiag(1,17/8,1) and periodic column scales.
+                } else if constexpr (kind == Case::scaled ||
+                                     kind == Case::blocks || kind == Case::center) {
+                    // 3TC with T=tridiag(1,diag,1). The center case weakens
+                    // one column of the leading block next to a sensitive pair.
+                    constexpr bool center = kind == Case::center;
+                    constexpr T diag = center ? T{2 + 0x1p-9} : T{2.125};
+                    auto &entry = a(i, column(j, n));
                     if (i < order(n) && j < order(n)) {
-                        const auto t = i == j ? T{2.125}
+                        const auto t = i == j ? diag
                                       : i + 1 == j || j + 1 == i ? T{1} : T{0};
-                        a(i, j) = 3 * t * (j % 3 ? T{0.75} : T{1});
+                        const auto weight = center
+                            ? static_cast<T>(center_scale(j, n))
+                            : (j % 3 ? T{0.75} : T{1});
+                        entry = 3 * t * weight;
                     } else if (i >= order(n) && j >= order(n)) {
-                        a(i, j) = i + 1 == n && j + 1 == n ? 1 - d : 1;
+                        entry = i + 1 == n && j + 1 == n ? 1 - d : 1;
                     } else {
-                        a(i, j) = 0;
+                        entry = 0;
                     }
-                    sum += a(i, j);
+                    sum += entry;
                 } else {
                     const auto r = (31 * i + 29 * j + 5 * i * j) % 13;
                     a(i, j) = i == j ? 6 * T(n) : r < 6 ? 3 : -3;
@@ -149,7 +182,7 @@ template <Case kind> struct Target {
                 else if (i >= order(n))
                     b(i, j) = i == order(n) ? 0 : d;
                 else if constexpr (kind != Case::single && kind != Case::multi)
-                    b(i, j) = (2 * a(i, j) - sum) / 3;
+                    b(i, j) = (2 * a(i, column(j, n)) - sum) / 3;
                 else
                     b(i, j) = (a(i, j) - a(i, (j + 1) % n)) / 3;
             }
@@ -172,6 +205,7 @@ template <Case kind> struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nxn, nx1 (single_rhs) or nxn";
     settings.benchmark_name = "solve";
     settings.complexity = benchmark::oNone;
     settings.defaults.range_start = 8;
@@ -181,6 +215,6 @@ int main(int argc, char **argv) {
     return benchmarking::run<Target<Case::single>, Target<Case::multi>,
                              Target<Case::dense>, Target<Case::tridiagonal>,
                              Target<Case::mixed>, Target<Case::scaled>,
-                             Target<Case::blocks>>(
+                             Target<Case::blocks>, Target<Case::center>>(
         argc, argv, std::move(settings));
 }

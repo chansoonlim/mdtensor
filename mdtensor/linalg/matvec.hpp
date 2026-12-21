@@ -126,14 +126,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), std::index_sequence<2, 1>{},
         uout_exts, in1_mds, in2_mds);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
+    detail::product_batch<backend, core::alias_mode_v<out_t, mode>>(
         [](auto &&...elems) {
             ufunc::matvec_ufunc_native<calc_t>(
                 std::forward<decltype(elems)>(elems)...);
         },
-        std::index_sequence<2, 1, 1>{},
-        std::integer_sequence<bool, true, true, false>{}, in1_mds, in2_mds,
-        out_md);
+        std::index_sequence<2, 1, 1>{}, in1_mds, in2_mds, out_md);
 
     return out_md;
 }

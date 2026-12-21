@@ -34,13 +34,22 @@ runs:
         CI_MODE: ${{ inputs.mode }}
         CI_SUITE: ${{ inputs.suite }}
         CI_HEADERS: ${{ inputs.headers }}
+        MDTENSOR_REPORT_DIR: ${{ inputs.compiler == 'gcc' && inputs.mode == 'opt' && inputs.headers == 'modular' && '/ci/benchmark-reports' || '' }}
       run: |
         docker run --rm --init \
           --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspaces/mdtensor" \
           --mount "type=bind,source=$RUNNER_TEMP/mdtensor-ci,target=/ci" \
           --workdir /workspaces/mdtensor \
           --env CI_COMPILER --env CI_MODE --env CI_HEADERS --env CI_SUITE \
+          --env MDTENSOR_REPORT_DIR \
           "$IMAGE" bash .github/ci/test.sh
+
+    # The slim containers only need a compiler and Bazel. Check the
+    # benchmark JSON on the host after the container exits.
+    - name: Check benchmark conditions, repetitions and dispatch
+      if: inputs.compiler == 'gcc' && inputs.mode == 'opt' && inputs.headers == 'modular'
+      shell: bash
+      run: python3 -B .github/ci/check_repetitions.py "$RUNNER_TEMP/mdtensor-ci/benchmark-reports"
 
     # Only main pushes populate caches. Modular opt owns the shared
     # repositories for each compiler, and GCC owns the common downloads.

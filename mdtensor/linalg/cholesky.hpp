@@ -1201,15 +1201,55 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
     const auto run_batch = [&]<bool upper_v>() {
-        core::batch<backend, core::alias_mode_v<out_t, mode>>(
-            [](auto &&in, auto &&out, auto &&valid) {
-                valid = ufunc::cholesky_ufunc<upper_v, calc_t>(
-                    std::forward<decltype(in)>(in),
-                    std::forward<decltype(out)>(out));
-            },
-            std::index_sequence<2, 2, 0>{},
-            std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-            core::detail::scratch_output{valid});
+        using In = decltype(in_mds);
+        using T = typename In::value_type;
+        constexpr auto policy = core::alias_mode_v<out_t, mode>;
+        const auto factor = [&](const auto &matrix) {
+            core::batch<backend, core::AliasMode::NO_ALIAS>(
+                [](auto &&src, auto &&dst, auto &&ok) {
+                    ok = ufunc::cholesky_ufunc<upper_v, calc_t>(src, dst);
+                },
+                std::index_sequence<2, 2, 0>{},
+                std::integer_sequence<bool, true, false, false>{}, matrix,
+                out_md, core::detail::scratch_output{valid});
+        };
+
+        // A factorization retry must see the same triangle. Copy all
+        // batches before the first write, including for shifted overlap.
+        // The other triangle may be uninitialized or inaccessible.
+        if constexpr (core::detail::direct_view<In> &&
+                      policy != core::AliasMode::ALWAYS_COPY) {
+            if constexpr (policy == core::AliasMode::NO_ALIAS) {
+                return factor(in_mds);
+            } else if (!core::detail::may_alias<false>(
+                           in_mds, core::to_mdspan(out_md))) {
+                return factor(in_mds);
+            }
+        }
+        if (in_mds.empty())
+            return factor(in_mds);
+
+        core::detail::with_snapshot_storage<T, true>(
+            in_mds.extents(), [&](T *data) {
+                const core::mdspan<T, typename In::extents_type> tmp(
+                    data, in_mds.extents());
+                core::detail::batch_impl_native<In::rank() - 2, false>(
+                    [](const auto &src, const auto &dst) {
+                        using index_t = typename In::index_type;
+                        for (index_t i = 0; i < src.extent(0); ++i) {
+                            for (index_t j = 0; j <= i; ++j) {
+                                if constexpr (upper_v)
+                                    core::detail::snapshot_element(src(j, i),
+                                                                   dst(j, i));
+                                else
+                                    core::detail::snapshot_element(src(i, j),
+                                                                   dst(i, j));
+                            }
+                        }
+                    },
+                    in_mds, tmp);
+                factor(core::to_const_mdspan(tmp));
+            });
     };
 
     if (upper) {

@@ -214,4 +214,16 @@ TEST(NanExtrema, StridedInputOverlapsOutput) {
     EXPECT_TRUE(nan_bits(out(0)));
     EXPECT_EQ(out(1), -7.);
 }
+
+TEST(NanExtrema, KeepFirstZeroOnTies) {
+    // NumPy's zero sign can vary with the vector reduction order.
+    for (auto first : {std::uint64_t{0}, std::uint64_t{1} << 63}) {
+        Tensor<double, 17> x{};
+        x(0) = std::bit_cast<double>(first);
+        for (int i = 1; i < 17; ++i)
+            x(i) = std::bit_cast<double>(first ^ (std::uint64_t{1} << 63));
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(md::nanmax(x)), first);
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(md::nanmin(x)), first);
+    }
+}
 } // namespace

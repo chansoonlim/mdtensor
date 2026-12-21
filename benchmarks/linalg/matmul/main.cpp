@@ -64,6 +64,7 @@ template <std::size_t Rank> struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "[batch]xnxn, nxn (singleton=1, batch_2x4=2x4)";
 
     settings.benchmark_name = "matmul";
     settings.defaults.dtype = "ps";

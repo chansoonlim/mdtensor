@@ -13,8 +13,10 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -25,6 +27,7 @@
 #include "mdtensor/bitwise/bitwise_or.hpp"
 #include "mdtensor/bitwise/left_shift.hpp"
 #include "mdtensor/logic/allclose.hpp"
+#include "mdtensor/logic/array_equal.hpp"
 #include "mdtensor/logic/array_equiv.hpp"
 #include "mdtensor/logic/less.hpp"
 #include "mdtensor/logic/equal.hpp"
@@ -37,6 +40,8 @@
 #include "mdtensor/math/divide.hpp"
 #include "mdtensor/math/multiply.hpp"
 #endif
+
+#include "tests/common/combinations.hpp"
 
 namespace {
 namespace md = mdtensor;
@@ -249,6 +254,76 @@ TEST(Elementwise, ComparisonsKeepDeclaredDtypeAcrossSnapshots) {
     EXPECT_TRUE(compare_as_declared<A::AUTO>());
     EXPECT_TRUE(compare_as_declared<A::NO_ALIAS>());
     EXPECT_TRUE(compare_as_declared<A::ALWAYS_COPY>());
+}
+
+// The top-level int64 reference matches the dtype. Only a slice exposes
+// double, so ignoring the offset policy would round 2^60 + 1 in comparisons.
+template <class T> struct SliceReader {
+    using element_type = T;
+    using reference = std::int64_t;
+    using data_handle_type = const std::int64_t *;
+    struct Slice {
+        using element_type = T;
+        using reference = double;
+        using data_handle_type = const std::int64_t *;
+        using offset_policy = Slice;
+        constexpr Slice(const SliceReader &) {}
+        constexpr reference access(data_handle_type p, std::size_t i) const {
+            return p[i];
+        }
+        constexpr auto offset(data_handle_type p, std::size_t i) const {
+            return p + i;
+        }
+    };
+    using offset_policy = Slice;
+    constexpr reference access(data_handle_type p, std::size_t i) const {
+        return p[i];
+    }
+    constexpr auto offset(data_handle_type p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+TEST(Elementwise, OffsetPolicyKeepsDeclaredDtype) {
+    constexpr std::int64_t n = std::int64_t{1} << 60;
+    const std::int64_t values[]{n, n};
+    using E = md::extents<std::size_t, 2>;
+    const md::tensor<std::int64_t, E> y{{n + 1, n + 1}};
+    const auto check = [&]<class T>() {
+        using V =
+            md::mdspan<T, E, md::core::stdex::layout_right, SliceReader<T>>;
+        const V x(values, typename V::mapping_type{}, SliceReader<T>{});
+        EXPECT_FALSE(md::array_equal(x, y));
+        EXPECT_EQ(md::bitwise_or(x, std::int64_t{1})(1), n + 1);
+
+        md::tensor<bool, E> out{};
+        md_test::for_each_output(out, [&](auto &&...dst) {
+            EXPECT_FALSE(md::equal(x, y, dst...)(0));
+            EXPECT_TRUE(md::less(x, y, dst...)(1));
+        });
+
+        // The largest int64 rounds up to 2^63 in the sliced double read.
+        // Validate only selected reads, before modifying a caller's output.
+        const std::int64_t edge[]{n, std::numeric_limits<std::int64_t>::max()};
+        const V z(edge, typename V::mapping_type{}, SliceReader<T>{});
+        out(0) = out(1) = true;
+        EXPECT_THROW((void)md::equal(z, y, md::noalias(out)),
+                     std::invalid_argument);
+        EXPECT_TRUE(out(0));
+        EXPECT_TRUE(out(1));
+        const md::tensor<bool, E> mask{{true, false}};
+        (void)md::equal(z, y, md::noalias(out), mask);
+        EXPECT_FALSE(out(0));
+        EXPECT_TRUE(out(1));
+
+        if constexpr (std::is_const_v<T>) {
+            md::core::batch(
+                [](auto v) { static_assert(std::same_as<decltype(v), double>); },
+                x);
+        }
+    };
+    check.template operator()<const std::int64_t>();
+    check.template operator()<std::int64_t>();
 }
 
 TEST(Elementwise, ConvertWidenedReadsBeforeUsingOrStaging) {

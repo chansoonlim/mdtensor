@@ -7,7 +7,7 @@ sum=$2
 list_cases() {
     local exe=$1
     shift
-    "$exe" --backend=openmp --benchmark_list_tests "$@"
+    "$exe" --strict --backend=openmp --benchmark_list_tests "$@"
 }
 
 expect_range_error() {

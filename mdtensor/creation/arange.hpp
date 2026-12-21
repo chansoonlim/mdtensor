@@ -18,6 +18,7 @@
 #include <type_traits>
 
 #include "../core/base/checked_cast.hpp"
+#include "detail/sequence.hpp"
 #include "empty.hpp"
 
 namespace mdtensor {
@@ -27,6 +28,33 @@ namespace detail {
 arange_magnitude(core::integral_c auto x) {
     const auto bits = static_cast<std::uintmax_t>(x);
     return core::cmp_less(x, 0) ? std::uintmax_t{0} - bits : bits;
+}
+
+// Only the first two samples are converted from the input values. Later
+// integer terms use modular arithmetic in the destination dtype.
+template <typename I>
+constexpr void check_arange_seeds(std::size_t count, const auto &start,
+                                  const auto &step) {
+    if (count == 0)
+        return;
+    constexpr auto lo = std::numeric_limits<I>::lowest();
+    constexpr auto hi = std::numeric_limits<I>::max();
+    if (core::cmp_less(start, lo) || core::cmp_less(hi, start))
+        throw std::invalid_argument("arange first sample outside dtype");
+
+    if constexpr (core::integral_c<decltype(step)>) {
+        if (count > 1) {
+            // The distance to either limit fits in uintmax_t, even across
+            // zero. Form that distance instead of an overflowing sum.
+            const auto x = static_cast<std::uintmax_t>(start);
+            const auto room = core::cmp_less(step, 0)
+                                  ? x - static_cast<std::uintmax_t>(lo)
+                                  : static_cast<std::uintmax_t>(hi) - x;
+            if (arange_magnitude(step) > room)
+                throw std::invalid_argument(
+                    "arange second sample outside dtype");
+        }
+    }
 }
 
 // NumPy with Python integers rounds the exact quotient to binary64 before
@@ -252,8 +280,20 @@ template <typename dtype = void, core::extents_c exts_t,
 
     using calc_t = core::calc_type_t<dtype, start_t, step_t>;
 
+    // Validate a supplied shape first. For owned results reject invalid
+    // integer seeds before allocating a potentially large range.
+    const auto check_seeds = [&](const auto &shape) {
+        if constexpr (core::integral_c<dtype> && !core::bool_c<dtype> &&
+                      core::integral_c<start_t>)
+            detail::check_arange_seeds<calc_t>(shape.extent(0), start, step);
+    };
+    if constexpr (core::nullopt_t_c<out_t>)
+        check_seeds(exts);
+
     auto out_md = core::resolve_output<calc_t>(
         core::forward_output<out_t>(out), std::forward<decltype(exts)>(exts));
+    if constexpr (!core::nullopt_t_c<out_t>)
+        check_seeds(out_md);
 
     if (out_md.extent(0) == 0) {
         return out_md;
@@ -368,6 +408,12 @@ template <typename dtype = void, core::extents_c exts_t,
             }
         }
         const auto stride = next - base;
+        if constexpr (core::detail::binary_float<work_t>) {
+            if (!std::is_constant_evaluated() &&
+                detail::fill_sequence<2>(out_md, out_md.extent(0), base,
+                                         stride))
+                return out_md;
+        }
         for (index_t i = 2; i < out_md.extent(0); i++) {
             const auto offset = rounded(static_cast<work_t>(i) * stride);
             out_md(i) = static_cast<calc_t>(base + offset);

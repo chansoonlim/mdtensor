@@ -47,15 +47,28 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
-        [](auto &&in, auto &&out, auto &&valid) {
-            valid = ufunc::inv_ufunc_native<calc_t>(
-                std::forward<decltype(in)>(in),
-                std::forward<decltype(out)>(out));
-        },
-        std::index_sequence<2, 2, 0>{},
-        std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-        core::detail::scratch_output{valid});
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    const auto run = [&](const auto &matrix) {
+        core::batch<backend, policy>(
+            [](auto &&in, auto &&out, auto &&valid) {
+                valid = ufunc::inv_ufunc_native<calc_t>(
+                    std::forward<decltype(in)>(in),
+                    std::forward<decltype(out)>(out));
+            },
+            std::index_sequence<2, 2, 0>{},
+            std::integer_sequence<bool, true, false, false>{}, matrix, out_md,
+            core::detail::scratch_output{valid});
+    };
+
+    // Reuse the same values for pivots, residuals and precision retries.
+    // AUTO and ALWAYS_COPY already stage non-direct inputs. A broadcast
+    // with no systems must not read even a singleton operand.
+    if (!core::to_mdspan(valid).empty()) {
+        if constexpr (policy == core::AliasMode::NO_ALIAS)
+            core::detail::with_stable_input(in_mds, run);
+        else
+            run(in_mds);
+    }
 
     return std::pair{std::move(out_md), std::move(valid)};
 }

@@ -30,6 +30,25 @@ namespace mdtensor::linalg::detail {
 
 enum class product_kind { dot, matmul, matvec, vecmat };
 
+// A row can feed several columns and a cancellation retry can revisit every
+// factor. Stabilize custom and volatile reads once, before broadcasting or
+// writing a result. AUTO and ALWAYS_COPY already do so during alias staging.
+template <core::Backend Backend, core::AliasMode Mode>
+constexpr void product_batch(auto kernel, auto ranks, const auto &a,
+                             const auto &b, auto &out) {
+    if (core::to_mdspan(out).empty())
+        return;
+
+    constexpr std::integer_sequence<bool, true, true, false> flags{};
+    const auto apply = [&](const auto &x, const auto &y) {
+        core::batch<Backend, Mode>(kernel, ranks, flags, x, y, out);
+    };
+    if constexpr (Mode == core::AliasMode::NO_ALIAS)
+        core::detail::with_stable_inputs(a, b, apply);
+    else
+        apply(a, b);
+}
+
 template <typename T>
 using product_extents_t =
     typename decltype(core::to_mdspan(std::declval<T>()))::extents_type;

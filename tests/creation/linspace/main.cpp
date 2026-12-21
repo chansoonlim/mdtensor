@@ -480,3 +480,24 @@ TEST(Linspace, ValidateDeclaredEndpointsOnceBeforeWriting) {
     EXPECT_EQ(reads[1], 1);
     EXPECT_EQ(out(2, 1), 127);
 }
+
+TEST(Linspace, ContiguousAndStridedSamplesMatchConstantEvaluation) {
+    const auto check = []<class T, bool endpoint>() {
+        constexpr unsigned n = 127;
+        constexpr auto expected = md::linspace<n>(T{-1}, T{1}, endpoint);
+        md::tensor<T, md::extents<unsigned, n, 2>> storage{};
+        auto column = md::submdspan(storage, md::full_extent, 0);
+        const volatile T lo = -1, hi = 1;
+        const auto line = md::linspace(n, T(lo), T(hi), endpoint);
+        (void)md::linspace<n>(T(lo), T(hi), endpoint, column);
+        for (unsigned i = 0; i < n; ++i) {
+            EXPECT_EQ(line(i), expected(i));
+            EXPECT_EQ(column(i), expected(i));
+            EXPECT_EQ(storage(i, 1), T{});
+        }
+    };
+    check.template operator()<float, true>();
+    check.template operator()<float, false>();
+    check.template operator()<double, true>();
+    check.template operator()<double, false>();
+}

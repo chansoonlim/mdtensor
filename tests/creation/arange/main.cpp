@@ -626,3 +626,64 @@ TEST(ArangeLength, TinyDistanceAndStride) {
         check.template operator()<double>();
     });
 }
+
+TEST(ArangeValues, ValidateOnlyTheIntegerSeedsBeforeWriting) {
+    // NumPy 2.3.5, int32 inputs and dtype=int8/uint8. An out-of-range
+    // integer seed raises OverflowError. Later terms still wrap.
+    using I = std::int8_t;
+    using U = std::uint8_t;
+    static_assert(md::arange<I>(200, 200, 1).size() == 0);
+    static_assert(md::arange<I>(127, 128, 1)(0) == 127);
+    static_assert(md::arange<U>(0, 3, 256)(0) == 0);
+    constexpr auto seq = md::arange<4, I>(126, 1);
+    static_assert(seq(0) == 126 && seq(1) == 127 && seq(2) == -128 &&
+                  seq(3) == -127);
+    EXPECT_MD_EQ(md::arange<I>(126, 130, 1), seq);
+    EXPECT_THROW((void)md::arange<I>(200, 203, 1), std::invalid_argument);
+    EXPECT_THROW((void)md::arange<I>(127, 130, 1), std::invalid_argument);
+    EXPECT_THROW((void)md::arange<U>(-1, 3, 1), std::invalid_argument);
+    EXPECT_THROW((void)md::arange<U>(0, -3, -1), std::invalid_argument);
+    md::tensor<int, md::extents<std::size_t, 2>> out{{9, 9}};
+    EXPECT_THROW((void)md::arange<I>(128, 126, -1., out),
+                 std::invalid_argument);
+    EXPECT_THROW((void)md::arange<I>(127, 129, 1, out), std::invalid_argument);
+    EXPECT_THROW((void)md::arange<I>(-128., -130., -1, out),
+                 std::invalid_argument);
+    EXPECT_EQ(out(0), 9);
+    EXPECT_EQ(out(1), 9);
+}
+
+TEST(ArangeValues, CheckTheExactSecondIntegerSeedAcrossSignedness) {
+    using I = std::int64_t;
+    using U = std::uint64_t;
+    constexpr I lo = std::numeric_limits<I>::min();
+    constexpr I hi = std::numeric_limits<I>::max();
+    constexpr U top = std::numeric_limits<U>::max();
+    static_assert(md::arange<2, I>(lo, top)(1) == hi);
+    static_assert(md::arange<2, U>(top, lo)(1) == static_cast<U>(hi));
+    static_assert(md::arange<1, U>(top, 1)(0) == top);
+    EXPECT_THROW(((void)md::arange<2, I>(lo + 1, top)), std::invalid_argument);
+    EXPECT_THROW(((void)md::arange<2, I>(lo, -1)), std::invalid_argument);
+    EXPECT_THROW(((void)md::arange<2, I>(hi, 1u)), std::invalid_argument);
+    EXPECT_THROW(((void)md::arange<2, U>(top, 1)), std::invalid_argument);
+    EXPECT_THROW(((void)md::arange<2, I>(top, lo)), std::invalid_argument);
+}
+
+TEST(ArangeValues, ContiguousAndStridedOffsetsMatchConstantEvaluation) {
+    const auto check = []<class T>() {
+        constexpr unsigned n = 127;
+        constexpr auto expected = md::arange<n>(T{-19}, T{3.8});
+        md::tensor<T, md::extents<unsigned, n, 2>> storage{};
+        auto column = md::submdspan(storage, md::full_extent, 0);
+        const volatile T a = -19, d = T{3.8};
+        const auto line = md::arange<n>(T(a), T(d));
+        (void)md::arange<n>(T(a), T(d), column);
+        for (unsigned i = 0; i < n; ++i) {
+            EXPECT_EQ(line(i), expected(i));
+            EXPECT_EQ(column(i), expected(i));
+            EXPECT_EQ(storage(i, 1), T{});
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}

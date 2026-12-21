@@ -20,6 +20,31 @@
 #include "detail/tiny_ratio.hpp"
 
 namespace mdtensor {
+namespace detail {
+
+template <core::floating_c T>
+[[nodiscard]] constexpr T divide_quotient(T x, T y) noexcept {
+#if defined(__clang__) && __clang_major__ >= 12
+#pragma float_control(precise, on)
+#elif defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||        \
+    defined(__FAST_MATH__) || defined(_M_FP_FAST)
+    // A shared reciprocal may overflow, flush to zero or round max()
+    // to infinity. In those ranges a zero numerator can instead divide
+    // by a signed unit. Keep zero and NaN divisors intact. The resulting
+    // lane-dependent divisor lets GCC vectorize the division directly.
+    if (!std::is_constant_evaluated()) {
+        constexpr T limit = T{1} / std::numeric_limits<T>::min();
+        const T a = std::abs(y);
+        const bool risky = (a > T{0} && a < T{1}) || a >= limit;
+        const T den = risky && x == T{0} ? std::copysign(T{1}, y) : y;
+        return x / den;
+    }
+#endif
+    return x / y;
+}
+
+} // namespace detail
+
 namespace ufunc {
 
 template <core::floating_c calc_t, bool protect = true>
@@ -44,8 +69,9 @@ divide_ufunc(const core::arithmetic_c auto &in1,
                 return;
             }
             if (core::detail::subnormal(y)) {
-                out = core::detail::scale_up_64(x) /
-                      core::detail::scale_up_64(y);
+                out = mdtensor::detail::divide_quotient(
+                    core::detail::scale_up_64(x),
+                    core::detail::scale_up_64(y));
                 return;
             }
             if (core::detail::subnormal(x)) {
@@ -55,23 +81,7 @@ divide_ufunc(const core::arithmetic_c auto &in1,
             }
         }
     }
-#if defined(__RECIPROCAL_MATH__) || defined(__ASSOCIATIVE_MATH__) ||            \
-    defined(__FAST_MATH__) || defined(_M_FP_FAST)
-    // A shared reciprocal can flush to zero even for normal inputs and
-    // quotients. Scale both operands by an exact power of two so that
-    // the reciprocal stays normal. Preserve the numerator sign explicitly
-    // to keep GCC from cancelling both scales after loop vectorization.
-    if (!std::is_constant_evaluated()) {
-        constexpr auto limit = calc_t{1} / std::numeric_limits<calc_t>::min();
-        constexpr auto scale = calc_t{0.125};
-        const bool large = std::abs(y) >= limit;
-        const auto num = large ? std::copysign(x * scale, x) : x;
-        const auto den = large ? y * scale : y;
-        out = num / den;
-        return;
-    }
-#endif
-    out = x / y;
+    out = mdtensor::detail::divide_quotient(x, y);
 }
 
 } // namespace ufunc

@@ -55,6 +55,7 @@ template <bool tiny> struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nxn";
     settings.benchmark_name = "lu";
     settings.complexity = benchmark::oNone;
     settings.defaults.range_start = 8;

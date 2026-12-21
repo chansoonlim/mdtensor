@@ -9,7 +9,11 @@
 
 #include "tests/common/gtest.hpp"
 
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <limits>
+#include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -137,6 +141,76 @@ void check_broadcast_division() {
         EXPECT_MD_EQ((md::divide<void, backend>(a, one)), expected);
         EXPECT_MD_EQ((md::divide<void, backend>(a, divisor)), expected);
     }
+}
+
+TEST(Divide, BroadcastRangeBoundaries) {
+    // NumPy float32/float64 round these exact quotients to max(). A
+    // rounded reciprocal can instead send the whole vector to infinity.
+    const auto check = []<class T>(T x, T y) {
+        using L = std::numeric_limits<T>;
+        using E = md::extents<std::size_t, 512>;
+        constexpr T t = L::min();
+        constexpr T tiny = t / 4;
+        md_test::for_each_denormal_mode([&] {
+            volatile T source = x, divisor = y, small = tiny;
+            const T a = source, d = divisor, b = small;
+            md::tensor<T, E> values{};
+            for (std::size_t i = 0; i < values.size(); ++i)
+                values(i) = i % 2 ? a : -a;
+            const auto result = md::divide(values, d);
+            for (std::size_t i = 0; i < values.size(); ++i)
+                ASSERT_EQ(result(i), i % 2 ? L::max() : -L::max());
+
+            // Check genuine overflow, infinities and division by zero
+            // separately. A blanket clamp to max() would be incorrect.
+            values(0) = L::max();
+            values(1) = L::infinity();
+            values(2) = 0;
+            const md::tensor<T, md::extents<std::size_t, 1>> one{{-d}};
+            const auto other = md::divide(values, one);
+            EXPECT_EQ(other(0), -L::infinity());
+            EXPECT_EQ(other(1), -L::infinity());
+            EXPECT_EQ(other(3), -L::max());
+            const auto zero = md::divide(values, T{0});
+            EXPECT_TRUE(std::isnan(zero(2)));
+            EXPECT_EQ(zero(3), L::infinity());
+
+            for (std::size_t i = 0; i < values.size(); ++i)
+                values(i) = i % 3 == 0 ? t : i % 3 == 1 ? -t : 0;
+            const auto quotient = md::divide(values, b);
+            for (std::size_t i = 0; i < values.size(); ++i)
+                ASSERT_EQ(quotient(i), i % 3 == 0 ? 4 : i % 3 == 1 ? -4 : 0);
+
+            using U = std::conditional_t<sizeof(T) == 4, std::uint32_t,
+                                         std::uint64_t>;
+            constexpr U sign =
+                U{1} << (std::numeric_limits<U>::digits - 1);
+            volatile T negative_zero = std::bit_cast<T>(sign);
+            values(0) = negative_zero;
+            values(1) = T{0};
+            const auto zeros = md::divide(values, -b);
+            EXPECT_EQ(std::bit_cast<U>(zeros(0)), U{0});
+            EXPECT_EQ(std::bit_cast<U>(zeros(1)), sign);
+            EXPECT_EQ(std::bit_cast<U>(md::divide(T{0}, -b)), sign);
+
+            // Promotion from unsigned exposes a known numerator sign.
+            md::tensor<unsigned, E> integers{};
+            integers(1) = 1;
+            const auto promoted = md::divide<T>(integers, b);
+            for (std::size_t i = 0; i < integers.size(); ++i)
+                ASSERT_EQ(promoted(i), i == 1 ? L::infinity() : 0);
+            if constexpr (std::is_same_v<T, float>) {
+                volatile T near_min = 0x1.f00002p-124f;
+                for (std::size_t i = 0; i < integers.size(); ++i)
+                    integers(i) = 31;
+                const auto high = md::divide<T>(integers, T(near_min));
+                for (std::size_t i = 0; i < integers.size(); ++i)
+                    ASSERT_EQ(high(i), L::max());
+            }
+        });
+    };
+    check(0x1.bffffep+118f, 0x1.cp-10f);
+    check(0x1.a3fffffffffffp+1018, 0x1.a4p-6);
 }
 
 TEST(Divide, LargeBroadcastDivisors) {

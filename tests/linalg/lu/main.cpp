@@ -11,6 +11,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <tuple>
 #include <type_traits>
 
@@ -225,4 +226,105 @@ TEST(LU, FusedResidualSurvivesFlushToZero) {
     };
     check(0x1.000002p-1f, 0x1.fffffcp-92f, 0x1p-92f, 0x1p-138f);
     check(0x1.0000000000001p-1, 0x1.ffffffffffffep-940, 0x1p-940, 0x1p-1044);
+}
+
+TEST(LU, ProtectedMatrixPreservesOrdinaryContraction) {
+    // The first update is 1 - (1-eps)*(1+eps). A large pivot or a
+    // subnormal multiplier selects protection even though the product
+    // and the fused residual are both normal. Compare within this build
+    // because separate rounding correctly gives zero.
+    const auto check = []<class T>(T pivot, T entry, T row) {
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        constexpr T e = std::numeric_limits<T>::epsilon();
+        T expected{};
+        bool first = true;
+        md_test::for_each_denormal_mode([&] {
+            volatile T a = pivot, b = row, c = entry;
+            const M matrix{{a, b, c, 1}};
+            const auto [p, l, u] = md::linalg::lu(matrix);
+            if (first) {
+                expected = u(1, 1);
+                EXPECT_TRUE(expected == 0 || expected == e * e);
+                first = false;
+            }
+            EXPECT_EQ(u(1, 1), expected);
+        });
+    };
+    const auto run = [&]<class T>() {
+        constexpr T e = std::numeric_limits<T>::epsilon();
+        constexpr T t = std::numeric_limits<T>::min();
+        constexpr T h = T{1} / t;
+        check(h, h * (1 - e), 1 + e);
+        constexpr T tiny = t * (1 - e);
+        check(T{1}, tiny, h * (1 + e));
+    };
+    run.template operator()<float>();
+    run.template operator()<double>();
+}
+
+TEST(LU, PreserveSubnormalAddendAtProductMidpoint) {
+    // 0.75 * (1 + eps) is exactly halfway between adjacent values.
+    // In a fused update even the smallest positive addend breaks the
+    // tie. A separately rounded product correctly picks the even value.
+    const auto check = []<class T>(T entry, T row) {
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        using limits = std::numeric_limits<T>;
+        constexpr T tiny = limits::denorm_min();
+        for (T sign : {T{1}, T{-1}}) {
+            T expected{};
+            md_test::for_each_denormal_mode([&] {
+                volatile T b = sign * row, c = entry;
+                volatile T d = sign > 0 ? tiny : -tiny;
+                const M matrix{{1, b, c, d}};
+                const auto [p, l, u] = md::linalg::lu(matrix);
+                if (expected == 0) {
+                    expected = u(1, 1);
+                    constexpr T e = limits::epsilon();
+                    EXPECT_TRUE(expected == -sign * (T{0.75} + e / 2) ||
+                                expected == -sign * (T{0.75} + e));
+                }
+                EXPECT_EQ(u(1, 1), expected);
+            });
+        }
+    };
+    const auto run = [&]<class T>() {
+        constexpr T row = T{1} + std::numeric_limits<T>::epsilon();
+        constexpr T t = std::numeric_limits<T>::min();
+        constexpr T small = T{0.75} * t;
+        check(T{0.75}, row);
+        check(small, row / t);
+    };
+    run.template operator()<float>();
+    run.template operator()<double>();
+}
+
+TEST(LU, PreserveContractionAtScalingBoundary) {
+    // When the addend alone reaches the scaling threshold, inspecting
+    // a rounded product and then reusing it can change the last bit.
+    const auto check = []<class T>() {
+        using M = md::tensor<T, md::extents<std::size_t, 2, 2>>;
+        constexpr T e = std::numeric_limits<T>::epsilon();
+        constexpr T t = std::numeric_limits<T>::min();
+        constexpr T high = 8 * t / (e * e);
+        constexpr T row = (1 + e) * high / 2;
+        constexpr T q = T{0.625};
+        for (bool small : {false, true}) {
+            T expected{};
+            md_test::for_each_denormal_mode([&] {
+                volatile T b = small ? row / t : row;
+                volatile T c = small ? q * t : q;
+                const M matrix{{1, b, c, high}};
+                const auto [p, l, u] = md::linalg::lu(matrix);
+                if (expected == 0) {
+                    expected = u(1, 1);
+                    constexpr T center = T{0.6875} * high;
+                    EXPECT_TRUE(expected == center ||
+                                expected == center - high * (e / 2));
+                }
+                EXPECT_EQ(u(1, 1), expected);
+            });
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
 }

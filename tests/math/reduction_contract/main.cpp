@@ -58,6 +58,65 @@ concept accepts_logical_out = requires(Fixed<int, 2> x, T &o) {
     md::all(x, last, o);
 } || requires(Fixed<int, 2> x, T &o) { md::any(x, last, o); };
 
+using Matrix = Fixed<double, 2, 3>;
+
+// Each call must reject an impossible shape independently. Using a single
+// requires block here would stop probing after the first rejection.
+template <class Axis, class Out = std::nullopt_t, bool Keep = false>
+concept accepts_any_reduction =
+    requires(Matrix x, Out &o) { md::sum<void, Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::min<void, Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::max<void, Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::nanmin<void, Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::nanmax<void, Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::all<Keep>(x, Axis{}, o); } ||
+    requires(Matrix x, Out &o) { md::any<Keep>(x, Axis{}, o); };
+
+template <class T>
+concept accepts_bad_operand =
+    requires(Matrix x, T &y) { md::sum(x, last, md::noalias(y)); } ||
+    requires(Matrix x, T &y) { md::sum(x, last, std::nullopt, y); } ||
+    requires(Matrix x, T &y) { md::min(x, last, std::nullopt, 1., y); } ||
+    requires(Matrix x, T &y) { md::max(x, y); } ||
+    requires(Matrix x, T &y) { md::all(x, y); };
+
+TEST(ReductionContract, StaticAxesAndShapesMatchOverloadResolution) {
+    using Row = Fixed<double, 2>;
+    using Keep = Fixed<double, 2, 1>;
+    static_assert(!accepts_any_reduction<md::axes<2>>);
+    static_assert(!accepts_any_reduction<md::axes<-3>>);
+    static_assert(!accepts_any_reduction<md::axes<-1, 1>>);
+    static_assert(!accepts_any_reduction<md::axes<0, 1, 0>>);
+    static_assert(!accepts_any_reduction<
+                  std::integer_sequence<int, std::numeric_limits<int>::min()>>);
+    static_assert(!accepts_any_reduction<
+                  std::index_sequence<std::numeric_limits<std::size_t>::max()>>);
+    static_assert(!accepts_any_reduction<md::axes<-1>, Fixed<double, 3>>);
+    static_assert(!accepts_any_reduction<md::axes<-1>, Keep>);
+    static_assert(!accepts_any_reduction<md::axes<-1>, Row, true>);
+    static_assert(!accepts_any_reduction<md::axes<-1>, Matrix, true>);
+    static_assert(!accepts_any_reduction<md::axes<>, Keep, true>);
+    static_assert(!accepts_bad_operand<Fixed<double, 4>>);
+
+    constexpr Matrix x{{1., 2., 3., 4., 5., 6.}};
+    static_assert(md::sum(x, 1) == 22.);
+    static_assert(md::sum(x, std::index_sequence<1>{})(1) == 15.);
+    static_assert(md::sum(x, std::integer_sequence<short, -2, 1>{}) == 21.);
+    static_assert([](const Matrix &m) {
+        Keep out{};
+        return md::sum<void, true>(m, last, md::always_copy(out))(0, 0) == 6.;
+    }(x));
+
+    // An unknown dimension admits both shapes until the actual call.
+    const md::tensor<double, md::dims<2>> dynamic(md::dims<2>{2, 3});
+    Row out{};
+    EXPECT_EQ(md::sum(dynamic, last, out).size(), 2u);
+    Fixed<double, 3> wrong{{1., 2., 3.}};
+    EXPECT_THROW(static_cast<void>(md::sum(dynamic, last, wrong)),
+                 std::invalid_argument);
+    EXPECT_EQ(wrong(0), 1.);
+}
+
 TEST(ReductionContract, RejectsInvalidAxisAndStorage) {
     static_assert(!accepts_scalar_axis<int>);
     static_assert(!accepts_scalar_axis<md::mdspan<int, md::dims<0>>>);
@@ -100,6 +159,39 @@ TEST(ReductionContract, IntegerExtremaRoundOnlyOnce) {
     static_cast<void>(md::max<std::int64_t>(x, last, out, 0.));
     EXPECT_EQ(out(0), 0x1p62);
     EXPECT_EQ(out(1), 3.);
+}
+
+TEST(ReductionContract, BooleanInitialUsesStoredTruth) {
+    // NumPy 2.3.5 treats every nonzero seed (including NaN) as true.
+    // Check both signs of zero and subnormal values even in flush modes.
+    using L = std::numeric_limits<double>;
+    constexpr Fixed<double, 7> seeds{{0., -0., L::denorm_min(), -L::denorm_min(),
+                                      L::infinity(), -L::infinity(),
+                                      L::quiet_NaN()}};
+    constexpr Fixed<double, 1> zero{{0.}};
+    constexpr Fixed<bool, 1> flags{{false}};
+    constexpr Fixed<bool, 7, 1> rows{};
+    constexpr auto masked = md::sum<bool>(rows, last, std::nullopt, seeds, false);
+    static_assert(!masked(1) && masked(2) && masked(6));
+    const auto empty = md::full<bool>(md::dims<2>{7, 0}, false);
+    const auto sums = md::sum<bool>(empty, last, std::nullopt, seeds);
+    const auto minima = md::nanmin(empty, last, std::nullopt, seeds);
+    Fixed<bool, 7> out{};
+    static_cast<void>(md::max(rows, last, md::always_copy(out), seeds, false));
+    for (std::size_t i = 0; i < seeds.size(); ++i) {
+        SCOPED_TRACE(i);
+        const bool expected = i > 1;
+        const volatile double stored = seeds(i);
+        const double seed = stored;
+        EXPECT_EQ(md::sum<bool>(zero, seed), expected);
+        EXPECT_EQ(md::max(flags, seed), expected);
+        EXPECT_EQ(md::min(flags, seed, false), expected);
+        EXPECT_EQ(md::nanmax(flags, seed), expected);
+        EXPECT_EQ(out(i), expected);
+        EXPECT_EQ(masked(i), expected);
+        EXPECT_EQ(sums(i), expected);
+        EXPECT_EQ(minima(i), expected);
+    }
 }
 
 TEST(ReductionContract, ChecksSeedsAndSelectedInputBeforeWriting) {
@@ -957,6 +1049,15 @@ TEST(ReductionContract, ValidateAndConsumeSameSelectedValue) {
     EXPECT_EQ(md::max<int>(input, seed), 2);
     EXPECT_EQ(reads, 1);
     EXPECT_EQ(seeds, 1);
+
+    // The single stored truth value must reach every slice, even when
+    // noalias bypasses the usual overlap snapshot.
+    seeds = 0;
+    Fixed<bool, 2> dest{};
+    static_cast<void>(md::max(Fixed<bool, 2, 1>{}, last, md::noalias(dest),
+                              seed));
+    EXPECT_EQ(seeds, 1);
+    EXPECT_TRUE(dest(0) && dest(1));
 }
 
 TEST(ReductionContract, ValidateShapeBeforeReadingInputsAndSeeds) {

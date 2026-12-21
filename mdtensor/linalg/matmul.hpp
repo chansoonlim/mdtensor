@@ -154,7 +154,6 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 
         constexpr auto policy = core::alias_mode_v<out_t, mode>;
         constexpr std::index_sequence<2, 2, 2> ranks{};
-        constexpr std::integer_sequence<bool, true, true, false> flags{};
         const auto product = [](const auto &a, const auto &b, const auto &dst) {
             ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
         };
@@ -184,6 +183,7 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
                             }
                         }
                     };
+                constexpr std::integer_sequence<bool, true, true, false> flags{};
                 const auto staged = [&](auto &&...args) {
                     const auto views = core::broadcast(ranks, flags, args...);
                     const auto &items = std::get<0>(views);
@@ -201,8 +201,8 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
 #else
         constexpr auto fallback = backend;
 #endif
-        core::batch<fallback, policy>(product, ranks, flags, in1_mds, in2_mds,
-                                      out_md);
+        detail::product_batch<fallback, policy>(product, ranks, in1_mds,
+                                                in2_mds, out_md);
 
         return out_md;
     }

@@ -91,6 +91,47 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
     return compose_extents(out_bexts, std::forward<uout_exts_t>(uout_exts));
 }
 
+namespace detail {
+
+// Static shapes follow the same two broadcasts as the runtime checks.
+// The mask expands to the input. The seed expands to the reduced shape,
+// and a supplied destination must match that shape without expanding.
+template <class Input, class Axes, bool Keep, class Out, class Mask, class Seed>
+[[nodiscard]] consteval bool valid_reduction_shapes() {
+    using input = typename output_view_t<Input &>::extents_type;
+    using mask = typename output_view_t<Mask &>::extents_type;
+    using roles = std::integer_sequence<bool, false, true>;
+    if constexpr (!ufunc_optional_input_c<Seed> ||
+                  !valid_reduction_axes<input::rank()>(Axes{}) ||
+                  !compatible_shapes<true>(roles{}, input{}, mask{})) {
+        return false;
+    } else if constexpr (nullopt_t_c<Out> && nullopt_t_c<Seed>) {
+        return true;
+    } else {
+        using shape = decltype(make_reduced_extents<Keep>(
+            Axes{}, std::index_sequence<0>{}, extents<std::uint8_t>{},
+            std::declval<Input &>()));
+        using seed = typename output_view_t<Seed &>::extents_type;
+        if constexpr (nullopt_t_c<Out>) {
+            return compatible_shapes<true>(roles{}, shape{}, seed{});
+        } else {
+            using dest = typename output_view_t<Out>::extents_type;
+            return compatible_shapes<true>(
+                std::integer_sequence<bool, false, false, true>{}, shape{},
+                dest{}, seed{});
+        }
+    }
+}
+
+} // namespace detail
+
+template <class Input, class Axes, bool Keep, class Out, class Mask,
+          class Seed = std::nullopt_t>
+concept reduction_shape_c =
+    reduction_input_c<Input, Axes::size()> &&
+    ufunc_optional_input_c<Mask> &&
+    detail::valid_reduction_shapes<Input, Axes, Keep, Out, Mask, Seed>();
+
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto

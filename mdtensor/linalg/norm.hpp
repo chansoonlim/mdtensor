@@ -183,7 +183,12 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         core::forward_output<out_t>(out), std::index_sequence<1>{},
         core::extents<std::uint8_t>{}, in_mds);
 
-    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    if (core::to_mdspan(out_md).empty())
+        return out_md;
+
+    constexpr auto policy = core::detail::checked_input_policy<
+        core::alias_mode_v<out_t, mode>, core::nullopt_t_c<out_t>,
+        decltype(in_mds)>;
     // Reduce one vector at a time even for SIMD. A separate multiply and
     // sum would allocate both a tensor of squares and an initialization mask.
     core::batch<backend, policy>(

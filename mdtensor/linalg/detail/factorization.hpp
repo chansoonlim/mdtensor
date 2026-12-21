@@ -128,17 +128,43 @@ inline T lu_update(T value, T q, T row) {
     using core::detail::fp_magnitude;
     using core::detail::scale_up_64;
     using limits = std::numeric_limits<T>;
-    const T term = core::detail::fp_product(q, row);
+    // A large pivot or an unrelated tiny column can select protection
+    // for the whole matrix. Preserve the ordinary contraction policy
+    // when even cancellation by two significands cannot underflow.
+    constexpr int shift = limits::digits - 1;
+    constexpr int bias = limits::max_exponent - 1;
     constexpr auto upper = core::detail::fp_uint<T>{2 * limits::digits + 2}
-                           << (limits::digits - 1);
-    if (fp_magnitude(term) >= fp_magnitude(limits::min()) &&
-        fp_magnitude(term) < upper && fp_magnitude(value) < upper) {
+                           << shift;
+    const auto eq = fp_magnitude(q) >> shift;
+    const auto er = fp_magnitude(row) >> shift;
+    const auto ordinary = [value](T left, T right) {
+        // At these exponents min() is smaller than the last bit of the
+        // exact product. A subnormal addend can only break a halfway tie
+        // in a fused update. Give DAZ a normal addend of the same sign.
+        const T a = core::detail::subnormal(value)
+                        ? std::copysign(limits::min(), value)
+                        : value;
+        return a - left * right;
+    };
+    if (eq && er && (eq + er > bias + 2 * limits::digits ||
+                     fp_magnitude(value) >= upper))
+        return ordinary(q, row);
+
+    const T term = core::detail::fp_product(q, row);
+    if (fp_magnitude(term) < fp_magnitude(limits::min()))
+        return core::detail::fp_sum(value, -term);
+    if (fp_magnitude(term) < upper && fp_magnitude(value) < upper) {
         const T a = scale_up_64(value);
         const T r = core::detail::subnormal(row) ? a - q * scale_up_64(row)
                                                  : a - scale_up_64(q) * row;
         return core::detail::scale_down_64(r);
     }
-    return core::detail::fp_sum(value, -term);
+    // A normal product can matter even when only the addend exceeds
+    // the scaling threshold. Compensate a subnormal multiplier's shift
+    // in the large factor and keep a single update in either case.
+    if (core::detail::subnormal(q))
+        return ordinary(scale_up_64(q), row * T{0x1p-64});
+    return ordinary(q, row);
 }
 
 // Partial pivoting with L below the diagonal and U on and above it.

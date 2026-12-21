@@ -28,6 +28,14 @@ struct Target {
             static_cast<void>(md::add<void, backend>(in1, in2, out));
             benchmark::ClobberMemory();
         }
+
+        // Check the measured dispatch against scalar addition outside the
+        // timer, including bool and full-range modular integer inputs.
+        for (std::size_t i = 0; i < len; ++i) {
+            if (out(i) != md::add(in1(i), in2(i)))
+                throw std::runtime_error("add mismatch at index " +
+                                         std::to_string(i));
+        }
     }
 };
 

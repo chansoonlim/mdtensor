@@ -38,10 +38,12 @@ constexpr auto reduction_result(auto &&out, auto axes, const auto &values,
 }
 
 // Check the selected values before writing or entering a parallel team.
+// Boolean seeds and values both use truth conversion, including NaN and
+// infinity. They need neither a range preflight nor a second read.
 template <typename Calc, bool ignore_nan>
 constexpr void validate_reduction(const auto &values, const auto &mask,
                                   const auto &initial) {
-    if constexpr (core::integral_c<Calc> &&
+    if constexpr (core::integral_c<Calc> && !core::bool_c<Calc> &&
                   core::floating_tensor_c<decltype(initial)>) {
         using seed_t = core::calc_type_t<void, decltype(initial)>;
         if (!core::batch_while(
@@ -110,6 +112,8 @@ constexpr void with_reduction_inputs(const auto &values, const auto &mask,
         }
         execute(values, mask);
     };
+    // A broadcast floating seed can be read more than once even without
+    // a range check. Preserve the single read for Boolean results too.
     if constexpr (core::integral_c<Calc> &&
                   core::floating_tensor_c<decltype(initial)>) {
         core::detail::with_stable_input(core::to_const_mdspan(initial), seeded);

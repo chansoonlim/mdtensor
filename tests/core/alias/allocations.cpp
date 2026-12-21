@@ -13,6 +13,11 @@
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
 #else
+#include "mdtensor/linalg/cholesky.hpp"
+#include "mdtensor/linalg/inv.hpp"
+#include "mdtensor/linalg/matmul.hpp"
+#include "mdtensor/linalg/norm.hpp"
+#include "mdtensor/linalg/solve.hpp"
 #include "mdtensor/manipulation/broadcast_to.hpp"
 #include "mdtensor/manipulation/concatenate.hpp"
 #include "mdtensor/manipulation/flatten.hpp"
@@ -78,6 +83,62 @@ TEST(AliasCost, DirectTaggedConversionNeedsNoScratch) {
     const auto forced = measure([&] { md::always_copy(out) = source; });
     EXPECT_EQ(out(4095), -1);
     EXPECT_GE(forced.bytes, source.size() * sizeof(double));
+}
+
+TEST(AliasCost, DirectProductsNeedNoScratch) {
+    md::tensor<double, md::dims<1>> x(2048), y(2048);
+    md::tensor<double, md::dims<2>> row(1, 2048), col(2048, 1);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        row(0, i) = x(i) = i % 2 ? 1. : -1.;
+        col(i, 0) = y(i) = 1.;
+    }
+    md::tensor<double, md::dims<1>> out(1);
+    md::tensor<double, md::dims<2>> matrix(1, 1);
+    double dot = 42., norm = 0.;
+    const auto direct = measure([&] {
+        dot = md::linalg::dot(x, y);
+        (void)md::linalg::matvec(row, y, out);
+        (void)md::linalg::vecmat(x, col, md::noalias(out));
+        (void)md::linalg::matmul(row, col, matrix);
+        norm = md::linalg::norm(x);
+    });
+    EXPECT_EQ(direct.calls, 0u);
+    EXPECT_EQ(dot, 0.);
+    EXPECT_EQ(out(0), 0.);
+    EXPECT_EQ(matrix(0, 0), 0.);
+    EXPECT_GT(norm, 0.);
+}
+
+TEST(AliasCost, DirectFactorizationsNeedNoInputSnapshot) {
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    using Vector = md::tensor<double, md::extents<std::size_t, 2>>;
+    const Matrix a{{4., 0., 0., 4.}};
+    const Vector b{{8., 4.}};
+    Matrix inverse{}, lower{};
+    Vector x{};
+    bool ok = false;
+    const auto direct = measure([&] {
+        ok = md::linalg::solve(a, b, x).second &&
+             md::linalg::inv(a, inverse).second &&
+             md::linalg::cholesky(a, false, lower).second;
+    });
+    EXPECT_EQ(direct.calls, 0u);
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(x(0), 2.);
+    EXPECT_EQ(inverse(1, 1), 0.25);
+    EXPECT_EQ(lower(0, 0), 2.);
+
+    // Dynamic storage large enough that a hidden snapshot would allocate.
+    md::tensor<double, md::dims<2>> input(32, 32), output(32, 32);
+    for (std::size_t i = 0; i < 32; ++i)
+        for (std::size_t j = 0; j < 32; ++j)
+            input(i, j) = i == j ? 4. : 0.;
+    const auto large = measure([&] {
+        ok = md::linalg::cholesky(input, true, output).second;
+    });
+    EXPECT_EQ(large.calls, 0u);
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(output(31, 31), 2.);
 }
 
 TEST(AliasCost, RepeatedScalarUsesOneLocalValue) {

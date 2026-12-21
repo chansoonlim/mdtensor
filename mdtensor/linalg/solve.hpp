@@ -59,15 +59,28 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2, rhs_rank>{}, core::extents<std::uint8_t>{},
         a_mds, b_mds);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
-        [](auto &&a, auto &&b, auto &&o, auto &&valid) {
-            valid = ufunc::solve_ufunc<calc_t>(std::forward<decltype(a)>(a),
-                                               std::forward<decltype(b)>(b),
-                                               std::forward<decltype(o)>(o));
-        },
-        std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
-        std::integer_sequence<bool, true, true, false, false>{}, a_mds, b_mds,
-        out_md, core::detail::scratch_output{valid});
+    constexpr auto policy = core::alias_mode_v<out_t, mode>;
+    const auto run = [&](const auto &lhs, const auto &rhs) {
+        core::batch<backend, policy>(
+            [](auto &&a, auto &&b, auto &&o, auto &&valid) {
+                valid = ufunc::solve_ufunc<calc_t>(std::forward<decltype(a)>(a),
+                                                   std::forward<decltype(b)>(b),
+                                                   std::forward<decltype(o)>(o));
+            },
+            std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
+            std::integer_sequence<bool, true, true, false, false>{}, lhs, rhs,
+            out_md, core::detail::scratch_output{valid});
+    };
+
+    // Reuse the same values for pivots, residuals and precision retries.
+    // AUTO and ALWAYS_COPY already stage non-direct inputs. A broadcast
+    // with no systems must not read even a singleton operand.
+    if (!core::to_mdspan(valid).empty()) {
+        if constexpr (policy == core::AliasMode::NO_ALIAS)
+            core::detail::with_stable_inputs(a_mds, b_mds, run);
+        else
+            run(a_mds, b_mds);
+    }
 
     return std::pair{std::move(out_md), std::move(valid)};
 }

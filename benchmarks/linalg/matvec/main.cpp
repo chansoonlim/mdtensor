@@ -32,6 +32,7 @@ struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nxn, n";
 
     settings.benchmark_name = "matvec";
     settings.complexity = benchmark::oNSquared;

@@ -31,6 +31,7 @@ struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nxn";
 
     settings.benchmark_name = "any";
     settings.complexity = benchmark::oNSquared;

@@ -6,7 +6,8 @@ export LC_ALL=C OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_THREAD_LIMIT=4 OMP_WAIT_
 
 root=${1:?Pass the directory containing the built benchmarks}
 shift
-sources=$(cd "$(dirname "$0")/../../benchmarks" && pwd)
+ci=$(cd "$(dirname "$0")" && pwd)
+sources=$ci/../../benchmarks
 targets=("$@")
 if (( $# == 0 )); then
     shopt -s globstar
@@ -32,7 +33,7 @@ expect() {
         args+=("$1")
         shift
     fi
-    if ! output=$("$exe" "${args[@]}" --benchmark_color=false --benchmark_min_time=1x \
+    if ! output=$("$exe" --strict "${args[@]}" --benchmark_color=false --benchmark_min_time=1x \
             --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
         echo "$target failed: $output" >&2
         exit 1
@@ -46,6 +47,48 @@ expect() {
         exit 1
     fi
 }
+
+# Unsupported integer /tiny/ filters used to pass even in automation. Keep
+# Google Benchmark's default behavior but require an error with --strict.
+check_empty_filter() {
+    local output mode
+    for mode in true false; do
+        local -a args=(--dtype=i32 --backend=auto --range_start=37 --range_end=37
+                       --benchmark_filter=/tiny/ --benchmark_min_time=1x
+                       --benchmark_list_tests="$mode")
+        output=$("$exe" "${args[@]}" 2>&1)
+        if [[ $output != *"Failed to match"* ]] ||
+           output=$("$exe" --strict "${args[@]}" 2>&1) ||
+           [[ $output != *"Failed to match"* ]]; then
+            echo "Unexpected empty-filter status (list=$mode): $output" >&2
+            exit 1
+        fi
+    done
+}
+
+# Check dispatch around the AUTO threshold with one and four workers.
+# Timing and dispersion are reported, never used as performance gates.
+check_repetitions() (
+    local tmp n directory
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    directory=${MDTENSOR_REPORT_DIR:-"$tmp"}
+    mkdir -p "$directory"
+    for n in 1 4; do
+        if ! OMP_NUM_THREADS=$n OMP_THREAD_LIMIT=$n "$exe" --strict --probe-team \
+            --dtype=ps --backend=all --range_start=131071 --range_end=131072 \
+            --benchmark_min_time=0.001s --benchmark_repetitions=7 \
+            --benchmark_out="$directory/$n.json" --benchmark_out_format=json \
+            >"$tmp/$n.log" 2>&1; then
+            cat "$tmp/$n.log" >&2
+            exit 1
+        fi
+    done
+    # The build container can export the two reports for a Python host.
+    if [[ -z ${MDTENSOR_REPORT_DIR:-} ]]; then
+        python3 -B "$ci/check_repetitions.py" "$directory"
+    fi
+)
 
 for target in "${targets[@]}"; do
     exe=$root/$target/main
@@ -66,7 +109,7 @@ for target in "${targets[@]}"; do
         linalg/inv) kernel=lu ;;
         linalg/solve)
             regular=() diagonal=() empty=()
-            for v in single_rhs multi_rhs dense_control tridiagonal mixed_rhs scaled_columns independent_blocks; do
+            for v in single_rhs multi_rhs dense_control tridiagonal mixed_rhs scaled_columns independent_blocks scaled_center; do
                 regular+=("auto/$v/32 kernel=lu")
                 diagonal+=("native/$v/1 kernel=diagonal")
                 empty+=("auto/$v/0 kernel=empty")
@@ -77,8 +120,15 @@ for target in "${targets[@]}"; do
             expect auto 64 64 --benchmark_filter=/tridiagonal/ \
                 "auto/tridiagonal/64 kernel=lu"
             # Exercise retry-prone inputs rather than depending on timings.
-            for v in mixed_rhs scaled_columns independent_blocks; do
+            for v in mixed_rhs scaled_columns independent_blocks scaled_center; do
                 expect auto 64 64 --benchmark_filter="/$v/" "auto/$v/64 kernel=lu"
+            done
+            # Multiplication by three is not a permutation at order three.
+            expect auto 3 3 --benchmark_filter=/scaled_center/ \
+                "auto/scaled_center/3 kernel=lu"
+            for input in pd pl; do
+                expect auto 64 64 --dtype="$input" --benchmark_filter=/scaled_center/ \
+                    "auto/scaled_center/64 kernel=lu"
             done
             # Mixed-RHS diagonal entries can round just above one in double.
             expect auto 3 3 --dtype=pd --benchmark_filter=/mixed_rhs/ \
@@ -155,6 +205,12 @@ for target in "${targets[@]}"; do
     expect auto 0 0 "${empty[@]}"
 
     case $target in
+        logic/equal) check_empty_filter ;;
+        creation/arange|creation/linspace)
+            for n in 1 2 31 33 8192; do
+                expect auto "$n" "$n" "auto/$n kernel=$kernel"
+            done
+            ;;
         linalg/inv) expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu" ;;
         linalg/norm) expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise" ;;
         math/sign)
@@ -177,6 +233,7 @@ for target in "${targets[@]}"; do
             done
             ;;
         math/add)
+            check_repetitions
             for input in b i8 i32 i64 u8 u32 u64; do
                 expect all 257 257 --dtype="$input" "auto/257 selected=simd" \
                     "native/257 selected=native" "simd/257 selected=simd" \

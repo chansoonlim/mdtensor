@@ -2216,6 +2216,59 @@ TEST(Solve, PreserveCancellationAndTinyProductsInSubstitution) {
     }
 }
 
+TEST(Solve, SubnormalCoefficientsAndRightHandSides) {
+    // Divide each equation by t. The off-diagonal is +/-1/2, and
+    // dropping it would incorrectly select the diagonal shortcut.
+    md_test::for_each_denormal_mode([] {
+        using M = Fixed<double, 2, 2>;
+        using V = Fixed<double, 2>;
+        const volatile double normal = 0x1p-1022, half = 0x1p-1023;
+        const volatile double last = 0x1p-1074;
+        const double t = normal, u = half, v = last;
+        for (bool negative : {false, true}) {
+            const double a01 = negative ? -u : u;
+            const double slope = negative ? -.5 : .5;
+            const M a{{t, a01, 0, t}}, b{{t, t, t, u}};
+            const auto [x, ok] = md::linalg::solve(a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(x(0, 0), 1 - slope);
+            EXPECT_EQ(x(1, 0), 1);
+            EXPECT_EQ(x(0, 1), 1 - slope / 2);
+            EXPECT_EQ(x(1, 1), .5);
+        }
+        // The first row contains only subnormals. Swap the variables
+        // and exercise the pivot search at the smallest nonzero scale.
+        const auto [y, valid] =
+            md::linalg::solve(M{{v, v, t, 0}}, V{{v, -t}});
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(y(0), -1);
+        EXPECT_EQ(y(1), 2);
+        EXPECT_FALSE(md::linalg::solve(M{{v, v, t, t}}, V{{v, t}}).second);
+        // The unrelated second equation cannot be lifted by 2^64.
+        const auto [w, scaled] =
+            md::linalg::solve(M{{v, v, 0x1p1023, 0}}, V{{v, -0x1p1023}});
+        ASSERT_TRUE(scaled);
+        EXPECT_EQ(w(0), -1);
+        EXPECT_EQ(w(1), 2);
+        // Substitution itself can leave a subnormal component.
+        const auto [r, small] = md::linalg::solve(M{{1, u, 0, 1}}, V{{t, 1}});
+        ASSERT_TRUE(small);
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(r(0)),
+                  std::bit_cast<std::uint64_t>(u));
+        EXPECT_EQ(r(1), 1);
+        // Neither the matrix nor the first RHS column demands a retry.
+        // The second column includes a subnormal input and result.
+        const auto [z, diagonal] =
+            md::linalg::solve(M{{t, 0, 0, 2}}, M{{t, -u, 2, t}});
+        ASSERT_TRUE(diagonal);
+        EXPECT_EQ(z(0, 0), 1);
+        EXPECT_EQ(z(1, 0), 1);
+        EXPECT_EQ(z(0, 1), -.5);
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(z(1, 1)),
+                  std::bit_cast<std::uint64_t>(u));
+    });
+}
+
 TEST(Solve, TinyProductContributesToNormalComponent) {
     // NumPy 2.3.5, float64. The exact term 3t/4 is subnormal, but
     // every nonzero input and result is normal. Test both signs and

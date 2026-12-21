@@ -30,6 +30,7 @@ struct Target {
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nx4x4";
 
     settings.benchmark_name = "eye";
     settings.defaults.dtype = "ps";

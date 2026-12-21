@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -28,6 +29,9 @@
 #include <utility>
 
 #include <benchmark/benchmark.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor.hpp"
@@ -83,6 +87,8 @@ struct Options {
     // Additional default arguments, e.g. points around dispatch thresholds.
     // Any explicit --range_* option requests just the caller's range.
     std::span<const std::int64_t> extra_sizes{};
+    bool strict = false;
+    bool probe_team = false;
 };
 
 struct Settings {
@@ -92,6 +98,8 @@ struct Settings {
     benchmark::TimeUnit unit = benchmark::kMicrosecond;
     benchmark::BigO complexity = benchmark::oN;
     bool use_real_time = true;
+    // n is the size in the benchmark name. Describe non-vector cases locally.
+    std::string shape = "n";
 };
 
 namespace detail {
@@ -138,8 +146,12 @@ option_value(std::string_view argument, std::string_view option_name,
     for (int read_index = 1; read_index < argc; ++read_index) {
         const std::string_view argument(argv[read_index]);
 
-        if (const auto value =
-                option_value(argument, "--dtype", read_index, argc, argv)) {
+        if (argument == "--strict") {
+            options.strict = true;
+        } else if (argument == "--probe-team") {
+            options.probe_team = true;
+        } else if (const auto value = option_value(argument, "--dtype",
+                                                   read_index, argc, argv)) {
             options.dtype = *value;
 
         } else if (const auto value = option_value(argument, "--backend",
@@ -384,15 +396,88 @@ template <typename Target>
     return count;
 }
 
-inline void add_context(const Options &options, const Settings &settings) {
-    if (settings.context_prefix.empty()) {
-        return;
+// Record conditions once, before Google Benchmark starts timing. A probe
+// can warm up workers, so only start a team when explicitly requested.
+inline std::string proc_value(const char *path, std::string_view key) {
+#ifdef __linux__
+    std::ifstream file(path);
+    for (std::string line; std::getline(file, line);) {
+        if (!line.starts_with(key))
+            continue;
+        const auto colon = line.find(':');
+        if (colon != std::string::npos) {
+            if (const auto value = line.find_first_not_of(" \t", colon + 1);
+                value != std::string::npos)
+                return line.substr(value);
+        }
     }
+#else
+    (void)path;
+    (void)key;
+#endif
+    return "unknown";
+}
 
-    benchmark::AddCustomContext(settings.context_prefix + ".dtype",
-                                options.dtype);
-    benchmark::AddCustomContext(settings.context_prefix + ".backend",
-                                options.backend);
+inline void add_context(const Options &options, const Settings &settings) {
+    if (settings.context_prefix.empty())
+        return;
+
+    const auto add = [&](const char *key, const std::string &value) {
+        benchmark::AddCustomContext(settings.context_prefix + "." + key, value);
+    };
+    const auto env = [](const char *name, const char *fallback = "unset") {
+        const auto *value = std::getenv(name);
+        return value && *value ? value : fallback;
+    };
+
+    add("dtype", options.dtype);
+    add("backend", options.backend);
+    add("shape", settings.shape);
+    add("layout", "contiguous row-major");
+    add("cpu", proc_value("/proc/cpuinfo", "model name"));
+    add("affinity", proc_value("/proc/self/status", "Cpus_allowed_list:"));
+#if defined(__clang__)
+    add("compiler", "clang " __clang_version__);
+#elif defined(__GNUC__)
+    add("compiler", "gcc " __VERSION__);
+#elif defined(_MSC_VER)
+    add("compiler", "msvc " + std::to_string(_MSC_FULL_VER));
+#else
+    add("compiler", "unknown");
+#endif
+    // Full flags (e.g. FP contraction) cannot be inferred from macros.
+    add("flags", env("MDTENSOR_BENCHMARK_FLAGS", "unknown"));
+    add("cplusplus", std::to_string(__cplusplus));
+#if defined(__FAST_MATH__)
+    add("fp", "fast-math");
+#elif defined(__ASSOCIATIVE_MATH__)
+    add("fp", "associative-math");
+#else
+    add("fp", "default");
+#endif
+#ifdef _OPENMP
+    add("openmp", std::to_string(_OPENMP));
+    add("omp_num_threads", env("OMP_NUM_THREADS"));
+    add("omp_max_threads", std::to_string(omp_get_max_threads()));
+    add("omp_thread_limit", std::to_string(omp_get_thread_limit()));
+    add("omp_dynamic", omp_get_dynamic() ? "true" : "false");
+    add("omp_proc_bind", env("OMP_PROC_BIND"));
+    add("omp_places", env("OMP_PLACES"));
+    add("omp_wait_policy", env("OMP_WAIT_POLICY"));
+    if (options.probe_team) {
+        int size = 0;
+#pragma omp parallel shared(size)
+        {
+#pragma omp single
+            size = omp_get_num_threads();
+        }
+        add("omp_probe_team", std::to_string(size));
+    } else {
+        add("omp_probe_team", "unmeasured");
+    }
+#else
+    add("openmp", "disabled");
+#endif
 }
 
 } // namespace detail
@@ -424,15 +509,16 @@ template <typename... Targets>
             return EXIT_FAILURE;
         }
 
+        std::size_t matched = 0;
         try {
-            benchmark::RunSpecifiedBenchmarks();
+            matched = benchmark::RunSpecifiedBenchmarks();
         } catch (const std::exception &error) {
             benchmark::Shutdown();
             std::cerr << "Benchmark execution failed: " << error.what() << '\n';
             return EXIT_FAILURE;
         }
         benchmark::Shutdown();
-        return EXIT_SUCCESS;
+        return options.strict && !matched ? EXIT_FAILURE : EXIT_SUCCESS;
 
     } catch (const std::exception &error) {
         std::cerr << "Benchmark option error: " << error.what() << '\n';

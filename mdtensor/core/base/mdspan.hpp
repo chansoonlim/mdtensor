@@ -110,6 +110,12 @@ template <typename T, typename Ref>
     }
 }
 
+template <class A>
+inline constexpr bool stable_offset =
+    std::same_as<typename A::offset_policy, A> ||
+    std::same_as<typename A::offset_policy,
+                 stdex::default_accessor<typename A::element_type>>;
+
 // Accessors need not provide a const rebind. Delegate indexing and handle
 // offsets to the original policy, including its state on sliced views.
 template <typename Accessor> struct read_only_accessor {
@@ -122,12 +128,16 @@ template <typename Accessor> struct read_only_accessor {
                                         typename Accessor::element_type &>,
                            element_type &, std::remove_cv_t<element_type>>;
 
+    // A slice can introduce a floating proxy even if the original accessor
+    // returns an integer. An unknown chain of offset policies needs the same
+    // preflight as a checked read on the original view.
     static constexpr bool checks_integer =
         integral_c<element_type> && !bool_c<element_type> &&
-        requires {
-            { proxy_result::type(std::declval<typename Accessor::reference>()) }
-                -> std::floating_point;
-        };
+        (!stable_offset<Accessor> ||
+         requires {
+             { proxy_result::type(std::declval<typename Accessor::reference>()) }
+                 -> std::floating_point;
+         });
 
     [[no_unique_address]] Accessor base;
 
@@ -150,6 +160,10 @@ template <typename Accessor> struct read_only_accessor {
     }
 };
 
+template <class A> inline constexpr bool is_read_only_accessor = false;
+template <class A>
+inline constexpr bool is_read_only_accessor<read_only_accessor<A>> = true;
+
 template <class V>
 concept checked_integer_input = requires {
     requires V::accessor_type::checks_integer;
@@ -166,9 +180,14 @@ template <bool Kernel = false>
     using accessor_t = typename view_t::accessor_type;
 
     using source_t = std::remove_cvref_t<typename view_t::reference>;
+    // A matching top-level reference alone says nothing about a subview.
+    // Wrap changing policies once so every slice normalizes its own reads.
+    constexpr bool stable =
+        std::same_as<source_t, typename view_t::value_type> &&
+        stable_offset<accessor_t>;
     if constexpr (std::is_const_v<element_t> &&
-                  (!Kernel || !arithmetic_c<element_t> ||
-                   std::same_as<source_t, typename view_t::value_type>)) {
+                  (!Kernel || !arithmetic_c<element_t> || stable ||
+                   is_read_only_accessor<accessor_t>)) {
         return view;
 
     } else {

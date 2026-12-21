@@ -15,6 +15,7 @@
 #include "../core/base/checked_cast.hpp"
 #include "../manipulation/transpose.hpp"
 #include "../math/detail/tiny_ratio.hpp"
+#include "detail/sequence.hpp"
 
 namespace mdtensor {
 namespace detail {
@@ -96,7 +97,8 @@ template <std::floating_point F>
 
 template <typename Result, std::floating_point F, typename Index>
 constexpr void with_linspace_samples(F first, F last, Index num, bool endpoint,
-                                     bool scale_index, auto run) {
+                                     bool scale_index, const auto &line,
+                                     auto run) {
     const Index intervals = endpoint ? num - 1 : num;
     // NumPy evaluates start + 0 * step even for a single sample. Preserve
     // its zero sign and handle nonfinite offsets without evaluating 0 * inf.
@@ -120,6 +122,15 @@ constexpr void with_linspace_samples(F first, F last, Index num, bool endpoint,
         return false;
     }();
     const bool scaled = scale_index || !core::detail::truth(step);
+
+    if constexpr (core::detail::binary_float<F> && std::same_as<F, Result>) {
+        if (!std::is_constant_evaluated() && !protect && !scaled && finite &&
+            fill_sequence<0>(line, intervals, first, step)) {
+            if (endpoint)
+                line(intervals) = last;
+            return;
+        }
+    }
 
     const auto sample = [=](Index i, bool preserve) {
         if (i != 0 && i == intervals) {
@@ -249,10 +260,11 @@ template <std::int64_t axis = 0, typename dtype = void,
             }
         }
 
-        const auto with_samples = [=](auto a, auto b, auto run) {
+        const auto with_samples = [=](auto a, auto b, const auto &line,
+                                      auto run) {
             with_precision(a, b, [&](auto lo, auto hi) {
                 detail::with_linspace_samples<result_t>(
-                    lo, hi, num, endpoint, scale_index, run);
+                    lo, hi, num, endpoint, scale_index, line, run);
             });
         };
         if constexpr (core::integral_c<result_t>) {
@@ -260,7 +272,7 @@ template <std::int64_t axis = 0, typename dtype = void,
             // explicit endpoint before the first write or parallel dispatch.
             core::batch(
                 [&](auto a, auto b) {
-                    with_samples(a, b, [&](auto sample) {
+                    with_samples(a, b, std::nullopt, [&](auto sample) {
                         static_cast<void>(sample(0));
                         static_cast<void>(sample(num - 1));
                         if (endpoint && num > 2)
@@ -274,7 +286,7 @@ template <std::int64_t axis = 0, typename dtype = void,
         constexpr auto policy = core::alias_mode_v<out_t>;
         core::batch<backend, policy>(
             [=](auto a, auto b, const auto &line) {
-                with_samples(a, b, [&](auto sample) {
+                with_samples(a, b, line, [&](auto sample) {
                     using line_t = std::remove_cvref_t<decltype(line)>;
                     using index_t = typename line_t::index_type;
                     using dst_t = typename line_t::value_type;

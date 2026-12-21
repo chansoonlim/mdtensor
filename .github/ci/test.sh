@@ -39,7 +39,8 @@ fi
 casts=(
     //tests/core/{alias,elementwise}:main //tests/linalg/dot:main
     //tests/math/reduction_contract:main
-    //tests/creation/{copy,full,full_like,linspace}:main
+    //tests/creation/{arange,copy,full,full_like,linspace}:main
+    //tests/linalg/contracts:inputs //tests/linalg/alias:main
     //tests/manipulation/{copyto,concatenate}:main //tests/util/fill:main
 )
 if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
@@ -53,7 +54,8 @@ fi
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
     //tests/creation/{arange,linspace}:main //tests/random/uniform:main
-    //tests/linalg/{cholesky,contracts,inv,solve,lu,norm}:main
+    //tests/linalg/{alias,cholesky,contracts,inv,solve,lu,norm}:main
+    //tests/linalg/contracts:inputs //tests/math/{sin,nan_extrema}:main
     //tests/linalg/solve:retries //tests/util/to_string:main
     //tests/math/{atan2,denormal,divide,reduction_contract,sign}:main
 )
@@ -61,6 +63,9 @@ parallel=(
     --cxxopt=-fopenmp --linkopt=-fopenmp
     --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE
 )
+
+# Keep these flags in sync with mdtensor_benchmark in macro.bzl.
+export MDTENSOR_BENCHMARK_FLAGS='-c opt -std=c++20 -O3 -funroll-loops -march=native -fopenmp'
 
 # Limit code generation flags to these tests so dependency caches stay shared.
 # On GCC, contraction can differ between contiguous and strided triangles.
@@ -76,6 +81,15 @@ test_fma() {
     done
 }
 
+# The broadcast division regression requires target-specific vectorization.
+# Avoid reusing native test binaries compiled on a different runner CPU.
+if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
+    bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
+        --config=fastmath "${parallel[@]}" --disk_cache= \
+        '--per_file_copt=tests/math/divide/main[.]cpp$@-O3,-march=native' \
+        //tests/math/divide:main
+fi
+
 # On stabilization pushes, use the same toolchain and cache keys as main.
 # Static assertions compile at the normal GCC constexpr limit.
 if [[ ${CI_SUITE:-full} == stabilize ]]; then
@@ -84,7 +98,8 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
         //tests/logic/{array_equiv,array_equal,isclose,allclose}:main \
         //tests/random/randint:main //tests/math/sum:main \
         --test_env=OMP_NUM_THREADS=4 --test_env=OMP_DYNAMIC=FALSE \
-        //tests/math/reduction_contract:regions //tests/core/alias:allocations
+        //tests/math/reduction_contract:regions //tests/logic/boolean_reduction:regions \
+        //tests/core/alias:allocations
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
         --config=fastmath "${parallel[@]}" "${numeric[@]}" \
         //tests/core/{elementwise,masked_alias}:main //tests/math/sum:main
@@ -93,8 +108,9 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
         "${parallel[@]}" //tests/creation/linspace:main \
         //tests/math/{denormal,reduction_contract}:main
-    test_fma 'tests/linalg/(cholesky|lu)/main[.]cpp$' //tests/linalg/{cholesky,lu}:main
-    paths=(math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
+    test_fma 'tests/(creation/(arange|linspace)|linalg/(cholesky|lu))/main[.]cpp$' \
+        //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,lu}:main
+    paths=(creation/arange creation/linspace math/add math/add/raw/none math/add/raw/cpump logic/less logic/equal logic/isclose
            linalg/solve linalg/lu linalg/norm)
     targets=()
     for path in "${paths[@]}"; do targets+=("//benchmarks/$path:main"); done

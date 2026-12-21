@@ -10,11 +10,13 @@
 #include "tests/common/gtest.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <omp.h>
 #include <optional>
 #include <stdexcept>
 
@@ -23,6 +25,7 @@
 #else
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/linalg/norm.hpp"
+#include "mdtensor/logic/less.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
 #include "mdtensor/math/nanmax.hpp"
@@ -38,13 +41,88 @@ constexpr auto backend = md::Backend::OPENMP;
 constexpr auto first = md::axes<0>{};
 } // namespace
 
+#if defined(__x86_64__)
+namespace {
+constexpr unsigned daz = 1u << 6, ftz = 1u << 15;
+constexpr std::array modes{0u, daz, ftz, daz | ftz};
+struct MixedTeam {
+    int size = 0;
+    std::array<unsigned, 4> before{}, after{};
+};
+MixedTeam *observe = nullptr;
+} // namespace
+#endif
+
 extern "C" void __real_GOMP_parallel(void (*)(void *), void *, unsigned,
                                      unsigned);
 extern "C" void __wrap_GOMP_parallel(void (*fn)(void *), void *arg,
                                      unsigned workers, unsigned flags) {
     ++regions;
+#if defined(__x86_64__)
+    if (observe) {
+        // Configure and restore the very threads that execute the kernel.
+        // A separate warmup team need not contain the same workers.
+        struct Call {
+            void (*body)(void *);
+            void *data;
+        } call{fn, arg};
+        const auto mixed = [](void *ptr) {
+            auto &c = *static_cast<Call *>(ptr);
+            const unsigned id = omp_get_thread_num();
+            if (id == 0)
+                observe->size = omp_get_num_threads();
+            const unsigned saved = __builtin_ia32_stmxcsr();
+            if (id < modes.size()) {
+                __builtin_ia32_ldmxcsr((saved & ~(daz | ftz)) | modes[id]);
+                observe->before[id] = __builtin_ia32_stmxcsr() & (daz | ftz);
+            }
+            c.body(c.data);
+            if (id < modes.size())
+                observe->after[id] = __builtin_ia32_stmxcsr() & (daz | ftz);
+            __builtin_ia32_ldmxcsr(saved);
+        };
+        return __real_GOMP_parallel(mixed, &call, workers, flags);
+    }
+#endif
     __real_GOMP_parallel(fn, arg, workers, flags);
 }
+
+#if defined(__x86_64__)
+TEST(ComparisonDispatch, MixedWorkerModesAtAutoThreshold) {
+    struct Restore {
+        int count = omp_get_max_threads();
+        int dynamic = omp_get_dynamic();
+        ~Restore() {
+            observe = nullptr;
+            omp_set_num_threads(count);
+            omp_set_dynamic(dynamic);
+        }
+    } restore;
+    omp_set_dynamic(0);
+    omp_set_num_threads(4);
+    for (const unsigned n : {131071u, 131072u}) {
+        SCOPED_TRACE(n);
+        md::tensor<float, md::dims<1>> a(n), b(n);
+        for (unsigned i = 0; i < n; ++i) {
+            a(i) = std::bit_cast<float>(i % 2 ? 0x80000001u : 1u);
+            b(i) = 0.f;
+        }
+        MixedTeam team;
+        regions = 0;
+        observe = &team;
+        const auto out = md::less<md::Backend::AUTO>(a, b);
+        observe = nullptr;
+        EXPECT_EQ(regions.load(), n == 131072 ? 1u : 0u);
+        EXPECT_EQ(team.size, n == 131072 ? 4 : 0);
+        if (team.size) {
+            EXPECT_EQ(team.before, modes);
+            EXPECT_EQ(team.after, modes);
+        }
+        for (unsigned i = 0; i < n; ++i)
+            ASSERT_EQ(out(i), i % 2 != 0) << "index " << i;
+    }
+}
+#endif
 
 TEST(NumericReduction, OneRegionPerPass) {
     for (int cols : {0, 37, 512}) {

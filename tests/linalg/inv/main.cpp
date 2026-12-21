@@ -151,6 +151,27 @@ TEST(Inverse, PreserveSmallEquilibratedResiduals) {
     }
 }
 
+TEST(Inverse, SubnormalCoefficientIsNotAZero) {
+    md_test::for_each_denormal_mode([] {
+        using M = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+        const volatile double normal = 0x1p-1022, half = 0x1p-1023;
+        const double t = normal, u = half;
+        const auto [x, ok] = md::linalg::inv(M{{t, u, 0, t}});
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0, 0), 0x1p1022);
+        EXPECT_EQ(x(0, 1), -0x1p1021);
+        EXPECT_EQ(x(1, 0), 0);
+        EXPECT_EQ(x(1, 1), 0x1p1022);
+        // Treating either off-diagonal as zero would incorrectly
+        // certify this rank-one matrix as invertible.
+        EXPECT_FALSE(md::linalg::inv(M{{t, u, 2 * t, t}}).second);
+        const auto [y, valid] = md::linalg::inv(M{{u, 0, 0, t}});
+        ASSERT_TRUE(valid);
+        EXPECT_EQ(y(0, 0), 0x1p1023);
+        EXPECT_EQ(y(1, 1), 0x1p1022);
+    });
+}
+
 TEST(Inverse, TinyProductContributesToNormalComponent) {
     // A = I + N with N^3 = 0. The top right entry of I - N + N^2
     // includes 3t/4 even though the identity RHS has no tiny entries.
