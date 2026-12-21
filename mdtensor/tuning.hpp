@@ -53,39 +53,15 @@ struct Candidate {
     Reason reason = Reason::baseline;
 };
 
-// Do not inspect the address of a custom accessor or a storage adapter.
-// Scope, operation, precision and layout are fixed by the MDTADD02 schema.
 template <class T>
-concept packed_vector =
-    core::md_c<T> && (T::rank() == 1) && (T::rank_dynamic() == 1) &&
-    std::same_as<typename T::value_type, float> &&
-    !std::is_volatile_v<typename T::element_type> &&
-    std::same_as<typename T::layout_type, core::stdex::layout_right> &&
-    ((core::mdspan_c<T> && core::detail::direct_view<T>) ||
-     (core::mdarray_c<T> &&
-      std::same_as<typename T::container_type, std::vector<float>>));
+concept packed_vector = core::detail::packed_add_vector<T>;
 
 template <class P, class A, class B, class Out, class Where>
 inline constexpr bool supported =
-    P::backend == Backend::AUTO && P::accuracy == Accuracy::BALANCED &&
-    core::nullopt_t_c<Where> && packed_vector<A> && packed_vector<B> &&
-    packed_vector<std::remove_cvref_t<Out>>;
+    core::detail::packed_add_call<P, A, B, Out, Where>;
 
-// Check the caller's original operands. A snapshot or broadcast created
-// later for safe execution must never turn a miss into a profile hit.
 inline std::size_t length(const auto &a, const auto &b, const auto &out) {
-    const auto x = core::to_mdspan(a);
-    const auto y = core::to_mdspan(b);
-    const auto z = core::to_mdspan(out);
-    if (!x.size() || x.size() != y.size() || x.size() != z.size())
-        return 0;
-    using core::detail::overlap_status;
-    using core::detail::span_relation;
-    if (span_relation(x, z) != overlap_status::disjoint ||
-        span_relation(y, z) != overlap_status::disjoint ||
-        span_relation(x, y) != overlap_status::disjoint)
-        return 0;
-    return x.size();
+    return core::detail::packed_add_length(a, b, out);
 }
 
 // Precondition: the caller has already established matching, packed and
@@ -94,26 +70,19 @@ inline std::size_t length(const auto &a, const auto &b, const auto &out) {
 template <Backend Choice>
 inline Decision run_fixed(const auto &a, const auto &b, auto &&out,
                           Candidate choice = {}) {
-    const auto x = core::to_mdspan(a);
-    const auto y = core::to_mdspan(b);
-    const auto z = core::to_mdspan(out);
-    auto kernel = core::detail::arithmetic_kernel<float>(
-        []<bool protect>(const float &lhs, const float &rhs, float &dst) {
-            ufunc::add_ufunc<float, protect>(lhs, rhs, dst, std::nullopt);
-        });
-    constexpr std::integer_sequence<bool, true, true, false> inputs{};
+    auto kernel = core::detail::packed_add_kernel();
     // Dynamic misses carry an AUTO request, so their choice follows the
     // current selector even after rebinding. A static hit has no lookup.
     if constexpr (Choice == Backend::AUTO) {
         Decision result{Backend::AUTO, false, choice.reason};
         auto call = core::detail::routed_kernel{kernel, choice.backend,
                                                 result.backend};
-        core::detail::run_builtin<Choice>(call, x.extents(), inputs, x, y, z);
+        core::detail::run_packed_add<Choice>(call, a, b, out);
         result.hit = choice.reason == Reason::measured &&
                      result.backend == choice.backend;
         return result;
     } else {
-        core::detail::run_builtin<Choice>(kernel, x.extents(), inputs, x, y, z);
+        core::detail::run_packed_add<Choice>(kernel, a, b, out);
         return {Choice, true, Reason::measured};
     }
 }
@@ -156,6 +125,10 @@ struct Guard {
 template <core::policy_c P, class A, class B, class Out>
     requires detail::add_call<A, B, Out>
 constexpr Decision baseline_add(P p, const A &a, const B &b, Out &&out) {
+    if constexpr (detail::supported<P, A, B, Out, std::nullopt_t>) {
+        if (!std::is_constant_evaluated() && detail::length(a, b, out))
+            return detail::run_fixed<Backend::AUTO>(a, b, out);
+    }
     return detail::run(p, a, b, std::forward<Out>(out), std::nullopt, {});
 }
 

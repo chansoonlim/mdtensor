@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Deterministic checks for state extraction and matched add controls."""
+
+import unittest
+
+import state_cost as sc
+
+
+class States(unittest.TestCase):
+    def test_batch_and_probe_times_are_distinct(self):
+        counters = dict(first_call_ns=450, idle_call_ns=200, nested_call_ns=90,
+                        nested_hit=0, nested_backend=2)
+        reports = [dict(counters, run_type="iteration") for _ in range(7)]
+        reports.append(dict(run_type="aggregate", first_call_ns=0))
+        self.assertEqual(sc.read_probes(reports, 1000, True), counters)
+        self.assertEqual(sc.costs([40, 30, 25, 16, 12, 10, 14], counters),
+                         dict(initial=40, full=16, steady=13, first_call=450,
+                              idle=200, nested=90))
+        serial = dict(first_call_ns=45, idle_call_ns=25)
+        self.assertEqual(sc.read_probes([serial] * 7, 1, False), serial)
+        self.assertEqual(sc.read_probes([{}] * 7, 0, False), {})
+
+    def test_invalid_probes(self):
+        good = dict(first_call_ns=45, idle_call_ns=50, nested_call_ns=30,
+                    nested_hit=0, nested_backend=1)
+        for key, value in (("nested_hit", 1), ("nested_backend", 3), ("idle_call_ns", 0),
+                           ("first_call_ns", float("nan")), ("nested_call_ns", float("inf"))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                sc.read_probes([{**good, key: value}] * 7, 1, True)
+        for rows, delay, nested in (([good] * 7, 0, False), ([good] * 7, 1, False),
+                                    ([good] * 6, 1, True), ([{}] * 7, 1, False),
+                                    ([good] * 6 + [dict(good, idle_call_ns=1)], 1, True)):
+            with self.assertRaises(ValueError):
+                sc.read_probes(rows, delay, nested)
+
+    def test_invalid_costs_and_missing_states(self):
+        for data in ([1] * 6, [1] * 6 + [None], [float("inf")] * 7, [True] * 7):
+            with self.assertRaises(ValueError):
+                sc.costs(data, {})
+        samples = [dict(steady=1.0)] * 5
+        for candidate in (samples[:-1], [dict(steady=0)] * 5, [dict(initial=3)] * 5):
+            with self.assertRaises(ValueError):
+                sc.assess(samples, candidate, None, "steady")
+        with self.assertRaises(ValueError):
+            sc.assess(samples, samples, None, "idle")
+
+    def test_matched_controls_decide_each_state_independently(self):
+        plain = [dict(initial=100, steady=100, nested=100)] * 5
+        candidate = [dict(initial=85, steady=60, nested=50)] * 5
+        control = [dict(initial=80, steady=80, nested=80)] * 5
+        report = sc.assess(plain, candidate, control, "steady")
+        self.assertTrue(report["steady"]["passed"])
+        self.assertEqual(report["steady"]["gate_ratios"], [0.75] * 5)
+        self.assertFalse(report["initial"]["passed"])
+        self.assertFalse(report["nested"]["passed"])
+        solo = sc.assess(plain, candidate, None, "initial")["initial"]
+        self.assertTrue(solo["passed"])
+        self.assertEqual(solo["control_ratios"], [])
+        self.assertIsNone(solo["control_ns"])
+
+    def test_switching_reference_can_fail_even_if_each_alone_passes(self):
+        plain = [dict(steady=t) for t in (84, 84, 100, 100, 100)]
+        control = [dict(steady=t) for t in (100, 100, 84, 84, 100)]
+        record = sc.assess(plain, [dict(steady=80)] * 5, control, "steady")["steady"]
+        self.assertTrue(sc.accept(record["ratios"]))
+        self.assertTrue(sc.accept(record["control_ratios"]))
+        self.assertFalse(record["passed"])
+        self.assertEqual(record["gate_ratios"], [80 / 84] * 4 + [0.8])
+
+
+if __name__ == "__main__":
+    unittest.main()

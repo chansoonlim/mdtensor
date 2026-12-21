@@ -3,11 +3,25 @@
 # Run after building //benchmarks/math/add:{main,static} in optimized mode.
 set -euo pipefail
 
-mode=${1:-smoke}
+mode=${1-smoke}
 bin=${MDTENSOR_ADD_BIN:-bazel-bin/benchmarks/math/add}
-if (( $# > 1 )) || [[ $mode != smoke && $mode != full ]]; then
-    echo 'Usage: bash tools/tuning/benchmark_add.sh [smoke|full]' >&2
+if [[ $mode != smoke && $mode != full ]] ||
+    { (( $# > 1 )) && [[ $# != 3 || ${2-} != --resume || -z ${3-} ]]; }; then
+    echo 'Usage: bash tools/tuning/benchmark_add.sh [smoke|full] [--resume RUN_DIR]' >&2
     exit 2
+fi
+resume_dynamic=()
+resume_static=()
+if (( $# == 3 )); then
+    out=$3
+    if [[ ! -f "$out/dynamic/checkpoint.json" ]]; then
+        echo 'Resume requires a run directory containing dynamic/checkpoint.json' >&2
+        exit 2
+    fi
+    resume_dynamic=(--resume)
+    if [[ -f "$out/static/checkpoint.json" ]]; then
+        resume_static=(--resume)
+    fi
 fi
 for target in main static; do
     if [[ ! -x "$bin/$target" ]]; then
@@ -20,7 +34,7 @@ export OMP_THREAD_LIMIT=${OMP_THREAD_LIMIT:-$OMP_NUM_THREADS}
 export OMP_DYNAMIC=FALSE
 if [[ -z ${MDTENSOR_BENCHMARK_FLAGS:-} ]]; then
     rev=$(git rev-parse HEAD)
-    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v2 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v3 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
 fi
 
 if [[ $mode == full ]]; then
@@ -38,15 +52,34 @@ else
     seconds=0.002
     echo 'Short integration run. Use full for deployment measurements.'
 fi
-out=$(mktemp -d "${TMPDIR:-/tmp}/mdtensor-add-$mode.XXXXXXXX")
+if (( $# < 3 )); then
+    out=$(mktemp -d "${TMPDIR:-/tmp}/mdtensor-add-$mode.XXXXXXXX")
+fi
+out=$(cd -- "$out" && pwd -P)
+# Keep a second wrapper from replaying dynamic while static or tar is active.
+exec 9<"$out"
+if ! flock -n 9; then
+    echo "Cannot lock run directory $out" >&2
+    exit 2
+fi
 printf 'Output directory: %s\n' "$out"
+printf 'Resume (same environment): bash tools/tuning/benchmark_add.sh %q --resume %q\n' "$mode" "$out"
 printf 'Build identity: %s\n' "$MDTENSOR_BENCHMARK_FLAGS"
-tune=(python3 -B tools/tuning/tune_add.py)
+
+objective=${MDTENSOR_TUNING_OBJECTIVE:-steady}
+idle_us=${MDTENSOR_TUNING_IDLE_US:-1000}
+interval=${MDTENSOR_TUNING_PROGRESS_INTERVAL:-10}
+tune=(python3 -B tools/tuning/tune_add.py --progress-interval "$interval")
 "${tune[@]}" "$bin/main" --output "$out/dynamic" --min-time "$seconds" \
+    "${resume_dynamic[@]}" --objective "$objective" --idle-us "$idle_us" \
     --probe-budget "$budget" --sizes "${sizes[@]}"
 "${tune[@]}" "$bin/static" --output "$out/static" --min-time "$seconds" \
-    --static --sizes "${fixed[@]}"
+    "${resume_static[@]}" --static --sizes "${fixed[@]}"
 
-tar -czf "$out/results.tar.gz" -C "$out" \
-    {dynamic,static}/{manifest.json,profile.json,validation.csv,final.csv,samples.jsonl,profile.bin,machine_profile.hpp}
+archive=$(mktemp "$out/.results.XXXXXXXX")
+trap 'rm -f -- "$archive"' EXIT
+tar -czf "$archive" -C "$out" \
+    {dynamic,static}/{manifest.json,profile.json,validation.csv,final.csv,states.csv,progress.json,samples.jsonl,profile.bin,machine_profile.hpp}
+mv -f -- "$archive" "$out/results.tar.gz"
+trap - EXIT
 printf 'Results: %s/results.tar.gz\n' "$out"

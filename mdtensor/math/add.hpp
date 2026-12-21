@@ -9,10 +9,13 @@
 
 #pragma once
 
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../core/core.hpp"
 
@@ -59,6 +62,61 @@ template <class T> constexpr auto add_kernel() {
     });
 }
 
+// Do not inspect the address of a custom accessor or a storage adapter.
+template <class T>
+concept packed_add_vector =
+    core::md_c<T> && (T::rank() == 1) && (T::rank_dynamic() == 1) &&
+    std::same_as<typename T::value_type, float> &&
+    !std::is_volatile_v<typename T::element_type> &&
+    std::same_as<typename T::layout_type, core::stdex::layout_right> &&
+    ((core::mdspan_c<T> && core::detail::direct_view<T>) ||
+     (core::mdarray_c<T> &&
+      std::same_as<typename T::container_type, std::vector<float>>));
+
+template <class P, class A, class B, class Out, class Where>
+inline constexpr bool packed_add_call =
+    P::backend == Backend::AUTO && P::accuracy == Accuracy::BALANCED &&
+    core::nullopt_t_c<Where> &&
+    packed_add_vector<std::remove_cvref_t<A>> &&
+    packed_add_vector<std::remove_cvref_t<B>> &&
+    packed_add_vector<std::remove_cvref_t<Out>>;
+
+// Check original operands before staging or broadcasting. A zero length
+// means the general path must handle shapes, aliases and empty outputs.
+inline std::size_t packed_add_length(const auto &a, const auto &b,
+                                     const auto &out) {
+    const auto x = core::to_mdspan(a);
+    const auto y = core::to_mdspan(b);
+    const auto z = core::to_mdspan(out);
+    if (!x.size() || x.size() != y.size() || x.size() != z.size())
+        return 0;
+    if (span_relation(x, z) != overlap_status::disjoint ||
+        span_relation(y, z) != overlap_status::disjoint ||
+        span_relation(x, y) != overlap_status::disjoint)
+        return 0;
+    return x.size();
+}
+
+inline auto packed_add_kernel() {
+    return arithmetic_kernel<float>(
+        []<bool protect>(const float &lhs, const float &rhs, float &dst) {
+            ufunc::add_ufunc<float, protect>(lhs, rhs, dst, std::nullopt);
+        });
+}
+
+// Requires equal, non-empty and pairwise disjoint packed operands.
+// Keep AUTO selection and each worker's floating-point policy in run_builtin.
+template <Backend Choice>
+inline auto run_packed_add(auto &kernel, const auto &a, const auto &b,
+                           auto &&out) {
+    const auto x = core::to_mdspan(a);
+    const auto y = core::to_mdspan(b);
+    const auto z = core::to_output_mdspan(std::forward<decltype(out)>(out));
+    constexpr std::integer_sequence<bool, true, true, false> inputs{};
+    run_builtin<Choice>(kernel, x.extents(), inputs, x, y, z);
+    return z;
+}
+
 } // namespace core::detail
 
 template <core::ufunc_dtype_c dtype = void, core::policy_c P,
@@ -73,6 +131,16 @@ template <core::ufunc_dtype_c dtype = void, core::policy_c P,
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
     using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    if constexpr (std::same_as<calc_t, float> &&
+                  core::detail::packed_add_call<P, decltype(in1), decltype(in2),
+                                                out_t, where_t>) {
+        if (!std::is_constant_evaluated() &&
+            core::detail::packed_add_length(in1, in2, out)) {
+            auto kernel = core::detail::packed_add_kernel();
+            return core::detail::run_packed_add<core::Backend::AUTO>(
+                kernel, in1, in2, std::forward<out_t>(out));
+        }
+    }
     return core::detail::apply_elementwise<calc_t, P::backend>(
         core::detail::add_kernel<calc_t>(), std::forward<out_t>(out), where,
         in1, in2);

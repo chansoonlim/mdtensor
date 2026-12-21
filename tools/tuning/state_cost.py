@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Paired add costs for distinct execution states, in nanoseconds."""
+
+import math
+from statistics import median
+
+OBJECTIVES = ("steady", "initial", "first_call", "idle")
+_TIMES = {"first_call_ns": "first_call", "idle_call_ns": "idle", "nested_call_ns": "nested"}
+_PROBES = set(_TIMES) | {"nested_backend", "nested_hit"}
+
+
+def _positive(value):
+    return type(value) in (float, int) and 0 < value < math.inf
+
+
+def read_probes(rows, idle_us, nested):
+    """The benchmark copies each single-call probe across seven repetitions."""
+    iterations = [r for r in rows if r.get("run_type", "iteration") == "iteration"]
+    if len(iterations) != 7 or type(idle_us) is not int or idle_us < 0:
+        raise ValueError("invalid probe settings or repetition count")
+    expected = set()
+    if idle_us:
+        expected = _PROBES if nested else {"first_call_ns", "idle_call_ns"}
+    for row in iterations:
+        if _PROBES.intersection(row) != expected:
+            raise ValueError("unexpected or missing single-call probes")
+        for key in expected:
+            value = row[key]
+            if (type(value) not in (int, float) or value != iterations[0][key]
+                    or (key in _TIMES and not _positive(value))):
+                raise ValueError(f"invalid or inconsistent {key}")
+    first = iterations[0]
+    if idle_us and nested and (first["nested_backend"] not in (1, 2) or first["nested_hit"] != 0):
+        raise ValueError("nested execution must fall back to native or SIMD")
+    return {key: first[key] for key in sorted(expected)}
+
+
+def costs(wall_ns, counters):
+    """Keep batch means and single operations separate even for the first run."""
+    if len(wall_ns) != 7 or not all(map(_positive, wall_ns)):
+        raise ValueError("expected seven positive finite iteration means")
+    result = dict(steady=median(wall_ns[3:]), initial=wall_ns[0], full=median(wall_ns))
+    result.update((state, counters[key]) for key, state in _TIMES.items() if key in counters)
+    if not all(map(_positive, result.values())):
+        raise ValueError("invalid state cost")
+    return result
+
+
+def accept(ratios):
+    """Require four wins, at least 10% median savings and at most 10% slowdown."""
+    return (len(ratios) == 5 and all(_positive(r) and r <= 1.10 for r in ratios)
+            and median(ratios) <= 0.90 and sum(r < 1.0 for r in ratios) >= 4)
+
+
+def assess(plain, tuned, control, objective):
+    """Compare five same-seed pairs against plain AUTO and any forced miss.
+
+    Choose the faster reference within each pair. Independent medians can
+    hide regressions when different controls are faster on different seeds.
+    Nested observations always describe fallback and cannot authorize a hit.
+    """
+    groups = (plain, tuned) if control is None else (plain, tuned, control)
+    if any(len(group) != 5 for group in groups):
+        raise ValueError("expected five complete pairs per state")
+    states = plain[0].keys()
+    if (objective not in (*OBJECTIVES, "full") or objective not in states
+            or any(row.keys() != states or not all(map(_positive, row.values()))
+                   for group in groups for row in group)):
+        raise ValueError("missing or inconsistent state costs")
+
+    results = {}
+    for state in states:
+        p, t = [row[state] for row in plain], [row[state] for row in tuned]
+        c = [row[state] for row in control] if control is not None else []
+        ratios = [a / b for a, b in zip(t, p)]
+        against_control = [a / b for a, b in zip(t, c)]
+        gate = [max(a, b) for a, b in zip(ratios, against_control)] if c else ratios.copy()
+        if not all(map(_positive, ratios + against_control)):
+            raise ValueError("invalid paired time ratio")
+        passed = (state != "nested" and accept(ratios) and
+                  (not c or accept(against_control)) and accept(gate))
+        results[state] = dict(plain_ns=median(p), tuned_ns=median(t),
+                              control_ns=median(c) if c else None,
+                              ratios=ratios, control_ratios=against_control,
+                              gate_ratios=gate, passed=passed)
+    return results

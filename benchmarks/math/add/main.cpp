@@ -8,6 +8,8 @@
  */
 
 #include <chrono>
+#include <exception>
+#include <thread>
 
 #include "benchmarks/common/benchmarking.hpp"
 
@@ -21,12 +23,20 @@ struct Target {
     static inline bool prepared = false;
     static inline bool plain = false;
     static inline bool expect_hit = false;
+    static inline std::size_t idle_us{};
+
+    struct Probes {
+        double first_ns{}, idle_ns{}, nested_ns{};
+        md::Backend selected{}, nested_backend{};
+    };
+    static inline std::optional<Probes> probes;
 
     static void configure(const benchmarking::Options &options) {
         const auto *mode = std::getenv("MDTENSOR_TUNING_SCOPE");
         const auto *start = std::getenv("MDTENSOR_TUNING_SEED");
         const auto *path = std::getenv("MDTENSOR_TUNING_PROFILE");
         const auto *expect = std::getenv("MDTENSOR_TUNING_EXPECT");
+        const auto *idle = std::getenv("MDTENSOR_TUNING_IDLE_US");
         if (!mode && !start && !path && !expect)
             return;
 
@@ -44,6 +54,19 @@ struct Target {
                 "and --backend=auto for plain or validation");
         if ((validate && (!path || !*path)) || (!validate && path))
             throw std::invalid_argument("Unexpected or missing tuning profile");
+
+        if (idle) {
+            idle_us = benchmarking::detail::parse_integer(
+                idle, "MDTENSOR_TUNING_IDLE_US");
+            if (!idle_us || idle_us > 1'000'000 ||
+                options.range_start != options.range_end ||
+                options.backend == "all")
+                throw std::invalid_argument(
+                    "Latency probes require one size, one backend and "
+                    "MDTENSOR_TUNING_IDLE_US between 1 and 1000000");
+        }
+        benchmark::AddCustomContext("mdtensor.tuning_idle_us",
+                                    std::to_string(idle_us));
 
         if (!expect)
             expect = validate ? "hit" : "none";
@@ -89,6 +112,96 @@ struct Target {
                                     context ? "yes" : "no");
     }
 
+    // Probe only once in a single-case process, before Google Benchmark's
+    // calibration. The team has already been probed during initialization.
+    // Repetitions report the same one-shot values, not independent samples.
+    static void probe(bool automatic, auto invoke, auto baseline,
+                      const auto &a, const auto &b, auto &out) {
+        if (!idle_us || probes)
+            return;
+
+        using md::tuning::Reason;
+        using Clock = std::chrono::steady_clock;
+        using Ns = std::chrono::duration<double, std::nano>;
+        const auto time_one = [&](double &elapsed, bool nested) {
+            benchmark::ClobberMemory();
+            const auto start = Clock::now();
+            auto d = invoke();
+            benchmark::ClobberMemory();
+            elapsed = Ns(Clock::now() - start).count();
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (out(i) != md::add(a(i), b(i)))
+                    throw std::runtime_error("Latency probe result mismatch");
+                // Make a later missing write observable on the same buffers.
+                out(i) = out(i) == 0.f ? 1.f : 0.f;
+            }
+            if (plain && nested)
+                d = baseline();
+            auto expected = Reason::baseline;
+            if (context) {
+                expected = Reason::profile_miss;
+                if (expect_hit)
+                    expected = nested ? Reason::environment_changed
+                                      : Reason::measured;
+            }
+            if (d.hit != (expect_hit && !nested) || d.reason != expected)
+                throw std::runtime_error("Latency probe dispatch mismatch");
+            return d.backend;
+        };
+
+        Probes result{};
+        result.selected = time_one(result.first_ns, false);
+        std::this_thread::sleep_for(std::chrono::microseconds(idle_us));
+        if (time_one(result.idle_ns, false) != result.selected)
+            throw std::runtime_error("Backend changed after idle");
+#ifdef MDTENSOR_USE_OPENMP
+        const int workers = omp_get_max_threads();
+        if (automatic && workers > 1) {
+            // Only the primary thread calls add. Do not time team creation
+            // or propagate exceptions across the parallel region.
+            std::exception_ptr failure;
+#pragma omp parallel
+            {
+#pragma omp barrier
+#pragma omp master
+                {
+                    try {
+                        if (omp_get_num_threads() != workers ||
+                            !omp_in_parallel())
+                            throw std::runtime_error("Inactive probe team");
+                        result.nested_backend = time_one(result.nested_ns, true);
+                    } catch (...) {
+                        failure = std::current_exception();
+                    }
+                }
+            }
+            if (failure)
+                std::rethrow_exception(failure);
+            if (result.nested_backend != md::Backend::NATIVE &&
+                result.nested_backend != md::Backend::SIMD)
+                throw std::runtime_error("Unexpected nested backend");
+        }
+#else
+        static_cast<void>(automatic);
+#endif
+        probes = result;
+    }
+
+    static void report_probes(benchmark::State &state, md::Backend selected) {
+        if (!probes)
+            return;
+        if (!plain && selected != probes->selected)
+            throw std::runtime_error("Probe and steady backends differ");
+        state.counters["first_call_ns"] = probes->first_ns;
+        state.counters["idle_call_ns"] = probes->idle_ns;
+        if (probes->nested_backend != md::Backend::AUTO) {
+            state.counters["nested_call_ns"] = probes->nested_ns;
+            state.counters["nested_backend"] =
+                probes->nested_backend == md::Backend::NATIVE ? 1 : 2;
+            state.counters["nested_hit"] = 0;
+        }
+    }
+
     template <typename dtype, auto policy>
     static md::Backend run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
@@ -103,7 +216,14 @@ struct Target {
         const auto reason = hit ? Reason::measured : Reason::profile_miss;
         md::tuning::Decision decision{};
         bool all_expected = true;
+        const auto baseline = [&] {
+            return md::tuning::baseline_add(policy, in1, in2, out);
+        };
         const auto measure = [&](auto invoke) {
+            if constexpr (std::same_as<dtype, float> &&
+                          policy.accuracy == md::Accuracy::BALANCED)
+                probe(policy.backend == md::Backend::AUTO, invoke, baseline,
+                      in1, in2, out);
             benchmark::ClobberMemory();
             for (auto _ : state) {
                 decision = invoke();
@@ -112,25 +232,35 @@ struct Target {
                 benchmark::ClobberMemory();
             }
         };
-        const auto baseline = [&] {
-            return md::tuning::baseline_add(policy, in1, in2, out);
-        };
         if constexpr (std::same_as<dtype, float> &&
                       policy.accuracy == md::Accuracy::BALANCED &&
                       policy.backend == md::Backend::AUTO) {
             if (plain) {
-                // Time the public overload without any dispatch observer.
+                // No dispatch observer in the public call. Report the label
+                // after timing and checking the output.
+                const auto direct = [&] {
+                    static_cast<void>(md::add(policy, in1, in2, out));
+                };
+                probe(
+                    true,
+                    [&] {
+                        direct();
+                        return md::tuning::Decision{};
+                    },
+                    baseline, in1, in2, out);
                 benchmark::ClobberMemory();
                 for (auto _ : state) {
-                    static_cast<void>(
-                        md::add(md::exec::balanced, in1, in2, out));
+                    direct();
                     benchmark::ClobberMemory();
                 }
             } else if (!context) {
                 measure(baseline);
             } else if (prepared) {
-                // Report warm preparation separately. Profiling and file
-                // loading belong to initialization and never run here.
+                const auto plan = context->prepare_add(policy, in1, in2, out);
+                measure([&] { return plan.execute(in1, in2, out); });
+
+                // Report warm preparation after execution. Neither this
+                // loop nor the initial plan creation enters a call probe.
                 using clock = std::chrono::steady_clock;
                 using ns = std::chrono::duration<double, std::nano>;
                 constexpr int count = 128;
@@ -141,8 +271,6 @@ struct Target {
                     benchmark::DoNotOptimize(p);
                 }
                 const auto prepare_ns = ns(clock::now() - start).count() / count;
-                const auto plan = context->prepare_add(policy, in1, in2, out);
-                measure([&] { return plan.execute(in1, in2, out); });
                 state.counters["prepare_ns"] = prepare_ns;
             } else {
                 measure([&] { return context->add(policy, in1, in2, out); });
@@ -164,7 +292,9 @@ struct Target {
         }
         // Infer the plain label on the same buffers only after checking the
         // timed result. The instrumented call writes into out as well.
-        return plain ? baseline().backend : decision.backend;
+        const auto selected = plain ? baseline().backend : decision.backend;
+        report_probes(state, selected);
+        return selected;
     }
 };
 

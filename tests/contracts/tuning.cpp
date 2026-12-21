@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <concepts>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -51,6 +52,71 @@ struct AddTuning : testing::Test {
         return tuning::make_context(tuning::Profile::decode(packed, env), env);
     }
 };
+
+// Dynamic extents can be used in a constant expression. Never inspect
+// machine state or order pointers into unrelated arrays on that path.
+static_assert([] {
+    float a[]{1, 2}, b[]{3, 4}, z[2]{};
+    const View out(z, 2);
+    const auto r = md::add(View(a, 2), View(b, 2), out);
+    return r.data_handle() == z && z[0] == 4 && z[1] == 6;
+}());
+
+TEST_F(AddTuning, PublicPackedAddReturnsTheSuppliedViewAndSharesAuto) {
+    for (std::size_t n : {1u, 7u, 31u, 32u, 33u, 64u, 129u}) {
+        const auto a = md::ones<float>(n);
+        const auto b = md::full<float>(n, 2.f);
+        auto out = md::zeros<float>(n);
+        auto result = md::add(a, b, out);
+        static_assert(std::same_as<decltype(result), View>);
+        EXPECT_EQ(result.data_handle(), out.data());
+        EXPECT_MD_EQ(result, md::full<float>(n, 3.f));
+
+        const View view = result;
+        view(0) = -1.f;
+        auto explicit_dtype = md::add<float>(policy, a, b, view);
+        static_assert(std::same_as<decltype(explicit_dtype), View>);
+        EXPECT_EQ(explicit_dtype.data_handle(), result.data_handle());
+        EXPECT_EQ(view(0), 3.f);
+        view(0) = -2.f;
+        const auto baseline = tuning::baseline_add(policy, a, b, view);
+        EXPECT_EQ(baseline.backend, n < 32 ? B::NATIVE : B::SIMD);
+        EXPECT_EQ(baseline.reason, tuning::Reason::baseline);
+        EXPECT_FALSE(baseline.hit);
+        EXPECT_EQ(view(0), 3.f);
+    }
+}
+
+TEST_F(AddTuning, PublicPackedAddFallsBackBeforeAnyUnsafeWrite) {
+    float data[]{1, 2, 3, 4, 5}, b[]{1, 2, 3, 4};
+    const View a(data, 4), rhs(b, 4), shifted(data + 1, 4);
+    EXPECT_EQ(tuning::detail::length(a, rhs, shifted), 0u);
+    static_cast<void>(md::add(a, rhs, shifted));
+    for (std::size_t i = 0; i < 4; ++i)
+        EXPECT_EQ(shifted(i), 2.f * (i + 1));
+    const auto scalar = md::ones<float>(1);
+    static_cast<void>(md::add(a, scalar, a));
+    EXPECT_EQ(a(0), 2.f);
+    EXPECT_EQ(a(3), 7.f);
+    auto out = md::full<float>(4, -1.f);
+    EXPECT_THROW((void)md::add(a, View(b, 3), out), std::invalid_argument);
+    EXPECT_MD_EQ(out, md::full<float>(4, -1.f));
+    static_cast<void>(md::add(policy, a, rhs, out, false));
+    EXPECT_MD_EQ(out, md::full<float>(4, -1.f));
+    auto empty = md::zeros<float>(0);
+    EXPECT_THROW((void)md::add(a, rhs, empty), std::invalid_argument);
+    EXPECT_EQ(md::add(empty, empty, empty).size(), 0u);
+}
+
+TEST_F(AddTuning, WiderStorageDoesNotChangeCalculationPrecision) {
+    const auto a = md::full<float>(32, 16777216.f);
+    const auto b = md::ones<float>(32);
+    auto out = md::zeros<double>(32);
+    static_cast<void>(md::add(a, b, out));
+    EXPECT_EQ(out(0), 16777216.);
+    static_cast<void>(md::add<double>(a, b, out));
+    EXPECT_EQ(out(0), 16777217.);
+}
 
 TEST_F(AddTuning, ExactMatchIsScopedAndOptIn) {
     const auto ctx = context();
@@ -229,6 +295,10 @@ TEST_F(AddTuning, CustomReadsSurviveStagingWithoutBecomingProfileHits) {
     EXPECT_FALSE(ctx.add(policy, a, b, out).hit);
     EXPECT_EQ(reads, 8);
     EXPECT_MD_EQ(out, b);
+    reads = 0;
+    static_cast<void>(md::add(a, b, out));
+    EXPECT_EQ(reads, 8);
+    EXPECT_MD_EQ(out, b);
 }
 
 TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
@@ -241,6 +311,9 @@ TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
     md_test::for_each_denormal_mode([&] {
         a(0) = tiny;
         b(0) = tiny;
+        static_cast<void>(md::add(a, b, out));
+        EXPECT_EQ(std::bit_cast<std::uint32_t>(out(0)), 2u);
+        out(0) = -1.f;
         const auto d = plan.execute(a, b, out);
         EXPECT_EQ(d.hit, tuning::detail::fp_mode() == initial);
         EXPECT_EQ(std::bit_cast<std::uint32_t>(out(0)), 2u);
@@ -248,6 +321,21 @@ TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
 }
 
 #ifdef MDTENSOR_USE_OPENMP
+TEST_F(AddTuning, PublicAutoAndObserverRespectOpenMpCrossover) {
+    omp_set_num_threads(2);
+    for (std::size_t n : {131071u, 131072u, 131073u}) {
+        const auto a = md::ones<float>(n);
+        const auto b = md::full<float>(n, 2.f);
+        auto out = md::zeros<float>(n);
+        static_cast<void>(md::add(a, b, out));
+        EXPECT_EQ(out(n - 1), 3.f);
+        out(n - 1) = -1.f;
+        const auto baseline = tuning::baseline_add(policy, a, b, out);
+        EXPECT_EQ(baseline.backend, n < 131072 ? B::SIMD : B::OPENMP);
+        EXPECT_EQ(out(n - 1), 3.f);
+    }
+}
+
 TEST_F(AddTuning, ChangedWorkersAndNestedTeamsInvalidatePreparedChoices) {
     const auto a = md::ones<float>(32);
     const auto b = md::ones<float>(32);

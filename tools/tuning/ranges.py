@@ -174,7 +174,7 @@ def split_failed(intervals, failed, models=()):
 
 
 def cost_segments(final):
-    """Piecewise linear warm cost within each approved record, for offline use.
+    """Piecewise linear objective cost within each approved record, for offline use.
 
     Use measured API times (including dispatch), even at interior probes.
     Never fit through a miss, combine scopes or extrapolate past an anchor.
@@ -200,7 +200,11 @@ def cost_segments(final):
             if a["selected"] != backend or b["selected"] != backend:
                 raise ValueError("backend changed within an interval")
             segment = dict(lo=left, hi=right, scope=scope, backend=backend)
-            for key in ("plain_ns", "tuned_ns"):
+            for key in ("plain_ns", "tuned_ns", "control_ns"):
+                if a.get(key) is None or b.get(key) is None:
+                    if key == "control_ns":
+                        continue
+                    raise ValueError("missing audited objective cost")
                 slope = (b[key] - a[key]) / (right - left) if right > left else 0.0
                 segment[key] = dict(at_lo=a[key], per_element=slope)
             segments.append(segment)
