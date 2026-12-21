@@ -23,6 +23,10 @@ inline constexpr std::size_t sum_block_size = 128;
 // The ordinary path retains native arithmetic and vectorizable loads.
 template <bool Protect, core::floating_c T>
 [[nodiscard]] constexpr T sum_pair(T a, T b) {
+#if defined(__clang__)
+    // The reduction tree also depends on this out-of-line addition.
+#pragma clang fp reassociate(off)
+#endif
     if constexpr (Protect)
         return core::detail::fp_sum(a, b);
     else

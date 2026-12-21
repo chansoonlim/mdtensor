@@ -682,6 +682,17 @@ TEST(SumRows, ReadRunTerminatorOnce) {
     EXPECT_EQ(reads, 5);
 }
 
+TEST(SumRows, ShortStaticRunsRespectAllSelections) {
+    using E = md::extents<std::size_t, 7>;
+    const md::tensor<float, E> values{{1, 2, 4, 8, 16, 32, 64}};
+    md::tensor<bool, E> select{};
+    for (unsigned mask = 0; mask < 128; ++mask) {
+        for (unsigned i = 0; i < 7; ++i)
+            select(i) = (mask >> i) & 1u;
+        EXPECT_EQ(md::sum(values, -3.f, select), static_cast<float>(mask) - 3);
+    }
+}
+
 TEST(SumAxes, CheckEveryOutputOfPaddedMaskedSlices) {
     // NumPy 2.3.5, float32. Gaps separate the rows and outer planes.
     // np.sum(x, axis=axes, where=mask) with mask = (arange(51) % 5 != 0)

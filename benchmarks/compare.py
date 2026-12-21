@@ -80,6 +80,7 @@ OPENMP = ("mdtensor.omp_num_threads", "mdtensor.omp_max_threads",
           "mdtensor.omp_thread_limit", "mdtensor.omp_dynamic",
           "mdtensor.omp_proc_bind", "mdtensor.omp_places",
           "mdtensor.omp_wait_policy", "mdtensor.gomp_cpu_affinity",
+          "mdtensor.gomp_spincount", "mdtensor.kmp_blocktime",
           "mdtensor.kmp_affinity", "mdtensor.kmp_hw_subset",
           "mdtensor.omp_probe_team", "mdtensor.omp_probe_affinity")
 
@@ -110,6 +111,9 @@ def check_conditions(before, after, allow_mismatch=False, *, strict=False):
     """Compare stable fields only. Runtime clock and load naturally vary."""
     left, right = before.get("context", {}), after.get("context", {})
     keys = CONTEXT
+    # The short FAST norm dispatch depends on the active FP environment.
+    if any(r.get("run_name", "").startswith("norm/") for r in before["benchmarks"]):
+        keys += ("mdtensor.protect_subnormals",)
     if left.get("mdtensor.openmp") != "disabled" or right.get("mdtensor.openmp") != "disabled":
         keys += OPENMP
 

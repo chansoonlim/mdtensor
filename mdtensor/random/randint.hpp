@@ -201,7 +201,7 @@ randint(shape_t &&shape = shape_t{}, low_t &&low = low_t{std::nullopt},
 
             auto out_md = core::resolve_output<value_t>(
                 core::forward_output<out_t>(out), result);
-            auto engine = generator::EngineWrapper<EngineType>{seed.value};
+            auto engine = detail::seeded_engine<EngineType>(seed);
             const auto draw = [&](auto &&...elems) {
                 ufunc::randint_ufunc<value_t>(
                     std::forward<decltype(elems)>(elems)..., engine);

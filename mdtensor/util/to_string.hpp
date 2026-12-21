@@ -27,6 +27,32 @@ namespace detail {
 
 inline constexpr int numpy_default_precision = 8;
 
+// A library may support scientific output but lack long double input.
+// Only a subnormal rendered as zero needs this round-trip check.
+template <std::floating_point Wide>
+[[nodiscard]] inline bool read_tiny_decimal(const char *first, const char *last,
+                                            Wide &value) {
+    constexpr auto fmt = std::chars_format::scientific;
+    if constexpr (requires { std::from_chars(first, last, value, fmt); }) {
+        const auto r = std::from_chars(first, last, value, fmt);
+        return r.ec == std::errc{} && r.ptr == last;
+    } else {
+        // Read only the normal significand in double. Applying the negative
+        // exponent in Wide avoids flushing or overflowing the parser.
+        double significand{};
+        const auto m = std::from_chars(first, last, significand,
+                                       std::chars_format::fixed);
+        if (m.ec != std::errc{} || m.ptr == last || *m.ptr != 'e')
+            return false;
+        int exponent{};
+        const auto e = std::from_chars(m.ptr + 1, last, exponent);
+        if (e.ec != std::errc{} || e.ptr != last)
+            return false;
+        value = static_cast<Wide>(significand) * std::pow(Wide{10}, exponent);
+        return true;
+    }
+}
+
 template <std::floating_point value_t>
 [[nodiscard]] inline std::string floating_value_to_string(const value_t value) {
     if (std::isnan(value)) {
@@ -79,8 +105,7 @@ template <std::floating_point value_t>
                 if (ec != std::errc{} || digits == numpy_default_precision)
                     break;
                 long double parsed{};
-                const auto read = std::from_chars(begin, ptr, parsed, format);
-                if (read.ec == std::errc{} &&
+                if (read_tiny_decimal(begin, ptr, parsed) &&
                     core::cmp_equal(core::detail::fp_cast<value_t>(parsed),
                                     value))
                     break;

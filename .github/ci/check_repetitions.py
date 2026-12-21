@@ -25,7 +25,8 @@ for workers in ("1", "4"):
         masks = context["mdtensor.omp_probe_affinity"].split("|")
         if len(masks) != int(workers) or any(not mask or not mask[0].isdigit() for mask in masks):
             raise SystemExit(f"Incomplete OpenMP worker masks for {workers} threads")
-    for key in ("gomp_cpu_affinity", "kmp_affinity", "kmp_hw_subset"):
+    for key in ("gomp_cpu_affinity", "kmp_affinity", "kmp_hw_subset",
+                "gomp_spincount", "kmp_blocktime"):
         if f"mdtensor.{key}" not in context:
             raise SystemExit(f"Missing {key} setting")
     if context["mdtensor.omp_dynamic"] != "false":

@@ -146,7 +146,7 @@ uniform(shape_t &&shape = shape_t{}, low_t &&low = low_t{0},
         // A statically expanding bound has already failed the size check.
         if constexpr (!core::is_always_different_extents<decltype(result),
                                                          decltype(grid)>()) {
-            auto engine = generator::EngineWrapper<EngineType>{seed.value};
+            auto engine = detail::seeded_engine<EngineType>(seed);
             if constexpr (decltype(low_mds)::rank() == 0 &&
                           decltype(high_mds)::rank() == 0) {
                 ufunc::detail::with_uniform_interval<value_t>(

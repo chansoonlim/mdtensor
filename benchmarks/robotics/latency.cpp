@@ -53,9 +53,9 @@ extern "C" void *__wrap__Znam(size_t n) {
 #endif
 
 namespace {
-enum class Case { dense, diagonal, cancellation, range, mixed };
+enum class Case { dense, diagonal, cancellation, range, coupled, mixed };
 constexpr const char *names[]{"dense", "diagonal", "cancellation", "range",
-                              "mixed"};
+                              "coupled", "mixed"};
 
 template <class T, size_t... Shape>
 using View = md::mdspan<T, md::extents<size_t, Shape...>>;
@@ -99,6 +99,27 @@ template <size_t N, size_t K, size_t B> struct Workload {
                 inverse(1, 2) = 1;
                 inverse(1, 3) = 0x1p28L;
                 inverse(3, 2) = 0x1p29L;
+            } else if (kind == Case::coupled) {
+                // x3=b2/h, x4=(b2+b4)/h. Two nearly equal quotients
+                // determine x2=b3/h-x0+x1. Compute that difference
+                // symbolically so its small component survives rounding.
+                constexpr double h = 0x1p-57;
+                constexpr long double q = 1.L / (3 * h);
+                m(0, 0) = m(1, 1) = 3 * h;
+                m(0, 3) = m(1, 3) = m(3, 1) = m(4, 3) = -h;
+                m(1, 4) = h * h;
+                m(2, 3) = m(3, 0) = m(3, 2) = m(4, 4) = h;
+                inverse(0, 0) = inverse(0, 2) = inverse(1, 1) = q;
+                inverse(1, 2) = q - 1.L / 3;
+                inverse(2, 0) = -q;
+                inverse(2, 1) = q;
+                inverse(1, 4) = inverse(2, 2) = inverse(2, 4) = -1.L / 3;
+                inverse(2, 3) = inverse(3, 2) = inverse(4, 2) =
+                    inverse(4, 4) = 1.L / h;
+                for (size_t i = 5; i < N; ++i) {
+                    m(i, i) = h;
+                    inverse(i, i) = 1.L / h;
+                }
             } else {
                 for (size_t i = 0; i < N; ++i) {
                     m(i, i) = kind == Case::range ? 0x1p300 : 2. + i / 4.;
@@ -299,12 +320,13 @@ template <size_t N, size_t K, size_t B = 1> void scenario(Case kind) {
 
 template <size_t N> void suite() {
     for (auto kind :
-         {Case::dense, Case::diagonal, Case::cancellation, Case::range}) {
+         {Case::dense, Case::diagonal, Case::cancellation, Case::range,
+          Case::coupled}) {
         scenario<N, 1>(kind);
         scenario<N, 3>(kind);
         scenario<N, N>(kind);
     }
-    for (auto kind : {Case::dense, Case::mixed}) {
+    for (auto kind : {Case::dense, Case::coupled, Case::mixed}) {
         scenario<N, 3, 4>(kind);
         scenario<N, N, 4>(kind);
     }

@@ -57,6 +57,17 @@ template <core::detail::binary_float T> struct norm_block {
 
     T unscaled() const { return scaled ? sum / (scale * scale) : sum; }
 
+    // Keep the rounding boundary even if the compiler unrolls the retry
+    // and folds the scratch array into the reduction.
+    static T rounded_square(T x) {
+#if defined(REAL_GCC) && REAL_GCC >= 12
+        return __builtin_assoc_barrier(x * x);
+#else
+        const volatile T value = x * x;
+        return value;
+#endif
+    }
+
     static T square(T x) {
         constexpr T floor = std::numeric_limits<T>::min();
         constexpr T unit = sizeof(T) == 4 ? 2 * floor : 4 * floor;
@@ -70,7 +81,7 @@ template <core::detail::binary_float T> struct norm_block {
                                core::detail::fp_magnitude(floor);
             return static_cast<T>(count) * unit;
         }
-        return (x * scale) * (x * scale);
+        return rounded_square(x * scale);
     }
 
     // Bound scratch by one pairwise block, including for a stateful
@@ -96,11 +107,21 @@ template <core::detail::binary_float T> struct norm_block {
         }
         for (std::size_t j = 0; j < n; ++j) {
             const T x = values[j];
-            values[j] = small ? square(x) : x * x;
+            values[j] = small ? square(x) : rounded_square(x);
         }
         return {mdtensor::detail::pairwise_sum<T, true>(values, 0, n), small};
     }
 };
+
+// A fused multiply-add can skip rounding one square. At the lower end
+// that can erase a subnormal unit, at the upper end it can change a
+// finite sum to infinity or vice versa. Replay only those ranges.
+template <core::detail::binary_float T>
+[[nodiscard]] constexpr bool retry_norm(T sum, std::size_t n) {
+    using limits = std::numeric_limits<T>;
+    return sum <= T(n) * (limits::min() / limits::epsilon()) ||
+           sum >= limits::max() / 2;
+}
 
 // Bound the length of a sequential sum. For 64 ordinary finite
 // squares the relative accumulation error is at most about 64 unit
@@ -142,16 +163,20 @@ template <core::floating_c calc_t,
         }
         return mdtensor::detail::pairwise_sum<calc_t, small>(squares, 0, n);
     };
+    // Explicit float calculation can put even an integer row near
+    // overflow. Elide the guard when every possible integer sum of
+    // squares for this index width is well inside the normal range.
+    using input_t = typename decltype(v)::value_type;
+    constexpr bool wide =
+        2 * std::numeric_limits<input_t>::digits +
+            std::numeric_limits<std::size_t>::digits >=
+        std::numeric_limits<calc_t>::max_exponent - 1;
     if constexpr (core::detail::binary_float<calc_t> &&
-                  std::floating_point<typename decltype(v)::value_type>) {
+                  (std::floating_point<input_t> || wide)) {
         if (!std::is_constant_evaluated()) {
             if constexpr (core::detail::direct_view<decltype(v)>) {
                 const auto s = sum();
-                using limits = std::numeric_limits<calc_t>;
-                // Even with gradual underflow, an FMA can bypass the
-                // separate rounding of a half-unit square. Only revisit
-                // direct rows where n tiny squares may affect the length.
-                if (!(s <= calc_t(n) * (limits::min() / limits::epsilon())))
+                if (!detail::retry_norm(s, n))
                     return sqrt(s);
             }
             constexpr auto block = mdtensor::detail::sum_block_size;

@@ -290,9 +290,18 @@ sum_row(const Row &row, const auto &mask, Calc seed,
     constexpr bool small =
         E::rank_dynamic() == 0 && core::extents_size(E{}) <= sum_block_size;
     const auto subtotal = [&](std::size_t first, std::size_t length) {
-        // Keep the pointer kernel for runs still contiguous after staging.
-        // Both lengths are products of the same leading physical axes.
-        if constexpr (core::detail::direct_view<Row>) {
+        // No mask can select eight elements from a shorter static slice.
+        // Keep the pairwise leaf's order and negative-zero identity, and
+        // do not instantiate the vector loop with an impossible bound.
+        if constexpr (small && core::extents_size(E{}) < 8) {
+            Calc total = -Calc{0};
+            for (std::size_t i = 0; i < length; ++i)
+                total = sum_pair<Protect>(
+                    total, sum_term<Calc, Protect>(data[first + i]));
+            return total;
+        } else if constexpr (core::detail::direct_view<Row>) {
+            // Keep the pointer kernel for runs still contiguous after staging.
+            // Both lengths are products of the same leading physical axes.
             if (data.stride[0] == 1 && data.size[0] >= plan.run) {
                 const auto *p = row.data_handle() + data.offset(first);
                 if constexpr (Protect && core::detail::binary_float<Calc> &&
@@ -317,8 +326,10 @@ sum_row(const Row &row, const auto &mask, Calc seed,
                 }
                 return pairwise_sum<Calc, small, Protect>(p, 0, length);
             }
+            return pairwise_sum<Calc, small, Protect>(data, first, length);
+        } else {
+            return pairwise_sum<Calc, small, Protect>(data, first, length);
         }
-        return pairwise_sum<Calc, small, Protect>(data, first, length);
     };
     const sum_slice selected(mask, plan);
     for (std::size_t i = 0; i < n;) {

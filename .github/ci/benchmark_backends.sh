@@ -54,9 +54,11 @@ expect() {
         echo "$target lacks metadata for $mode and $accuracy" >&2
         exit 1
     fi
+    # Google Benchmark formats small counter values with SI suffixes.
+    # A missing counter or a NaN value must not pass as a valid error.
     if [[ $accuracy == all ]] &&
-       ! awk '/\/real_time/ && !/error=/ { exit 1 }' <<< "$output"; then
-        echo "$target lacks numerical error counters" >&2
+       ! awk '/\/real_time/ && !/ [a-z_]+_error=[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?[munpfazykMGTPEZY]? / { exit 1 }' <<< "$output"; then
+        echo "$target has missing or invalid numerical error counters" >&2
         exit 1
     fi
     actual=$(awk '$1 ~ /\/real_time/ {print $1, $NF}' <<< "$output" | sort)
@@ -86,6 +88,32 @@ check_empty_filter() {
         fi
     done
 }
+
+# A runtime may bind the leader before main. Confirm that two explicit
+# singleton places still reach the team after Google Benchmark startup.
+check_places() (
+    [[ -r /proc/self/status ]] || exit 0
+    local first second output
+    read -r first second < <(awk '/^Cpus_allowed_list:/ {
+        n = split($2, a, ",")
+        split(a[1], p, "-")
+        if (p[2] > p[1]) print p[1], p[1] + 1
+        else if (n > 1) { split(a[2], q, "-"); print p[1], q[1] }
+        else print p[1]
+    }' /proc/self/status)
+    [[ -n $second ]] || exit 0
+    unset GOMP_CPU_AFFINITY KMP_AFFINITY KMP_HW_SUBSET
+    export OMP_NUM_THREADS=2 OMP_THREAD_LIMIT=2 OMP_PROC_BIND=close
+    export OMP_PLACES="{$first},{$second}" GOMP_SPINCOUNT=0 KMP_BLOCKTIME=0
+    output=$("$exe" --strict --probe-team --range_start=32 --range_end=32 \
+        --benchmark_min_time=1x 2>&1)
+    if ! grep -Fqx "mdtensor.omp_probe_affinity: $first|$second" <<< "$output" ||
+       ! grep -Fqx "mdtensor.gomp_spincount: 0" <<< "$output" ||
+       ! grep -Fqx "mdtensor.kmp_blocktime: 0" <<< "$output"; then
+        echo "Unexpected worker placement or wait controls: $output" >&2
+        exit 1
+    fi
+)
 
 # Check dispatch around the AUTO threshold with one and four workers.
 # Timing and dispersion are reported, never used as performance gates.
@@ -181,10 +209,14 @@ for target in "${targets[@]}"; do
             ;;
         linalg/lu|linalg/norm)
             label=lu
-            if [[ $target == linalg/norm ]]; then label=pairwise; fi
+            tiny=$label
+            if [[ $target == linalg/norm ]]; then
+                label=pairwise
+                tiny=pairwise+protected
+            fi
             empty=("auto/0 kernel=empty" "auto/tiny/0 kernel=empty")
-            expect all 32 32 "auto/32 kernel=$label" "auto/tiny/32 kernel=$label"
-            expect native 3 3 --dtype=pd "native/3 kernel=$label" "native/tiny/3 kernel=$label"
+            expect all 32 32 "auto/32 kernel=$label" "auto/tiny/32 kernel=$tiny"
+            expect native 3 3 --dtype=pd "native/3 kernel=$label" "native/tiny/3 kernel=$tiny"
             ;;
         logic/allclose|logic/array_equal|logic/array_equiv) kernel=short_circuit ;;
         manipulation/expand_dims) kernel=view ;;
@@ -275,7 +307,18 @@ for target in "${targets[@]}"; do
             expect native 7 7 --accuracy=fast "native/7 kernel=lu"
             ;;
         linalg/norm)
-            expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise"
+            expect simd 32 32 "simd/32 kernel=pairwise" "simd/tiny/32 kernel=pairwise+protected"
+            # FAST uses a short direct sum only with gradual underflow.
+            case $("$exe" --strict --range_start=32 --range_end=32 \
+                    --accuracy=fast --benchmark_min_time=1x 2>&1) in
+                *"mdtensor.protect_subnormals: false"*) short=direct ;;
+                *"mdtensor.protect_subnormals: true"*) short=pairwise ;;
+                *) echo 'Missing norm subnormal handling mode' >&2; exit 1 ;;
+            esac
+            expect auto 32 32 --accuracy=fast "auto/32 kernel=$short" \
+                "auto/tiny/32 kernel=$short+protected"
+            expect auto 65 65 --accuracy=fast "auto/65 kernel=pairwise" \
+                "auto/tiny/65 kernel=pairwise+protected"
             expect auto 65 65 --accuracy=all --benchmark_filter='/auto/[^/]+/65/' \
                 "auto/fast/65 kernel=pairwise" "auto/balanced/65 kernel=pairwise" \
                 "auto/accurate/65 kernel=pairwise"
@@ -310,6 +353,7 @@ for target in "${targets[@]}"; do
                     exit 1
                 fi
             done
+            check_places
             check_repetitions
             for input in b i8 i32 i64 u8 u32 u64; do
                 expect all 257 257 --dtype="$input" "auto/257 selected=simd" \

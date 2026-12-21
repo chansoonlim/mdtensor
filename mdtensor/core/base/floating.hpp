@@ -57,10 +57,21 @@ template <binary_float T> constexpr bool fp_negative(T x) noexcept {
 // distinction between zero and a nonzero subnormal mask under DAZ.
 template <class T>
 constexpr bool truth(const T &x) noexcept(noexcept(static_cast<bool>(x))) {
-    if constexpr (binary_float<T>)
+    if constexpr (binary_float<T>) {
+#if defined(__clang__)
+        // Clang can replace a masked-bit zero test with a floating
+        // comparison, which treats a stored subnormal as zero under DAZ.
+        // Fold the exponent and fraction with integer operations instead.
+        constexpr auto shift = std::numeric_limits<T>::digits - 1;
+        constexpr auto fraction = (fp_uint<T>{1} << shift) - 1;
+        const auto m = fp_magnitude(x);
+        return ((m >> shift) | (m & fraction)) != 0;
+#else
         return fp_magnitude(x) != 0;
-    else
+#endif
+    } else {
         return static_cast<bool>(x);
+    }
 }
 
 template <class T> constexpr bool subnormal(T x) noexcept {
@@ -155,6 +166,10 @@ template <binary_float T> constexpr T scale_down_64(T x) noexcept {
 // Above this range a subnormal addend is less than half an ulp, and
 // cancellation of two distinct normals cannot yield a subnormal.
 template <std::floating_point T> constexpr T fp_sum(T a, T b) noexcept {
+#if defined(__clang__)
+    // The reduction tree also depends on this out-of-line addition.
+#pragma clang fp reassociate(off)
+#endif
     if constexpr (binary_float<T>) {
         constexpr T low = std::numeric_limits<T>::min() * T{0x1p64};
         if (!std::is_constant_evaluated() &&

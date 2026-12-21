@@ -78,6 +78,20 @@ TEST(Eye, RejectUnsupportedShapeBeforeOverloadSelection) {
     static_assert(!eye_shape<md::dims<1>>);
 }
 
+TEST(Eye, EmptyKernelSkipsRowsAfterShapeValidation) {
+    // NumPy 2.3.5, eye(300000, 0). Neither empty axis needs a row loop.
+    using E = md::extents<std::size_t, 300000, 0>;
+    constexpr auto empty = md::eye(E{});
+    static_assert(empty.extent(0) == 300000 && empty.extent(1) == 0);
+    static_assert(md::eye(md::extents<std::size_t, 0, 300000>{}).size() == 0);
+    using Batch = md::extents<std::size_t, 3, 300000, 0>;
+    static_assert(md::eye(Batch{}).size() == 0);
+    md::tensor<int, md::dims<2>> out(2, 0);
+    EXPECT_EQ(md::eye<int>(md::dims<2>{2, 0}, 0, out).size(), 0u);
+    EXPECT_THROW((void)md::eye<int>(md::dims<2>{3, 0}, 0, out),
+                 std::invalid_argument);
+}
+
 TEST(Eye, OffsetRangeOnSignedAndUnsignedShapes) {
     // NumPy 2.3.5, np.eye(2, 3, k=k, dtype=np.int8).
     using E = md::extents<int, 2, 3>;

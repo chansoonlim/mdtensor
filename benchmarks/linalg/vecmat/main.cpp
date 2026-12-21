@@ -25,8 +25,8 @@ struct Target {
         auto out = md::empty<dtype>(len);
 
         static_cast<void>(md::linalg::vecmat(policy, in1, in2, out));
-        benchmarking::check_contraction(state, 1, len, len, in1.data(),
-                                        in2.data(), out.data());
+        benchmarking::check_contraction<policy.accuracy>(
+            state, 1, len, len, in1.data(), in2.data(), out.data());
         benchmark::ClobberMemory();
 
         for (auto _ : state) {

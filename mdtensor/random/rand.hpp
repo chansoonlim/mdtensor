@@ -81,7 +81,7 @@ template <std::floating_point value_t = double,
         core::forward_output<out_t>(out),
         core::to_extents(std::forward<decltype(shape)>(shape)));
 
-    auto engine = generator::EngineWrapper<EngineType>{seed.value};
+    auto engine = detail::seeded_engine<EngineType>(seed);
 
     core::batch<core::Backend::NATIVE>(
         [&](auto &&...elems) {

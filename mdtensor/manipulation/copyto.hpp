@@ -79,13 +79,17 @@ constexpr void copy_values(const Dst &dst_mds, const Src &src_mds,
     if (dst_mds.empty())
         return;
 
-    constexpr auto extra = Src::rank() - std::min(Src::rank(), Dst::rank());
-    const auto in = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        if constexpr (extra == 0)
-            return src_mds;
-        else
-            return core::submdspan_from_left(src_mds, ((void)I, 0)...);
-    }(std::make_index_sequence<extra>{});
+    // A custom source must see the mask before even the first offset.
+    // Trim leading singleton axes only after selected reads are stable.
+    constexpr auto trim = []<class V>(const V &v) {
+        if constexpr (V::rank() <= Dst::rank()) {
+            return v;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return core::submdspan_from_left(v, ((void)I, 0)...);
+            }(std::make_index_sequence<V::rank() - Dst::rank()>{});
+        }
+    };
 
     // Copy directly unless an intermediate dtype was explicitly requested.
     // A common dtype could round mixed int64/uint64 through double.
@@ -99,37 +103,35 @@ constexpr void copy_values(const Dst &dst_mds, const Src &src_mds,
 #else
     constexpr bool preflight = !Fresh;
 #endif
-    if constexpr (preflight && core::integral_c<dtype> &&
-                  !core::bool_c<dtype> && core::floating_md_c<decltype(in)>) {
-        // Validate selected lanes before writing or starting an OpenMP team.
-        // A custom reader or mask can change on access. Stage it once even
-        // for noalias, which excludes overlap but does not promise
-        // repeatability.
-        constexpr auto no_alias = core::AliasMode::NO_ALIAS;
-        constexpr bool direct = core::detail::direct_view<decltype(in)> &&
-                                core::detail::direct_view<Mask>;
-        constexpr auto stage =
-            policy == no_alias && !direct ? core::AliasMode::AUTO : policy;
-        const auto run = [&](const auto &out, const auto &values,
-                             const auto &selection) {
+    // Validate and copy the same selected reads, including a custom
+    // mask or a singleton expanded along an existing axis.
+    constexpr auto no_alias = core::AliasMode::NO_ALIAS;
+    constexpr bool check = preflight && core::integral_c<dtype> &&
+                           !core::bool_c<dtype> && core::floating_md_c<Src>;
+    const auto run = [&](const auto &out, const auto &source,
+                         const auto &selection) {
+        const auto values = trim(source);
+        if constexpr (check) {
             if (!core::masked_batch_while<no_alias>(
-                    [](typename decltype(in)::value_type v, const auto &) {
+                    [](typename Src::value_type v, const auto &) {
                         return core::is_finite_value(v);
                     },
                     std::integer_sequence<bool, true, true>{}, values,
                     selection))
                 throw std::invalid_argument("Nonfinite integer conversion");
-            core::elementwise_batch<backend, no_alias, true>(copy, roles{}, out,
-                                                             values, selection);
-        };
-        core::detail::with_safe_ios<true, stage, true>(roles{}, run, dst_mds,
-                                                       in, mask);
+        }
+        core::elementwise_batch<backend, no_alias, true>(copy, roles{}, out,
+                                                         values, selection);
+    };
+    if constexpr (core::detail::direct_view<Src>) {
+        // Compare direct mappings at destination rank before staging.
+        core::detail::with_safe_ios<true, policy, true, true>(
+            roles{}, run, dst_mds, trim(src_mds), mask);
     } else {
         constexpr auto stage =
-            core::detail::checked_input_policy<policy, Fresh, decltype(in),
-                                               Mask>;
-        core::elementwise_batch<backend, stage, true>(copy, roles{}, dst_mds,
-                                                      in, mask);
+            check && policy == no_alias ? core::AliasMode::AUTO : policy;
+        core::detail::with_safe_ios<true, stage, true, true>(
+            roles{}, run, dst_mds, src_mds, mask);
     }
 }
 

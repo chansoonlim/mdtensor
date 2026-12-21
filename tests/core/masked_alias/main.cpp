@@ -130,8 +130,8 @@ template <md::AliasMode mode> constexpr bool selected_inputs() {
     if (out(0, 0) != 2 || out(0, 1) != 9 || out(0, 2) != 9 || out(1, 0) != 2 ||
         out(1, 1) != 9 || out(1, 2) != 6)
         return false;
-    // AUTO stages each distinct selected coordinate once per operation.
-    if (mode == md::AliasMode::AUTO && reads != 4)
+    // AUTO and NO_ALIAS read each selected source coordinate once.
+    if (reads != 4)
         return false;
 
     const auto scalar = checked(data, md::extents<std::size_t>{}, data, reads);

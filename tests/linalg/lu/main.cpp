@@ -222,8 +222,14 @@ TEST(LU, FusedResidualSurvivesFlushToZero) {
             EXPECT_EQ(bits, expected);
         });
     };
+    // Vary the exponent independently of contraction. The residuals
+    // range from the minimum subnormal to half the smallest normal.
+    check(0x1.000002p-1f, 0x1.fffffcp-103f, 0x1p-103f, 0x1p-149f);
     check(0x1.000002p-1f, 0x1.fffffcp-92f, 0x1p-92f, 0x1p-138f);
+    check(0x1.000002p-1f, 0x1.fffffcp-81f, 0x1p-81f, 0x1p-127f);
+    check(0x1.0000000000001p-1, 0x1.ffffffffffffep-970, 0x1p-970, 0x1p-1074);
     check(0x1.0000000000001p-1, 0x1.ffffffffffffep-940, 0x1p-940, 0x1p-1044);
+    check(0x1.0000000000001p-1, 0x1.ffffffffffffep-919, 0x1p-919, 0x1p-1023);
 }
 
 TEST(LU, ProtectedMatrixPreservesOrdinaryContraction) {

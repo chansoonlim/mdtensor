@@ -195,8 +195,18 @@ TEST(ArangeLength, FloatingBoundsKeepTheInputPrecision) {
     EXPECT_MD_EQ(flags, md::copy<bool>(values));
     EXPECT_EQ(md::arange<bool>(0., 1., 1. / 3.).size(), 3u);
     EXPECT_EQ(md::arange<bool>(0.f, 0.9f, 0.3f).size(), 3u);
-    const auto zero = md::arange<bool>(-1., 1., 0.1);
-    EXPECT_FALSE(zero(10));
+}
+
+TEST(ArangeValues, BooleanRangeUsesTheRequestedStepAtZero) {
+    // NumPy 2.3.5 rejects bool ranges longer than two. Direct construction
+    // avoids a numeric buffer and tests start against -(i * step). A numeric
+    // range instead uses the rounded difference of its first two values.
+    const auto flags = md::arange<bool>(-1., 1., 0.1);
+    ASSERT_EQ(flags.size(), 20u);
+    for (std::size_t i = 0; i < flags.size(); ++i)
+        EXPECT_EQ(flags(i), i != 10);
+    const auto numeric = md::arange(-1., 1., 0.1);
+    EXPECT_TRUE(md::copy<bool>(numeric)(10));
 }
 
 TEST(ArangeLength, IntegerCeilingAndMixedDirections) {

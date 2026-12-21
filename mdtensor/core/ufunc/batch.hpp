@@ -535,8 +535,21 @@ constexpr void with_safe_inputs(const Views &views, const auto &outputs,
         using in_t = std::tuple_element_t<i, Views>;
         const auto &in = std::get<i>(views);
 
-        if constexpr (Inputs[i] && arithmetic_md_c<in_t>) {
-            if constexpr (Mode == AliasMode::AUTO) {
+        if constexpr (Inputs[i] && arithmetic_md_c<in_t> &&
+                      (Mode != AliasMode::NO_ALIAS || !direct_view<in_t>)) {
+            if constexpr (Mode == AliasMode::NO_ALIAS &&
+                          !arithmetic_md_c<mask_t> &&
+                          !checked_integer_input<in_t> &&
+                          zero_origin_layout<typename in_t::layout_type>) {
+                // A single unmasked pass at the original shape already
+                // reads each element once (e.g. a concatenation slice).
+                if (is_same_extents(in.extents(),
+                                    std::get<0>(outputs).extents())) {
+                    with_safe_inputs<Inputs, Elementwise, Mode, Masked>(
+                        views, outputs, run, ready..., in);
+                    return;
+                }
+            } else if constexpr (Mode == AliasMode::AUTO) {
                 const bool copy = std::apply(
                     [&](const auto &...out) {
                         return (may_alias<Elementwise>(in, out) || ...);
@@ -638,7 +651,8 @@ constexpr auto output_ref(const auto &view, const auto &) {
     }
 }
 
-template <bool Elementwise, AliasMode Mode, bool Masked = false, bool... input>
+template <bool Elementwise, AliasMode Mode, bool Masked = false,
+          bool Builtin = false, bool... input>
 constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
                              auto &&...ios) {
     static_assert(sizeof...(input) == sizeof...(ios));
@@ -648,7 +662,13 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
     constexpr auto policy = combined_alias_mode_v<Mode, decltype(ios)...>;
     constexpr auto count = (0 + ... + !input);
 
-    if constexpr (policy == AliasMode::NO_ALIAS ||
+    // NO_ALIAS excludes overlap only. A built-in kernel must still
+    // select before taking offsets and reuse a custom read when even
+    // a same-rank singleton axis expands. Keep direct lanes in place
+    // and preserve arbitrary callback references and early exits.
+    constexpr bool stabilize =
+        Builtin && ((input && !direct_view<decltype(to_mdspan(ios))>) || ...);
+    if constexpr ((policy == AliasMode::NO_ALIAS && !stabilize) ||
                   (count < 2 && !(input || ...)) ||
                   (policy == AliasMode::AUTO && count == 0)) {
         run(std::forward<decltype(ios)>(ios)...);
@@ -670,15 +690,6 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
                          policy, Masked>(views, outputs, run);
     }
 }
-
-// A leading broadcast axis or an adjusted mapping origin can introduce
-// extra offsets. Normalize an unstable built-in reader at its source rank
-// so these offsets cannot change the value on a fresh or noalias path.
-template <std::size_t Rank, class View>
-inline constexpr bool stage_before_broadcast =
-    (View::rank() < Rank || !zero_origin_layout<typename View::layout_type>) &&
-    is_read_only_accessor<typename View::accessor_type> &&
-    !stable_offset<typename View::accessor_type>;
 
 // User callbacks may read an input after writing the corresponding output.
 // Only library kernels with a read-before-write contract can omit that copy.
@@ -725,19 +736,7 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
         }
     };
 
-    constexpr auto stage = [] {
-        if constexpr (Elementwise && Masked && !Escape &&
-                      mode == AliasMode::NO_ALIAS) {
-            constexpr auto rank =
-                std::max({decltype(to_mdspan(ios))::rank()...});
-            if constexpr (((input && stage_before_broadcast<
-                                         rank, decltype(to_mdspan(ios))>) ||
-                           ...))
-                return AliasMode::AUTO;
-        }
-        return mode;
-    }();
-    with_safe_ios<Elementwise, stage, Masked>(
+    with_safe_ios<Elementwise, mode, Masked, Builtin>(
         flags, run, std::forward<decltype(ios)>(ios)...);
     if constexpr (Escape) {
         return completed;
@@ -834,10 +833,17 @@ constexpr View alias_output<Mode, View>::operator=(const Src &src) const {
             },
             std::integer_sequence<bool, false, true>{}, view, values);
     };
-    if constexpr (stage)
+    if constexpr (stage) {
         detail::with_stable_input(in, assign);
-    else
+    } else if constexpr (!detail::direct_view<decltype(in)> &&
+                         Mode == AliasMode::NO_ALIAS) {
+        if (is_same_extents(in.extents(), view.extents()))
+            assign(in);
+        else
+            detail::with_stable_input(in, assign);
+    } else {
         assign(in);
+    }
 
     return view;
 }

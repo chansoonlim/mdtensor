@@ -70,6 +70,11 @@ template <core::arithmetic value_t = std::int8_t, core::policy_c P,
         auto out_md = core::resolve_output<value_t>(
             core::forward_output<out_t>(out), exts);
 
+        // A nonempty batch can still contain matrices with no columns.
+        // Skip the row loop only after validating the supplied shape.
+        if (out_md.size() == 0)
+            return out_md;
+
         // Unary + unwraps a standard integer constant without narrowing.
         const auto offset = +k;
         core::batch<P::backend>(

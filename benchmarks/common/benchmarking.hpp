@@ -253,7 +253,11 @@ inline void measure(benchmark::State &state) {
             Target::template run<dtype, policy>(state);
         }
         if (n) {
-            if constexpr (requires { Target::template kernel<policy>(n); })
+            if constexpr (requires {
+                              Target::template kernel<dtype, policy>(n);
+                          })
+                state.SetLabel(Target::template kernel<dtype, policy>(n));
+            else if constexpr (requires { Target::template kernel<policy>(n); })
                 state.SetLabel(Target::template kernel<policy>(n));
             else
                 state.SetLabel(Target::kernel(n));
@@ -507,6 +511,8 @@ inline void add_context(const Options &options, const Settings &settings) {
     add("omp_proc_bind", env("OMP_PROC_BIND"));
     add("omp_places", env("OMP_PLACES"));
     add("omp_wait_policy", env("OMP_WAIT_POLICY"));
+    add("gomp_spincount", env("GOMP_SPINCOUNT"));
+    add("kmp_blocktime", env("KMP_BLOCKTIME"));
     add("gomp_cpu_affinity", env("GOMP_CPU_AFFINITY"));
     add("kmp_affinity", env("KMP_AFFINITY"));
     add("kmp_hw_subset", env("KMP_HW_SUBSET"));
@@ -553,7 +559,11 @@ inline void add_context(const Options &options, const Settings &settings) {
 
 template <typename... Targets>
 [[nodiscard]] inline int run(int argc, char **argv, Settings settings = {}) {
+    // libgomp can bind the main thread before main(). Re-exec would
+    // make this single place the CPU set for the entire next team.
+#ifndef _OPENMP
     benchmark::MaybeReenterWithoutASLR(argc, argv);
+#endif
 
     try {
         const Options options =

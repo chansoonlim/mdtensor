@@ -167,6 +167,16 @@ template <core::floating_c T> [[nodiscard]] constexpr T magnitude(T value) {
     return value < 0 ? -value : value;
 }
 
+// A shared reciprocal can change the multiplier under fast-math.
+template <core::floating_c T> constexpr T lu_ratio(T entry, T pivot) {
+#if defined(__clang__) && __clang_major__ >= 12
+    // Keep this local to division: applying precise to a whole
+    // factorization can re-enable contraction with -ffp-contract=off.
+#pragma float_control(precise, on)
+#endif
+    return entry / pivot;
+}
+
 // Partial pivoting guarantees |entry| <= |pivot|. Use the same quotient
 // residual as divide() at the half-unit boundary. Rounding a scaled
 // quotient and then scaling back can round a subnormal twice.
@@ -176,13 +186,13 @@ inline T lu_multiplier(T entry, T pivot) {
     if (core::detail::tiny_ratio_possible(entry, pivot))
         return core::detail::tiny_ratio(entry, pivot);
     if (core::detail::subnormal(pivot) || core::detail::subnormal(entry))
-        return scale_up_64(entry) / scale_up_64(pivot);
+        return lu_ratio(scale_up_64(entry), scale_up_64(pivot));
     // A shared reciprocal of a large pivot could itself flush to zero.
     if (std::abs(pivot) >= T{1} / std::numeric_limits<T>::min()) {
         entry = std::copysign(entry * T{0.125}, entry);
         pivot *= T{0.125};
     }
-    return entry / pivot;
+    return lu_ratio(entry, pivot);
 }
 
 // Near cancellation a fused update can expose the low half of the
@@ -220,9 +230,12 @@ inline T lu_update(T value, T q, T row) {
         return core::detail::fp_sum(value, -term);
     if (fp_magnitude(term) < upper && fp_magnitude(value) < upper) {
         const T a = scale_up_64(value);
-        const T r = core::detail::subnormal(row) ? a - q * scale_up_64(row)
-                                                 : a - scale_up_64(q) * row;
-        return core::detail::scale_down_64(r);
+        // Select the scaled operands before the multiply. Selecting
+        // between two products can prevent contraction with the subtraction.
+        const bool lift_row = core::detail::subnormal(row);
+        const T left = lift_row ? q : scale_up_64(q);
+        const T right = lift_row ? scale_up_64(row) : row;
+        return core::detail::scale_down_64(a - left * right);
     }
     // A normal product can matter even when only the addend exceeds
     // the scaling threshold. Compensate a subnormal multiplier's shift
@@ -242,11 +255,6 @@ template <bool CheckRange = false, bool Screen = false, typename Score,
           typename Columns = std::nullptr_t>
 constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
                          Columns *columns = nullptr, bool protect = false) {
-#if defined(__clang__) && __clang_major__ >= 12
-    // A shared reciprocal rounds 3/5 upwards under fast-math, changing
-    // cancellation during substitution. Preserve the division here.
-#pragma float_control(precise, on)
-#endif
     using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
     using value_t = typename std::remove_cvref_t<decltype(lu)>::value_type;
     const index_t m = lu.extent(0), n = lu.extent(1);
@@ -347,7 +355,7 @@ constexpr bool factor_lu(auto &lu, auto &rows, const Score &score,
         }
         for (index_t j = i + 1; j < m; ++j) {
             const auto entry = lu(j, i);
-            const auto multiplier = entry / lu(i, i);
+            const auto multiplier = lu_ratio(entry, lu(i, i));
             if constexpr (CheckRange) {
                 tiny |= entry != 0 && magnitude(multiplier) < threshold;
             }

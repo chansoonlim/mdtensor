@@ -4,6 +4,7 @@
 #include "tests/common/property.hpp"
 
 #include <bit>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -177,6 +178,50 @@ TEST(ProductPolicy, CheckRoundedLanesAtBothRangeBoundaries) {
         run(head, 0x1p103f, 0x1p-75f, 0x1p-75f);
         run(wide, 0x1p970, 0x1p-537, 0x1p-538);
     });
+}
+
+TEST(ProductPolicy, CancellingLargeTermsPreserveCallerFlags) {
+#if defined(FE_OVERFLOW) && defined(FE_INVALID) && defined(FE_INEXACT) && \
+    defined(FE_DIVBYZERO)
+    // The true sum is zero. Individual products, lane sums and diagnostic
+    // sums of magnitudes may all overflow if evaluated before checking.
+    const auto run = []<class T>(T) {
+        SCOPED_TRACE(sizeof(T));
+        const volatile T top = std::numeric_limits<T>::max();
+        for (int n : {2, 4, 8, 16}) {
+            SCOPED_TRACE(n);
+            for (T weight : {T{1}, T{2}}) {
+                SCOPED_TRACE(weight);
+                auto x = md::full(n, T{});
+                const auto y = md::full(n, weight);
+                for (int i = 0; i < n; ++i)
+                    x(i) = i % 2 ? -top : top;
+                const auto check = [&](auto p) {
+                    SCOPED_TRACE(static_cast<int>(p.accuracy));
+                    std::fenv_t saved;
+                    if (std::feholdexcept(&saved) != 0)
+                        GTEST_SKIP();
+                    const auto error = std::feraiseexcept(FE_DIVBYZERO);
+                    const volatile T value = md::dot(p, x, y);
+                    const auto raised = std::fetestexcept(
+                        FE_INVALID | FE_OVERFLOW | FE_INEXACT | FE_DIVBYZERO);
+                    ASSERT_EQ(std::fesetenv(&saved), 0);
+                    if (error)
+                        GTEST_SKIP();
+                    EXPECT_EQ(value, T{0});
+                    EXPECT_EQ(raised, FE_DIVBYZERO);
+                };
+                check(fast);
+                check(balanced);
+                check(accurate);
+            }
+        }
+    };
+    run(0.f);
+    run(0.);
+#else
+    GTEST_SKIP();
+#endif
 }
 
 TEST(ProductPolicy, PreserveRangeAndRequestedDtype) {

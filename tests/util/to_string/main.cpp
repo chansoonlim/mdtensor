@@ -116,5 +116,9 @@ TEST(ToString, PreserveTinyMagnitudesUnderDAZ) {
         const volatile double d = -std::numeric_limits<double>::denorm_min();
         EXPECT_EQ(md::to_string(float(f)), "1.e-45");
         EXPECT_EQ(md::to_string(double(d)), "-5.e-324");
+        const volatile double t = 3 * std::numeric_limits<double>::denorm_min();
+        EXPECT_EQ(md::to_string(double(t)), "1.5e-323");
+        EXPECT_EQ(md::to_string(-0.0), "-0.");
+        EXPECT_EQ(md::to_string(1.25), "1.25");
     });
 }

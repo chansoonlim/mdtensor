@@ -941,6 +941,127 @@ constexpr bool structural_zeros(auto n, auto zeros, const auto &value,
     return isolated == zeros;
 }
 
+// Exact residuals are rounded separately before substitution. Even on a
+// well-conditioned system two rows can round to the same correction when
+// their difference determines a much smaller component. Check only columns
+// already flagged by LU or refinement. An outlying component has to occur
+// in an active equation to warrant a further solve.
+template <class Index>
+constexpr bool resolve_double_tails(Index n, const auto &entry,
+                                    const auto &rhs, const auto &value,
+                                    const auto &residual, const auto &store) {
+    using limits = std::numeric_limits<double>;
+    using core::detail::fp_magnitude;
+    using exact = exact_float_block;
+    using bits = std::uint64_t;
+
+    // Work on stored exponents so neither rounding nor DAZ can erase
+    // a small product. A zero is below every product of finite nonzeros.
+    using format = exact::format<bits>;
+    constexpr int unit = limits::min_exponent - limits::digits;
+    const auto exponent = [](bits m) {
+        if (!m)
+            return 4 * unit;
+        return int(format::exponent(m)) + unit - 1 +
+               int(std::bit_width(format::significand(m)));
+    };
+    // If a product extends below the least subnormal, even a correctly
+    // rounded zero residual cannot prove that the equation holds.
+    const auto last_bit = [](bits m) {
+        return int(format::exponent(m)) + unit +
+               std::countr_zero(format::significand(m));
+    };
+    struct warning {
+        bool endpoint{}, underflow{}, gap{}, weak_pivot{};
+        constexpr bool retry() const {
+            return endpoint || ((underflow || gap) && weak_pivot);
+        }
+    };
+    const auto inspect = [&](Index i, warning &w) {
+        // Products with large exponent separation may differ by more
+        // than a significand. A tiny structural block with its own scale
+        // is harmless, as is a column consisting of exact zeros only.
+        int lo = 2 * limits::max_exponent;
+        int hi = exponent(fp_magnitude(rhs(i))), pivot = 4 * unit;
+        for (Index j = 0; j < n; ++j) {
+            const bits a = fp_magnitude(entry(i, j));
+            if (!a)
+                continue;
+            const bits v = fp_magnitude(value(j));
+            const int e = exponent(a) + exponent(v);
+            if (v && e < unit + 2 * format::fraction &&
+                last_bit(a) + last_bit(v) < unit)
+                w.underflow = true;
+            if (j == i)
+                pivot = e;
+            lo = std::min(lo, e);
+            hi = std::max(hi, e);
+        }
+        // Substitution may round an endpoint inward as well as out.
+        w.endpoint |= fp_magnitude(value(i)) >= fp_magnitude(limits::max() / 2);
+        if (hi >= 2 * unit) {
+            // A tiny off-diagonal alone does not imply cancellation.
+            // Look for a pivot contribution obscured by larger terms
+            // in its row. Each product estimate can miss a carry bit.
+            w.gap |= hi - lo >= limits::digits - 2;
+            w.weak_pivot |= hi - pivot > 2;
+        }
+    };
+    warning column;
+    for (Index i = 0; i < n && !column.retry(); ++i)
+        inspect(i, column);
+    if (!column.retry())
+        return true;
+
+    // Partition by the original nonzero pattern in pivot order. An
+    // endpoint in a small block must not drag unrelated blocks through
+    // exact elimination. Reuse storage across disconnected retries.
+    exact::buffer<64, Index> order;
+    exact::buffer<72, bits> input;
+    exact::workspace scratch;
+    auto *ids = order.get(n);
+    for (Index i = 0; i < n; ++i)
+        ids[i] = i;
+    for (Index start = 0; start < n;) {
+        Index end = start + 1;
+        warning block;
+        for (Index next = start; next < end; ++next) {
+            const Index i = ids[next];
+            if (!block.underflow || !block.retry())
+                inspect(i, block);
+            for (Index k = end; k < n; ++k) {
+                const Index j = ids[k];
+                if (fp_magnitude(entry(i, j)) || fp_magnitude(entry(j, i)))
+                    std::swap(ids[end++], ids[k]);
+            }
+        }
+        if (block.retry()) {
+            Index k = start;
+            while (!block.underflow && k < end &&
+                   !fp_magnitude(residual(ids[k])))
+                ++k;
+            if (k < end) {
+                const std::size_t m = end - start;
+                if (m >= std::numeric_limits<std::size_t>::max() / m)
+                    return false;
+                auto *data = input.get(m * (m + 1));
+                auto *out = data;
+                for (Index i = start; i < end; ++i) {
+                    for (Index j = start; j < end; ++j)
+                        *out++ = std::bit_cast<bits>(entry(ids[i], ids[j]));
+                    *out++ = std::bit_cast<bits>(rhs(ids[i]));
+                }
+                if (!exact::solve(data, m, 1, scratch))
+                    return false;
+                for (Index i = start; i < end; ++i)
+                    store(ids[i], std::bit_cast<double>(data[i - start]));
+            }
+        }
+        start = end;
+    }
+    return true;
+}
+
 // nullopt asks the caller to retry with extra exponent headroom after
 // releasing the first workspace. Numerical failure is always false.
 template <core::floating_c Calc, core::floating_c work_t, std::size_t RhsRows,
@@ -2541,21 +2662,23 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                         v = core::detail::scale_down_64(v);
                 }
                 const T shrink = factor_for(i);
-                if (!core::is_finite_value(v))
-                    return false;
                 constexpr auto top = std::numeric_limits<Calc>::max();
+                if (!core::is_finite_value(v)) {
+                    // A finite input can overflow in substitution even
+                    // when the exact solution fits. Use a finite sentinel
+                    // and check the original block before accepting it.
+                    if constexpr (check && binary64) {
+                        rows(i).value = top;
+                        boundary = true;
+                        continue;
+                    }
+                    return false;
+                }
                 const T limit = top * shrink;
                 if (magnitude(v) > limit) {
-                    // A sensitive float solve can overshoot by several
-                    // ulps. Clamp only the trial, then check the original
-                    // equations. Keep the half-ulp guard for wider types.
-                    if constexpr (check && !std::same_as<T, Calc>) {
-                        if constexpr (!std::same_as<Calc, float>) {
-                            if (magnitude(v) - limit >
-                                limit *
-                                    (std::numeric_limits<Calc>::epsilon() / 4))
-                                return false;
-                        }
+                    // LU can overshoot the true endpoint. Clamp only
+                    // the trial and decide from the original equations.
+                    if constexpr (check && (binary64 || !std::same_as<T, Calc>)) {
                         rows(i).value = v < 0 ? -top : top;
                         boundary = true;
                     } else {
@@ -2698,22 +2821,6 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                         (lost && needs_blocks())) {
                         return solve_blocks(col);
                     }
-                } else if (boundary) {
-                    // Every equation involving a boundary candidate must
-                    // hold exactly, even when individual products overflow.
-                    for (index_t i = 0; i < n; ++i) {
-                        for (index_t j = 0; j < n; ++j) {
-                            if (magnitude(rows(j).value) ==
-                                    std::numeric_limits<Calc>::max() &&
-                                coefficient(i, j) != 0) {
-                                if (exact_residual(i, col, [&](index_t k) {
-                                        return rows(k).value;
-                                    }) != 0)
-                                    return false;
-                                break;
-                            }
-                        }
-                    }
                 }
                 if constexpr (std::same_as<Calc, double>) {
                     // Cancellation in factorization precedes both
@@ -2737,8 +2844,38 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                 // both operands. Ordinary columns need only verification,
                 // unless the coefficients or scaled RHS span many orders.
                 const bool refine = std::same_as<Calc, double> || mixed;
-                if (sensitive || tiny || (lost && !growth && refine))
+                if (!boundary &&
+                    (sensitive || tiny || (lost && !growth && refine)))
                     refine_sensitive(col);
+                if constexpr (binary64) {
+                    constexpr auto high = std::numeric_limits<Calc>::max() / 2;
+                    if (boundary || largest >= high ||
+                        sensitive || tiny || growth || lost) {
+                        // Use original unlifted bits and pivot coordinates.
+                        const auto value = [&](index_t j) {
+                            return core::detail::fp_cast<double>(rows(j).value);
+                        };
+                        const bool ok = resolve_double_tails(
+                            n,
+                            [&](index_t i, index_t j) {
+                                return core::detail::fp_cast<double>(
+                                    matrix(rows(i).source, variable(j)));
+                            },
+                            [&](index_t i) {
+                                return core::detail::fp_cast<double>(
+                                    right(rows(i).source, col));
+                            },
+                            value,
+                            [&](index_t i) {
+                                return exact_residual(i, col, value);
+                            },
+                            [&](index_t j, double v) {
+                                rows(j).value = core::detail::fp_cast<work_t>(v);
+                            });
+                        if (!ok)
+                            return false;
+                    }
+                }
             }
             return !(growth || sensitive || wide_rhs || tiny || boundary ||
                      lost) ||

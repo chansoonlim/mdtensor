@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Float32 solve retry counts, independent of wall-clock timing.
+ * @brief Floating-point solve retry counts, independent of wall-clock timing.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 
 #include <bit>
+#include <cmath>
 #include <type_traits>
 
 // Count the adaptive kernel explicitly, irrespective of the default policy.
@@ -64,6 +65,37 @@ void check(const Matrix &a, Matrix &q, int d) {
     ASSERT_TRUE(ok);
     EXPECT_MD_EQ(x, q);
     EXPECT_EQ(counts.primes, 0);
+}
+
+TEST(SolveRetries, TinyOffDiagonalDoesNotObscureAnyPivot) {
+    // The tail shrinks along a diagonally dominant tridiagonal system.
+    // A tiny corner coupling should not force full exact elimination.
+    constexpr int n = 65;
+    md::tensor<double, md::dims<2>> a(n, n);
+    md::tensor<double, md::dims<1>> b(n);
+    for (int i = 0; i < n; ++i) {
+        a(i, i) = 4;
+        if (i) {
+            a(i, i - 1) = .7;
+            a(i - 1, i) = .8;
+        }
+    }
+    b(0) = 1;
+    // Include a corner whose product falls below the least subnormal.
+    for (double h : {0x1p-80, 0x1p-1010}) {
+        a(0, n - 1) = h;
+        counts = {};
+        const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(counts.primes, 0);
+        EXPECT_GT(x(n - 1), 0.);
+        for (int i = 0; i < n; ++i) {
+            double sum{};
+            for (int j = 0; j < n; ++j)
+                sum += a(i, j) * x(j);
+            EXPECT_NEAR(sum, b(i), 1.e-13 * std::abs(x(i)));
+        }
+    }
 }
 
 TEST(SolveRetries, CountersObserveRetries) {

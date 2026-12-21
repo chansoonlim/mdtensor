@@ -66,7 +66,7 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
     // the sign of any nonzero subnormal must survive DAZ.
     if constexpr (core::detail::binary_float<
                       std::remove_cvref_t<decltype(in)>>) {
-        const int magnitude = core::detail::fp_magnitude(in) != 0;
+        const int magnitude = core::detail::truth(in);
         out = static_cast<calc_t>(core::detail::fp_negative(in) ? -magnitude
                                                                 : magnitude);
     } else {

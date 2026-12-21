@@ -13,6 +13,7 @@
 
 #ifndef MDTENSOR_USE_SINGLE_HEADER
 #include "mdtensor/logic/equal.hpp"
+#include "mdtensor/manipulation/copyto.hpp"
 #include "mdtensor/math/add.hpp"
 #endif
 
@@ -108,5 +109,145 @@ TEST(AccessContract, DeclaredTypeReadCountsAndExceptionBeforeWrite) {
     };
     check(md::extents<std::size_t, 2, 2>{});
     check(md::dims<2>{2, 2});
+}
+
+// Declared and returned types match. The accessor may still observe each
+// offset and each access, even when its offset_policy is the same type.
+struct Observed {
+    using element_type = const int;
+    using data_handle_type = const int *;
+    using reference = int;
+    using offset_policy = Observed;
+
+    unsigned *reads;
+    const int *forbidden{};
+    int access(const int *p, std::size_t i) const {
+        return p[i] + static_cast<int>((*reads)++);
+    }
+    auto offset(const int *p, std::size_t i) const {
+        if (p + i == forbidden)
+            throw std::invalid_argument("unselected offset");
+        return p + i;
+    }
+};
+
+auto observed(auto shape, const int *p, unsigned &reads,
+              const int *forbidden = nullptr) {
+    using V = md::mdspan<const int, decltype(shape),
+                         md::core::stdex::layout_right, Observed>;
+    return V(p, typename V::mapping_type(shape), Observed{&reads, forbidden});
+}
+
+TEST(AccessContract, SingletonAxesReuseSelectedValuesAndMask) {
+    const auto check = [](auto shape) {
+        int value = 10, flag = 0;
+        unsigned reads = 0, masks = 0;
+        const auto input = observed(shape, &value, reads);
+        const auto where = observed(shape, &flag, masks);
+        using E = md::extents<std::size_t, 4>;
+        md::tensor<int, E> out{};
+        const md::tensor<bool, E> use{{true, false, true, true}};
+        md_test::for_each_output(out, [&](auto &&...dest) {
+            constexpr bool supplied = sizeof...(dest) != 0;
+            constexpr auto mode =
+                md::core::combined_alias_mode_v<md::AliasMode::AUTO,
+                                                decltype(dest)...>;
+            constexpr bool full = mode == md::AliasMode::ALWAYS_COPY;
+            const auto run = [&](const auto &x, const auto &mask) {
+                if constexpr (supplied)
+                    return md::add(x, 1, dest..., mask);
+                else
+                    return md::add(x, 1, std::nullopt, mask);
+            };
+            reads = 0;
+            const auto y = run(input, use);
+            EXPECT_EQ(reads, 1u);
+            for (int i : {0, 2, 3})
+                EXPECT_EQ(y(i), 11);
+
+            // The first mask read is false. A second one would enable a
+            // write and cause the custom input to be read unnecessarily.
+            for (int i = 0; i < 4; ++i)
+                out(i) = 23;
+            reads = masks = 0;
+            if constexpr (supplied)
+                (void)run(input, where);
+            else
+                (void)run(use, where);
+            EXPECT_EQ(masks, 1u);
+            EXPECT_EQ(reads, unsigned(full));
+            for (int i = 0; i < 4; ++i)
+                EXPECT_EQ(out(i), 23);
+
+            if constexpr (supplied) {
+                reads = masks = 0;
+                md::copyto(dest..., input, where);
+                EXPECT_EQ(masks, 1u);
+                EXPECT_EQ(reads, unsigned(full));
+                for (int i = 0; i < 4; ++i)
+                    EXPECT_EQ(out(i), 23);
+                reads = 0;
+                md::copyto(dest..., input, use);
+                EXPECT_EQ(reads, 1u);
+                for (auto i : {0, 1, 2, 3})
+                    EXPECT_EQ(out(i), use(i) ? 10 : 23);
+            }
+        });
+
+        reads = 0;
+        md::noalias(out) = input;
+        EXPECT_EQ(reads, 1u);
+        for (int i = 0; i < 4; ++i)
+            EXPECT_EQ(out(i), 10);
+    };
+    check(md::extents<std::size_t, 1>{});
+    check(md::dims<1>{1});
+}
+
+TEST(AccessContract, SelectBeforeTakingAnOffset) {
+    using E = md::extents<std::size_t, 2>;
+    int values[]{2, 7};
+    unsigned reads = 0;
+    const auto input = observed(E{}, values, reads, values + 1);
+    const md::tensor<bool, E> use{{true, false}};
+    md::tensor<int, E> out{};
+    md_test::for_each_output(out, [&](auto &&...dest) {
+        constexpr auto mode =
+            md::core::combined_alias_mode_v<md::AliasMode::AUTO,
+                                            decltype(dest)...>;
+        out(0) = out(1) = 19;
+        reads = 0;
+        if constexpr (sizeof...(dest) == 0) {
+            const auto y = md::add(input, 1, std::nullopt, use);
+            EXPECT_EQ(y(0), 3);
+        } else if constexpr (mode == md::AliasMode::ALWAYS_COPY) {
+            EXPECT_THROW((void)md::add(input, 1, dest..., use),
+                         std::invalid_argument);
+            EXPECT_EQ(out(0), 19);
+        } else {
+            (void)md::add(input, 1, dest..., use);
+            EXPECT_EQ(out(0), 3);
+            reads = 0;
+            md::copyto(dest..., input, use);
+            EXPECT_EQ(out(0), 2);
+        }
+        EXPECT_EQ(reads, 1u);
+        EXPECT_EQ(out(1), 19);
+    });
+}
+
+TEST(AccessContract, CopyDefersLeadingSingletonOffsets) {
+    int values[]{2, 7};
+    unsigned reads = 0;
+    const auto input =
+        observed(md::extents<std::size_t, 1, 2>{}, values, reads, values);
+    md::tensor<int, md::extents<std::size_t, 2>> out{{17, 19}};
+    md::copyto(out, input, false);
+    md::copyto(md::noalias(out), input, false);
+    EXPECT_EQ(reads, 0u);
+    EXPECT_EQ(out(0), 17);
+    EXPECT_EQ(out(1), 19);
+    EXPECT_THROW(md::copyto(md::always_copy(out), input, false),
+                 std::invalid_argument);
 }
 } // namespace

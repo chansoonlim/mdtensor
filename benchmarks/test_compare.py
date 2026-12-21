@@ -119,6 +119,28 @@ class CompareTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 check_conditions(report, candidate)
 
+    def test_wait_controls_are_required_even_for_identical_teams(self):
+        context = dict.fromkeys(CONTEXT + OPENMP, "1")
+        row = dict(self.row, label="selected=openmp", threads=1)
+        report = dict(context=context, benchmarks=[row])
+        for key in ("mdtensor.gomp_spincount", "mdtensor.kmp_blocktime"):
+            other = dict(report, context={**context, key: "0"})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                check_conditions(report, other, strict=True)
+            del other["context"][key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                check_conditions(other, other, strict=True)
+
+    def test_norm_checks_subnormal_protection(self):
+        context = dict.fromkeys(CONTEXT + OPENMP, "1")
+        row = dict(self.row, run_name="norm/ps/auto/tiny/32/real_time", threads=1)
+        key = "mdtensor.protect_subnormals"
+        report = dict(context={**context, key: "true"}, benchmarks=[row])
+        self.assertEqual(check_conditions(report, report, strict=True), "matched")
+        for other in (context, {**context, key: "false"}):
+            with self.assertRaisesRegex(ValueError, key):
+                check_conditions(report, dict(report, context=other), strict=True)
+
     def test_unknown_placement_never_matches(self):
         context = dict.fromkeys(CONTEXT + OPENMP, "1")
         context["mdtensor.omp_probe_team"] = "2"

@@ -12,8 +12,8 @@ struct Target {
         const auto x = benchmarking::contraction_input<T>(md::dims<1>{n}, 1);
         const auto y = benchmarking::contraction_input<T>(md::dims<1>{n}, 2);
         const auto result = md::linalg::dot(policy, x, y);
-        benchmarking::check_contraction(state, 1, n, 1, x.data(), y.data(),
-                                        &result);
+        benchmarking::check_contraction<policy.accuracy>(
+            state, 1, n, 1, x.data(), y.data(), &result);
 
         benchmark::ClobberMemory();
         for (auto _ : state) {

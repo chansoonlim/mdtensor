@@ -20,10 +20,23 @@ template <bool tiny> struct Target {
     static constexpr bool compare_accuracy = true;
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     static constexpr bool accepts_simd = true;
-    template <auto policy> static auto kernel(std::size_t n) {
-        return md::linalg::detail::use_direct_norm<policy.accuracy>(n)
-                   ? "kernel=direct"
-                   : "kernel=pairwise";
+    template <typename T>
+    static constexpr int power =
+        tiny ? (std::numeric_limits<T>::min_exponent - 1) / 2 - 7 : 0;
+
+    template <typename T, auto policy> static auto kernel(std::size_t n) {
+        if constexpr (md::core::detail::binary_float<T>) {
+            const bool direct =
+                md::linalg::detail::use_direct_norm<policy.accuracy>(n);
+            // All inputs are the same power of two. Reproduce the retry
+            // decision outside timing without squaring a tiny value.
+            const auto sum = std::ldexp(T(n), 2 * power<T>);
+            if (md::linalg::detail::retry_norm(sum, n))
+                return direct ? "kernel=direct+protected"
+                              : "kernel=pairwise+protected";
+            return direct ? "kernel=direct" : "kernel=pairwise";
+        }
+        return "kernel=pairwise";
     }
 
     template <typename dtype, auto policy>
@@ -32,10 +45,7 @@ template <bool tiny> struct Target {
 
         // Normal inputs and results with a subnormal, exactly representable
         // square. Avoid squaring in the reference calculation.
-        constexpr int exponent =
-            (std::numeric_limits<dtype>::min_exponent - 1) / 2;
-        const dtype scale =
-            tiny ? std::ldexp(dtype{1}, exponent - 7) : dtype{1};
+        const dtype scale = std::ldexp(dtype{1}, power<dtype>);
         const auto in = md::full(md::dims<1>{len}, scale);
         const auto actual = md::linalg::norm(policy, in);
         const auto expected = std::sqrt(static_cast<long double>(len)) * scale;
@@ -60,6 +70,10 @@ template <bool tiny> struct Target {
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
 
+    // The caller's DAZ/FTZ mode can differ from the compiler defaults.
+    benchmark::AddCustomContext(
+        "mdtensor.protect_subnormals",
+        md::core::detail::protect_subnormals() ? "true" : "false");
     settings.benchmark_name = "norm";
     // FAST can cross from direct to pairwise within this range. Aggregate
     // fits inherit the first kernel label even across different algorithms.

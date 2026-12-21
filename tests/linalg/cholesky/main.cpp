@@ -1393,6 +1393,84 @@ TEST(Cholesky, TwoColumnSchurUpdate) {
     }
 }
 
+TEST(Cholesky, CoupledSchurUpdateFromSeveralColumns) {
+    // B=factor*(D+11^T), x=B*c with count nonzero entries of
+    // 1/(16*factor) in c. An odd factor can require a common divisor.
+    // On those columns y sums to zero. Thus y^T inv(B) x=0, and the
+    // last off-diagonal must retain the original sign even when NumPy
+    // float64 cannot resolve the cancellation. Congruence scaling of
+    // the leading block leaves that Schur complement unchanged.
+    const auto check = [](auto shape, int count, int stride, int factor = 1) {
+        md::tensor<double, decltype(shape)> a(shape);
+        const int k = static_cast<int>(a.extent(0)) - 2;
+        constexpr double s = 0x1p300;
+        const auto d = [=](int i) {
+            return std::ldexp(1., (i - k / 2) * stride);
+        };
+        double norm = count * count;
+        for (int i = 0; i < k; ++i) {
+            const int diag = factor == 1 ? 1 : 1 + i;
+            for (int j = 0; j < k; ++j)
+                a(i, j) = s * d(i) * d(j) * factor * (1 + (i == j) * diag);
+            const int extra = i < count ? diag : 0;
+            norm += extra;
+            a(k, i) = a(i, k) = s * d(i) * (count + extra) / 16;
+            a(k + 1, i) = a(i, k + 1) =
+                s * d(i) * (i == count - 1 ? 1 - count : 1) / 16;
+        }
+        a(k, k) = a(k + 1, k + 1) = s;
+        const double root = std::sqrt(1 - norm / (256 * factor));
+        for (double cross : {-1., 0., 1.}) {
+            a(k, k + 1) = a(k + 1, k) = cross * 0x1p150;
+            for (bool upper : {false, true}) {
+                const auto run = [&](auto policy) {
+                    const auto [l, ok] = md::linalg::cholesky(policy, a, upper);
+                    ASSERT_TRUE(ok);
+                    EXPECT_DOUBLE_EQ(upper ? l(k, k + 1) : l(k + 1, k),
+                                     cross / root);
+                };
+                run(md::exec::balanced);
+                run(md::exec::accurate);
+            }
+        }
+    };
+    check(md::extents<std::size_t, 7, 7>{}, 3, 28);
+    check(md::dims<2>{19, 19}, 3, 0);
+    check(md::dims<2>{25, 25}, 5, -7);
+    check(md::dims<2>{21, 21}, 4, 3, 7);
+}
+
+TEST(Cholesky, CoupledSchurDenominatorAbsentFromDiagonal) {
+    // B/s = diag(2,2,2,1,...) + u*u^T. The first three columns sum
+    // to 80*x, so B^-1*x starts with three copies of 1/80 and ends
+    // with zeros. Neither diagonal value 3 or 26 supplies the factor 5.
+    constexpr int k = 17;
+    constexpr double s = 0x1p300;
+    md::tensor<double, md::dims<2>> a(k + 2, k + 2);
+    const auto u = [](int i) { return i < 3 ? 1 : 5; };
+    for (int i = 0; i < k; ++i) {
+        for (int j = 0; j < k; ++j)
+            a(i, j) = s * (u(i) * u(j) + (i == j) * (i < 3 ? 2 : 1));
+        a(k, i) = a(i, k) = s * (i < 3 ? 1 : 3) / 16;
+        a(k + 1, i) = a(i, k + 1) = s * (i == 2 ? -2 : 1) / 16;
+    }
+    a(k, k) = a(k + 1, k + 1) = s;
+    const double root = std::sqrt(1 - 3. / (16 * 80));
+    for (double cross : {-1., 0., 1.}) {
+        a(k, k + 1) = a(k + 1, k) = cross * 0x1p150;
+        for (bool upper : {false, true}) {
+            const auto run = [&](auto policy) {
+                const auto [l, ok] = md::linalg::cholesky(policy, a, upper);
+                ASSERT_TRUE(ok);
+                EXPECT_DOUBLE_EQ(upper ? l(k, k + 1) : l(k + 1, k),
+                                 cross / root);
+            };
+            run(md::exec::balanced);
+            run(md::exec::accurate);
+        }
+    }
+}
+
 TEST(Cholesky, StaticWorkspaceHasABoundedFootprint) {
     using Small = md::mdspan<float, md::extents<std::size_t, 16, 16>>;
     using Large = md::mdspan<float, md::extents<std::size_t, 1024, 1024>>;

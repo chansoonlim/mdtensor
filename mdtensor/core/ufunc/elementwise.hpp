@@ -105,11 +105,8 @@ template <typename Result, Backend backend, AliasMode mode = AliasMode::AUTO,
 
         using roles = std::integer_sequence<
             bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-        constexpr auto stage =
-            checked_input_policy<policy, nullopt_t_c<Out>, decltype(xs)...,
-                                 decltype(use)>;
-        builtin_elementwise_batch<backend, stage>(kernel, roles{},
-                                                  snapshot(xs)..., result, use);
+        builtin_elementwise_batch<backend, policy>(
+            kernel, roles{}, snapshot(xs)..., result, use);
         return result;
     };
     return run(kernel_operand<arithmetic_md_c<decltype(mask)>>(in)...);

@@ -36,20 +36,23 @@ using shared CI timings for performance thresholds.
   inverse. `diagonal` uses distinct diagonal entries.
 - `cancellation` has a known unit component alongside components of size
   2^57. `range` scales the identity by 2^300.
+- `coupled` checks a component of -1/3 obtained by subtracting two
+  quotients of order 2^57. The reference cancels the common terms
+  algebraically before converting to floating point.
 - `solve` uses a single vector or three right-hand sides. They select columns
   of the known inverse starting at zero-based column 2. `inv` checks all
-  columns. The four-system batches repeat the dense control or mix all four
-  cases in the order above.
+  columns. The four-system batches repeat the dense or coupled workload,
+  or mix the first four cases in the order above.
 - `rejection_rate` is the fraction of systems returning a false validity
-  flag in a separate preflight call. FAST may reject the cancellation and
-  range cases. A timing row with any rejection has zero samples and blank
+  flag in a separate preflight call. FAST may reject the cancellation,
+  range and coupled cases. A timing row with any rejection has zero samples and blank
   time fields. Check validity before consuming any output.
 - `max_relative_error` checks every nonzero reference component of accepted
   systems. `max_zero_abs_error` checks exact zeros separately. Both are
   blank when all systems are rejected. `inaccurate` counts accepted systems
   exceeding 512 double epsilons in either metric. These also suppress
   timing. Nonfinite successes always fail. Rejections and excessive errors
-  return a nonzero status except on FAST cancellation and range inputs.
+  return a nonzero status except on FAST cancellation, range and coupled inputs.
   The tolerance belongs to these fixtures.
 - `bounded_retry_rate` replays the BALANCED bounded solver once per system
   on the same direct views. It measures the fraction requiring the adaptive

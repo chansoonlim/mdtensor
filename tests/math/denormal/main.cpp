@@ -240,6 +240,37 @@ TEST(Denormal, CompareAndSelectBeforeReading) {
     });
 }
 
+TEST(Denormal, NumericMaskUsesStoredMagnitudeAcrossLanes) {
+    const auto check = []<class T>() {
+        using U = decltype(bits(T{}));
+        using E = md::extents<std::size_t, 17>;
+        constexpr U high = U{1} << (std::numeric_limits<T>::digits - 1);
+        constexpr U sign = U{1} << (std::numeric_limits<U>::digits - 1);
+        volatile U inputs[] = {0, sign, 1, sign | 1, high - 1,
+                               sign | (high - 1), high, sign | high};
+        md_test::for_each_denormal_mode([&] {
+            md::tensor<T, E> values{};
+            md::tensor<int, E> result{};
+            for (std::size_t i = 0; i < 17; ++i) {
+                const U raw = inputs[(i + 2) % 8];
+                values(i) = std::bit_cast<T>(raw);
+                result(i) = -7;
+            }
+            const auto zero = md::logical_not(md::exec::simd, values);
+            const auto signs = md::sign(values);
+            (void)md::add(md::exec::simd, 2, 3, result, values);
+            for (std::size_t i = 0; i < 17; ++i) {
+                const auto j = (i + 2) % 8;
+                EXPECT_EQ(zero(i), j < 2);
+                EXPECT_EQ(signs(i), j < 2 ? 0 : (j % 2 ? -1 : 1));
+                EXPECT_EQ(result(i), j < 2 ? -7 : 5);
+            }
+        });
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
+
 TEST(Denormal, PreserveNormalResults) {
     md_test::for_each_denormal_mode([] {
         check_math<float>();

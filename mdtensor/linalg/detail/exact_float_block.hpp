@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Exact fallback for coupled binary32 equations after the LU rank check.
+ * @brief Exact fallback for coupled binary32 and binary64 equations after the LU rank check.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -18,7 +18,7 @@
 
 namespace mdtensor::linalg::detail {
 
-// Powers of two turn each binary32 row [A | b] into integers. Reconstruct
+// Powers of two turn each floating row [A | b] into integers. Reconstruct
 // det(A) and det(A)*x together by modular elimination, with enough primes
 // to determine the signed integers uniquely. This preserves differences
 // smaller than any working floating type, including FLT_MAX + 1/8.
@@ -46,23 +46,33 @@ struct exact_float_block {
         buffer<768> work;
     };
 
-    // v = (-1)^sign * significand(v) * 2^(exponent(v) - 149).
-    static constexpr word exponent(word v) {
-        const auto e = (v >> 23) & 255u;
-        return e ? e - 1 : 0;
-    }
-    static constexpr word significand(word v) {
-        return (v & 0x7fffffu) | ((v & 0x7f800000u) ? 0x800000u : 0u);
-    }
+    // Decode the original storage, independent of DAZ. Exponents are in
+    // units of the least subnormal, 2^-149 for float and 2^-1074 for double.
+    template <class Bits> struct format {
+        static constexpr int fraction = sizeof(Bits) == 4 ? 23 : 52;
+        static constexpr int bias = sizeof(Bits) == 4 ? 127 : 1023;
+        static constexpr Bits sign = Bits{1} << (sizeof(Bits) * 8 - 1);
+        static constexpr Bits hidden = Bits{1} << fraction;
+        static constexpr word field(Bits v) {
+            return static_cast<word>((v & ~sign) >> fraction);
+        }
+        static constexpr word exponent(Bits v) {
+            return field(v) ? field(v) - 1 : 0;
+        }
+        static constexpr Bits significand(Bits v) {
+            return (v & (hidden - 1)) | (field(v) ? hidden : Bits{0});
+        }
+    };
 
     // Choose the binary scale of each row from A alone. A single common
     // shift of B then makes every RHS integral in those units. A tiny
     // RHS no longer widens the determinant by its exponent gap per row.
-    static constexpr size_type bound(const word *a, size_type n,
+    template <class Bits>
+    static constexpr size_type bound(const Bits *a, size_type n,
                                      size_type width, word *low,
                                      word &rhs_shift) {
-        // Binary32 occupies bit positions [0, 277) in units of 2^-149.
-        constexpr word span = 277;
+        using F = format<Bits>;
+        constexpr word span = F::bias * 2 + F::fraction;
         size_type bits = 1 + (n * std::bit_width(n - 1) + 1) / 2;
         int excess = -int(span);
         rhs_shift = 0;
@@ -70,11 +80,11 @@ struct exact_float_block {
             word top = 0;
             low[i] = span;
             for (size_type j = 0; j < width; ++j) {
-                const word v = *a++, m = significand(v);
+                const Bits v = *a++, m = F::significand(v);
                 if (!m)
                     continue;
-                const word first = exponent(v) + std::countr_zero(m);
-                const word end = exponent(v) + std::bit_width(m);
+                const word first = F::exponent(v) + std::countr_zero(m);
+                const word end = F::exponent(v) + std::bit_width(m);
                 if (j < n) {
                     low[i] = std::min(low[i], first);
                     top = std::max(top, end);
@@ -94,14 +104,20 @@ struct exact_float_block {
         return bits + size_type(std::max(0, excess + int(rhs_shift)));
     }
 
-    static constexpr word residue(word v, word low, word p, word lift) {
-        word m = significand(v);
+    template <class Bits>
+    static constexpr word residue(Bits v, word low, word p, word lift) {
+        using F = format<Bits>;
+        auto m = F::significand(v);
         if (!m)
             return 0;
-        const word e = exponent(v) + lift;
+        const word e = F::exponent(v) + lift;
         if (e < low)
             m >>= low - e;
-        else {
+        // A binary64 significand can exceed p. Reduce before shifting,
+        // even when the row scale required a right shift.
+        if constexpr (sizeof(Bits) > sizeof(word))
+            m %= p;
+        if (e > low) {
             auto shift = e - low;
             while (shift >= 32) {
                 m = (wide(m) << 32) % p;
@@ -109,7 +125,7 @@ struct exact_float_block {
             }
             m = (wide(m) << shift) % p;
         }
-        return (v >> 31) && m ? p - m : m;
+        return static_cast<word>((v & F::sign) && m ? p - m : m);
     }
 
     static constexpr word inverse(word x, word p) {
@@ -239,16 +255,20 @@ struct exact_float_block {
     // Normalize the ratio, extract only the required significand bits,
     // then compare twice the remainder for ties-to-even. One extra word
     // suffices because the normalized operands differ by less than 2x.
+    template <class Bits>
     static constexpr bool quotient(word *x, word *d, size_type len,
                                    bool negative, word rhs_shift,
-                                   word &result) {
+                                   Bits &result) {
+        using F = format<Bits>;
+        constexpr int digits = F::fraction + 1;
+        constexpr int edge = F::bias + F::fraction;
         const auto a = width(x, len), b = width(d, len);
-        result = a && negative ? 0x80000000u : 0;
+        result = a && negative ? F::sign : 0;
         // Undo the common RHS shift in the exponent, without rounding
         // the scaled ratio or materializing a larger denominator.
-        if (!a || b + rhs_shift > a + 150)
+        if (!a || b + rhs_shift > a + edge)
             return true;
-        if (a > b + rhs_shift + 128)
+        if (a > b + rhs_shift + F::bias + 1)
             return false;
         if (a > b)
             shift(d, len, a - b);
@@ -260,12 +280,12 @@ struct exact_float_block {
             shift(x, len, 1);
             --e;
         }
-        if (e > 127)
+        if (e > F::bias)
             return false;
-        if (e < -150)
+        if (e < -edge)
             return true;
-        word q = 0;
-        for (int k = std::min(24, e + 150); k > 0; --k) {
+        Bits q = 0;
+        for (int k = std::min(digits, e + edge); k > 0; --k) {
             const bool take = compare(x, d, len) >= 0;
             q = 2 * q + take;
             std::int64_t carry = 0;
@@ -275,14 +295,14 @@ struct exact_float_block {
                 carry >>= 32;
             }
         }
-        // FLT_MAX is an inclusive bound on the unrounded solution.
-        if (e == 127 && q == 0xffffffu && width(x, len))
+        // The largest finite value is an inclusive bound on the unrounded solution.
+        if (e == F::bias && q == 2 * F::hidden - 1 && width(x, len))
             return false;
         const auto cmp = compare(x, d, len);
         if (cmp > 0 || (cmp == 0 && (q & 1)))
             ++q;
-        if (e >= -126)
-            q += word(e + 126) << 23;
+        if (e >= 1 - F::bias)
+            q += Bits(e + F::bias - 1) << F::fraction;
         result |= q;
         return true;
     }
@@ -311,9 +331,10 @@ struct exact_float_block {
         return 0;
     }
 
-    // Row-major binary32 bits [A | B]. On success the first n * cols
+    // Row-major float or double bits [A | B]. On success the first n * cols
     // words hold the rounded solution, also in row-major order.
-    static constexpr bool solve(word *input, size_type n, size_type cols,
+    template <class Bits>
+    static constexpr bool solve(Bits *input, size_type n, size_type cols,
                                 workspace &scratch) {
         constexpr auto max = std::numeric_limits<size_type>::max();
         if (!n || !cols || cols > max - n || n > max / (n + cols))

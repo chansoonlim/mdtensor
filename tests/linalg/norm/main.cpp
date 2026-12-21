@@ -387,6 +387,51 @@ TEST(Norm, RoundHalfUnitSquaresBeforeAccumulation) {
     });
 }
 
+TEST(Norm, RoundSquaresBeforeCheckingOverflow) {
+    // NumPy 2.3.5 norm(axis=-1) rounds both squares before adding.
+    // Contracting the last product can change the result class either way.
+    md_test::for_each_denormal_mode([] {
+        const auto check = []<class T>(T x, T y, T expected) {
+            const volatile T a = x, b = y;
+            for (int n : {2, 7, 8, 64, 65, 128, 129}) {
+                SCOPED_TRACE(n);
+                std::vector<T> data(n);
+                data.front() = a;
+                data.back() = -b;
+                for (int pass = 0; pass < 2; ++pass) {
+                    const md::mdspan<const T, md::dims<1>> v(data.data(), n);
+                    const auto run = [&](auto p) {
+                        EXPECT_EQ(md::linalg::norm(p, v), expected);
+                        if (n == 2) {
+                            using E = md::extents<std::size_t, 2>;
+                            const md::mdspan<const T, E> fixed(data.data());
+                            EXPECT_EQ(md::linalg::norm(p, fixed), expected);
+                        }
+                    };
+                    run(md::exec::fast);
+                    run(md::exec::balanced);
+                    run(md::exec::accurate);
+                    std::swap(data.front(), data.back());
+                }
+            }
+        };
+        check(0x1.a4bdbap56f, 0x1.fffd4cp63f, 0x1.fffffep63f);
+        // Both are exact integers. An explicit float calculation must
+        // round the same squares after converting from uint64.
+        const volatile std::uint64_t hi = std::uint64_t(0x1.fffd4cp63f);
+        std::uint64_t data[]{std::uint64_t(0x1.a4bdbap56f), hi};
+        const md::mdspan<std::uint64_t, md::dims<1>> x(data, 2);
+        EXPECT_EQ(md::linalg::norm<float>(x), 0x1.fffffep63f);
+
+        check(0x1.3111fp58f, 0x1.ffe946p63f,
+              std::numeric_limits<float>::infinity());
+        check(0x1.f75104d551d69p498, 0x1.ffffffc227085p511,
+              0x1.fffffffffffffp511);
+        check(0x1.2599ed7c6fbd2p500, 0x1.fffffeaf46496p511,
+              std::numeric_limits<double>::infinity());
+    });
+}
+
 TEST(Norm, ShortFastRowsRespectErrorBudgetAndOutputPolicy) {
     using md::Accuracy;
     using md::linalg::detail::use_direct_norm;

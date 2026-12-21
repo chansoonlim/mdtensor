@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "benchmarking",
@@ -9,5 +9,15 @@ cc_library(
     deps = [
         "@google_benchmark//:benchmark",
         "//:mdtensor",
+    ],
+)
+
+cc_test(
+    name = "contraction_test",
+    srcs = ["contraction_test.cpp"],
+    copts = ["-Wall", "-Wextra", "-Werror", "-Wpedantic"],
+    deps = [
+        ":benchmarking",
+        "@googletest//:gtest_main",
     ],
 )

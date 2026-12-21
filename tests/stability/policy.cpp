@@ -323,6 +323,125 @@ TEST(SolvePolicy, IndependentEquationsAndStructuralZerosNeedNoRetry) {
     check.template operator()<double>();
 }
 
+TEST(SolvePolicy, CoupledQuotientsPreserveTheirDifference) {
+    // x3=x4=1/h. Each of x0=1/(d * h), x1=x0-1/d needs rounding.
+    // Subtracting them separately, or their rounded residuals, can lose
+    // the entire x2=x1-x0. The exact value is independent of h.
+    using M = md::tensor<double, md::extents<std::size_t, 5, 5>>;
+    using V = md::tensor<double, md::extents<std::size_t, 5>>;
+    for (double h : {0x1p-57, 0x1p-100, 0x1p-110, 0x1p-300}) {
+        for (double d : {3., 5., -3., -5.}) {
+            const M a{{d * h, 0, 0, -h, 0, 0, d * h, 0, -h, h * h,
+                       h, -h, h, 0, 0, 0, 0, 0, h, 0, 0, 0, 0, -h, h}};
+            for (int r = 0; r < 5; ++r) {
+                for (int c = 0; c < 5; ++c) {
+                    M p{}, rhs{};
+                    V b{};
+                    for (int i = 0; i < 5; ++i) {
+                        rhs(i, i) = 1;
+                        for (int j = 0; j < 5; ++j)
+                            p((i + r) % 5, (j + c) % 5) = a(i, j);
+                    }
+                    const int k = (2 + c) % 5, l = (3 + r) % 5;
+                    b(l) = 1;
+                    auto run = [&](auto policy) {
+                        const auto [x, ok] = md::linalg::solve(policy, p, b);
+                        const auto [v, valid] = md::linalg::inv(policy, p);
+                        ASSERT_TRUE(ok && valid);
+                        EXPECT_NEAR(x(k), -1. / d, 1.e-14);
+                        EXPECT_NEAR(v(k, l), -1. / d, 1.e-14);
+                    };
+                    run(md::exec::balanced);
+                    run(md::exec::accurate);
+                    const auto [x, ok] = md::linalg::solve(p, rhs, rhs);
+                    ASSERT_TRUE(ok);
+                    EXPECT_NEAR(x(k, l), -1. / d, 1.e-14);
+                }
+            }
+        }
+    }
+}
+
+TEST(SolvePolicy, CoupledTailAcrossLongChains) {
+    // x3=h^-(n-4), xj=h*x(j-1) for j>3, so the last entry is 1.
+    // The first three equations must give x2=-1/3 regardless of n.
+    for (int n : {7, 14, 60}) {
+        const double h = n == 7 ? 0x1p-37 : n == 14 ? 0x1p-11 : .25;
+        md::tensor<double, md::dims<2>> a(n, n);
+        md::tensor<double, md::dims<1>> b(n);
+        a(0, 0) = a(1, 1) = 3;
+        a(0, 3) = a(1, 3) = a(2, 1) = -1;
+        a(2, 0) = a(2, 2) = a(3, 3) = a(1, n - 1) = 1;
+        b(3) = 1;
+        for (int j = 4; j < n; ++j) {
+            a(j, j - 1) = -h;
+            a(j, j) = 1;
+            b(3) /= h;
+        }
+        const auto run = [&](auto policy) {
+            const auto [x, ok] = md::linalg::solve(policy, a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_NEAR(x(2), -1. / 3, 1.e-14);
+        };
+        run(md::exec::balanced);
+        run(md::exec::accurate);
+    }
+}
+
+TEST(SolvePolicy, RangeCheckPrecedesRoundingAtBothEndpoints) {
+    const auto check = []<class T>(T quarter) {
+        const Matrix<T> a{{1, -1, 0, 1}};
+        const T max = std::numeric_limits<T>::max();
+        for (T sign : {T{1}, T{-1}}) {
+            for (T delta : {-quarter, T{0}, quarter, 2 * quarter}) {
+                const Vector<T> b{{sign * max, sign * delta}};
+                auto run = [&](auto policy) {
+                    const auto [x, ok] = md::linalg::solve(policy, a, b);
+                    ASSERT_EQ(bool(ok), delta <= 0);
+                    if (ok) {
+                        EXPECT_EQ(x(0), sign * max);
+                    }
+                };
+                run(md::exec::balanced);
+                run(md::exec::accurate);
+            }
+        }
+    };
+    check(0x1p102f);
+    check(0x1p969);
+
+    // The first solution component is max - delta / c. Changing
+    // only c can make the LU trial round either side of max.
+    const double max = std::numeric_limits<double>::max();
+    constexpr std::array<double, 2> pairs[] = {
+        {1., 3.}, {3., 3.}, {5., 3.}, {1., 18.}};
+    for (auto [c, d] : pairs) {
+        const Matrix<double> m{{2, d, c, d * c}};
+        for (double delta : {-1., 0., 1., 0x1p966}) {
+            const Vector<double> b{{max, delta}};
+            const auto run = [&](auto policy) {
+                const auto [x, ok] = md::linalg::solve(policy, m, b);
+                ASSERT_EQ(bool(ok), delta >= 0);
+                if (ok) {
+                    EXPECT_EQ(x(0), max);
+                }
+            };
+            run(md::exec::balanced);
+            run(md::exec::accurate);
+        }
+    }
+
+    // The carry in the first equation has size 2^-1720. Even a
+    // correctly rounded double residual alone cannot reveal its sign.
+    const Matrix<double> a{{0x1p-700, -0x1p-700, 0, 1}};
+    for (double delta : {-0x1p-1020, 0x1p-1020}) {
+        const Vector<double> b{{max * 0x1p-700, delta}};
+        EXPECT_EQ(bool(md::linalg::solve(a, b).second), delta < 0);
+        EXPECT_EQ(bool(md::linalg::solve(md::exec::accurate, a, b).second),
+                  delta < 0);
+    }
+}
+
 TEST(SolvePolicy, SmallComponentRecoversAcrossManyExponentRanges) {
     // First two equations couple x0, x1+x2 and x3. A scaled unit RHS
     // fixes x2 and hence x0. Solving the remaining two equations gives

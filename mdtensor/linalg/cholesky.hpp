@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -481,11 +482,160 @@ template <class T> struct cholesky_pair {
         return result.value();
     }
 
+    // A common divisor of the coefficients need not occur on B's
+    // diagonal. Use continued fractions on each significand to propose
+    // an odd denominator. Powers of two are already representable.
+    // Stop at the square root of the precision range, where adjacent
+    // fractions can be indistinguishable. No approximation is trusted
+    // until the full matrix identity below has been verified.
+    static constexpr std::uint64_t odd_denominator(T x) {
+        if (x == 0)
+            return 1;
+        if (!core::is_finite_value(x))
+            return 0;
+        x = magnitude(x);
+        while (x >= 1)
+            x *= T{0.5};
+        while (x < T{0.5})
+            x *= 2;
+        constexpr auto bound = std::uint64_t{1}
+                               << (std::numeric_limits<T>::digits / 2);
+        T a = 1;
+        std::uint64_t prev = 0, q = 1;
+        for (;;) {
+            const T div = rounded(a / x);
+            if (!(div >= 1 && div <= bound))
+                return 0;
+            const auto n = static_cast<std::uint64_t>(div);
+            if (n > (bound - prev) / q)
+                return 0;
+            const auto next = prev + n * q;
+            const T r = rounded(a - rounded(T(n) * x));
+            if (magnitude(r) <= 8 * std::numeric_limits<T>::epsilon() * next) {
+                auto den = next;
+                while (den % 2 == 0)
+                    den /= 2;
+                return den;
+            }
+            a = x;
+            x = r;
+            prev = q;
+            q = next;
+        }
+    }
+
+    // A coupling x can be a combination of many columns of the leading
+    // block B. For B = S L D L^T S the stored row is (S L)^-1 x, so one
+    // back substitution proposes c = B^-1 x. Reuse the expansion scratch
+    // after the Schur sum is consumed. Only the exact check below can
+    // authorize replacing that sum by y^T c.
+    template <class Index>
+    static constexpr std::optional<cholesky_pair>
+    combination(Index x, Index y, Index order, const auto &ld,
+                const auto &scale, const auto &element, const auto &at) {
+        Index pivot = 0;
+        cholesky_pair peak{};
+        for (Index k = 0; k < order; ++k) {
+            const auto v = ld(x, k);
+            if (v.hi != 0 &&
+                (peak.hi == 0 || v.blocks > peak.blocks ||
+                 (v.blocks == peak.blocks &&
+                  magnitude(v.hi) > magnitude(peak.hi)))) {
+                peak = v;
+                pivot = k;
+            }
+        }
+        const auto project = [&](cholesky_pair d)
+            -> std::optional<cholesky_pair> {
+            const auto rhs = [&](Index k) {
+                const auto b = ld(x, k);
+                return d.hi == 1 && d.blocks == 0 ? b : update(b, d, {1});
+            };
+            const auto largest = rhs(pivot);
+            const auto coefficient = [&](Index k) {
+                const auto p = at(k);
+                return cholesky_pair{p.value, 0, true, p.blocks};
+            };
+            for (Index end = order; end > 0; --end) {
+                const Index k = end - 1;
+                auto v = rhs(k);
+                for (Index h = end; h < order; ++h) {
+                    if (at(h).value != 0)
+                        v = v - update(ld(h, k), coefficient(h), {1});
+                }
+                // Suppress roundoff in a candidate zero, never in the
+                // verification. Keep coefficients in their own exponent blocks.
+                const auto gap = largest.blocks - v.blocks;
+                if (v.hi == 0 || gap > 1 ||
+                    (gap >= 0 && magnitude(v.hi) * (gap ? T{0x1p-256} : T{1}) <
+                                     std::numeric_limits<T>::epsilon() *
+                                         magnitude(largest.hi))) {
+                    at(k) = {};
+                } else {
+                    const auto q = update(v, {1}, ld(k, k)).scaled(scale(k));
+                    at(k) = {q.hi, q.blocks};
+                }
+            }
+            // The rounded coefficients must reproduce every original
+            // entry of d*x exactly. A nonzero residual or an exhausted
+            // expansion leaves the prior LDL estimate untouched.
+            for (Index r = 0; r <= order; ++r) {
+                const Index row = r == order ? y : r;
+                const auto a = cholesky_pair{element(x, row)}.normalized();
+                expansion rem{};
+                const auto target = product(a, d);
+                rem.append(target.hi, a.blocks + d.blocks);
+                rem.append(target.lo, a.blocks + d.blocks);
+                for (Index k = 0; k < order; ++k) {
+                    if (at(k).value == 0)
+                        continue;
+                    const auto b = cholesky_pair{element(row, k)}.normalized();
+                    const auto p = product(b, coefficient(k));
+                    const int blocks = b.blocks + at(k).blocks;
+                    if (!rem.append(-p.hi, blocks) || !rem.append(-p.lo, blocks))
+                        return {};
+                }
+                if (r == order)
+                    return update(rem.value(), {1}, d);
+                if (rem.used)
+                    return {};
+            }
+            return {};
+        };
+        if (auto v = project({1}))
+            return v;
+        // Recover a common denominator even if it appears only after
+        // solving the system. Bound the LCM to an exact integer in T.
+        constexpr auto bits = std::min(63, std::numeric_limits<T>::digits);
+        constexpr auto bound = std::uint64_t{1} << bits;
+        std::uint64_t den = 1;
+        for (Index k = 0; k < order; ++k) {
+            const auto q = odd_denominator(at(k).value);
+            const auto factor = q / std::gcd(q, den);
+            if (factor == 0 || factor > bound / den) {
+                den = 0;
+                break;
+            }
+            den *= factor;
+        }
+        if (den > 1) {
+            if (auto v = project({T(den)}))
+                return v;
+        }
+        // The combination can be rational. Factor out a common scale
+        // from the leading block by solving B*c = Bpp*x instead, with
+        // the strongest coupling as pivot. Prove this relation on the
+        // original matrix and divide only after cancellation.
+        const auto d = cholesky_pair{element(pivot, pivot)}.normalized();
+        return project(d);
+    }
+
     // Coupled columns can contain rounded divisions already. A bordered
     // minor divided by its leading minor gives the original Schur entry
     // without intermediate division. Limit the order of this O(m^4)
     // correction to 17 (16 predecessors) and the expansions to eight
-    // parts. If either budget runs out, use the scaled LDL estimate.
+    // parts. If either budget runs out, the scaled LDL retry can still
+    // certify a combination before relying on its numerical estimate.
     template <class Index, bool float_inputs>
     static constexpr std::optional<cholesky_pair>
     bordered(Index i, Index j, const auto &ld, const auto &element,
@@ -730,13 +880,18 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
                     r = exact.value();
                     proven = true;
                 } else {
-                    if (auto rem = pair::bordered(
-                            i, j, ld,
-                            [&](index_t row, index_t col) {
-                                return read(std::max(row, col),
-                                            std::min(row, col));
-                            },
-                            prefix)) {
+                    const auto element = [&](index_t row, index_t col) {
+                        return read(std::max(row, col), std::min(row, col));
+                    };
+                    auto rem = pair::bordered(i, j, ld, element, prefix);
+                    if (!rem && i != j) {
+                        rem = pair::combination(i, j, j, ld, scale, element,
+                                                at);
+                        if (!rem)
+                            rem = pair::combination(j, i, j, ld, scale, element,
+                                                    at);
+                    }
+                    if (rem) {
                         r = rem->scaled(scale(j));
                         if (i == j) {
                             // A ratio of consecutive principal minors gives

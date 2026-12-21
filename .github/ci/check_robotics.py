@@ -11,8 +11,8 @@ from pathlib import Path
 def workloads():
     for n in (6, 7):
         for batch in (1, 4):
-            cases = ("dense", "mixed") if batch == 4 else (
-                "dense", "diagonal", "cancellation", "range")
+            cases = ("dense", "coupled", "mixed") if batch == 4 else (
+                "dense", "diagonal", "cancellation", "range", "coupled")
             for rhs in ((3, n) if batch == 4 else (1, 3, n)):
                 for case in cases:
                     for policy in ("fast", "balanced", "accurate"):
@@ -37,7 +37,7 @@ def check(path, timing):
                      float(row["rejection_rate"]) == rejected / batch)
             if bad:
                 valid &= (key[5] == "fast" and
-                          key[4] in ("cancellation", "range", "mixed"))
+                          key[4] in ("cancellation", "range", "coupled", "mixed"))
                 if key[4] == "mixed":
                     valid &= bad <= 2  # Dense and diagonal must succeed.
             for label in ("max_relative_error", "max_zero_abs_error"):

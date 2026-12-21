@@ -115,6 +115,34 @@ TEST(compile_time, 3) {
 
 namespace {
 
+TEST(RandomEngine, SeedUsesTheEngineResultWidth) {
+    // An actual uint32_t result exercises narrowing on hosts whose
+    // mt19937::result_type (uint_fast32_t) can represent a full seed.
+    using Engine =
+        std::linear_congruential_engine<std::uint32_t, 48271, 0, 2147483647>;
+    constexpr md::random::seed_t low{42}, high{(std::uint64_t{1} << 32) + 42};
+    const auto values = [](auto seed) {
+        return md::random::rand<float, Engine>(16, std::nullopt, seed);
+    };
+    const auto integers = [](auto seed) {
+        return md::random::randint<int, Engine>(16, 0, 7, std::nullopt, seed);
+    };
+    const auto scaled = [](auto seed) {
+        return md::random::uniform<double, Engine>(16, -1., 1., std::nullopt,
+                                                   seed);
+    };
+    EXPECT_MD_EQ(values(high), values(low));
+    EXPECT_MD_NE(values(high), values(md::random::seed_t{43}));
+    EXPECT_MD_EQ(integers(high), integers(low));
+    EXPECT_MD_EQ(scaled(high), scaled(low));
+
+    std::mt19937_64 ref{high.value};
+    const auto wide =
+        md::random::rand<double, std::mt19937_64>(16, std::nullopt, high);
+    for (std::size_t i = 0; i < wide.size(); ++i)
+        EXPECT_EQ(wide(i), static_cast<double>(ref() >> 11) * 0x1p-53);
+}
+
 TEST(RandomEngine, Mt19937Uses32BitsPerDraw) {
     const auto seed = md::random::seed_t{42};
     const auto bits = md::random::randint<std::int32_t, std::mt19937>(

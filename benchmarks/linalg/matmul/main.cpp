@@ -44,9 +44,9 @@ template <std::size_t Rank> struct Target {
         auto out = md::empty<dtype>(shape);
 
         static_cast<void>(md::linalg::matmul(policy, in1, in2, out));
-        benchmarking::check_contraction(state, len ? out.size() / len : 0, len,
-                                        len, in1.data(), in2.data(),
-                                        out.data());
+        benchmarking::check_contraction<policy.accuracy>(
+            state, len ? out.size() / len : 0, len, len, in1.data(),
+            in2.data(), out.data());
         benchmark::ClobberMemory();
 
         for (auto _ : state) {

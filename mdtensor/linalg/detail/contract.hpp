@@ -691,6 +691,43 @@ template <class T, core::Accuracy A, bool protect, class Index>
     return static_cast<T>(sum);
 }
 
+// Bound the absolute sum *before* issuing speculative products. A finite
+// product can overflow a diagnostic sum or a SIMD lane even when the
+// final result is zero. Adding the unsigned magnitude keys gives an
+// upper bound on the sum of biased exponents (the significands can
+// carry once). Each product is then below 2^(max_exponent-2-bit_width(n)),
+// leaving two bits for rounding during accumulation and folding.
+template <core::detail::binary_float T>
+constexpr auto product_limit(std::size_t n) {
+    using L = std::numeric_limits<T>;
+    using U = core::detail::fp_uint<T>;
+    return U(3 * L::max_exponent - 5 - std::bit_width(n)) << (L::digits - 1);
+}
+
+template <class T, bool protect, class Index>
+bool product_at_risk(Index n, const auto &x, const auto &y) {
+    // A separate integer reduction keeps the ordinary arithmetic
+    // kernel vectorizable even when floating exceptions are observable.
+    const auto key = [](auto v) {
+        if constexpr (protect)
+            return core::detail::fp_magnitude(product_input<T>(v));
+        else
+            return core::detail::fp_magnitude(static_cast<T>(v));
+    };
+    const auto limit = product_limit<T>(n);
+    // A horizontal maximum costs more than scalar comparisons here.
+    if (n < 8) {
+        for (Index i = 0; i < n; ++i)
+            if (key(x(i)) + key(y(i)) >= limit)
+                return true;
+        return false;
+    }
+    core::detail::fp_uint<T> peak{};
+    for (Index i = 0; i < n; ++i)
+        peak = std::max(peak, key(x(i)) + key(y(i)));
+    return peak >= limit;
+}
+
 // The upper boundary binade covers half the range. With p significant
 // bits this is 2^p half-ulps of the largest finite value. Budget one
 // per product, one per lane addition and three for the final fold.
@@ -704,6 +741,24 @@ template <core::detail::binary_float T>
 
 template <class T, bool protect, core::Accuracy A, class Index>
 constexpr T policy_product(Index n, const auto &x, const auto &y) {
+    if constexpr (binary64_product<T> ||
+                  (A == core::Accuracy::FAST &&
+                   core::detail::binary_float<T> && std::same_as<T, float> &&
+                   binary64_product<double>)) {
+        // A widened binary32 product in BALANCED and ACCURATE has
+        // sufficient headroom for any addressable number of terms.
+        if (!std::is_constant_evaluated() &&
+            product_at_risk<T, protect>(n, x, y)) {
+            // Preserve native infinity and NaN semantics. Only use the
+            // exact accumulator directly for rows known to be finite.
+            for (Index i = 0; i < n; ++i) {
+                if (!core::is_finite_value(product_input<T>(x(i))) ||
+                    !core::is_finite_value(product_input<T>(y(i))))
+                    return contract_impl<T, protect>(n, x, y);
+            }
+            return retry_product<T>(n, x, y, T{});
+        }
+    }
     if constexpr (A != core::Accuracy::ACCURATE &&
                   core::detail::binary_float<T> && binary64_product<double> &&
                   (std::same_as<T, float> || std::same_as<T, double>)) {
