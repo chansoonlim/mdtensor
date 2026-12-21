@@ -39,3 +39,18 @@ mdtensor_cc_test(
     name = "lazy_add",
     srcs = ["lazy_add.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "expression_ir",
+    srcs = ["expression_ir.cpp"],
+)
+
+mdtensor_cc_test(
+    name = "expression_kernels",
+    srcs = ["expression_kernels.cpp"],
+)
+
+mdtensor_cc_test(
+    name = "optimized_add",
+    srcs = ["optimized_add.cpp"],
+)

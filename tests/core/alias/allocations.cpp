@@ -23,7 +23,7 @@
 #include "mdtensor/manipulation/flatten.hpp"
 #include "mdtensor/math/add.hpp"
 #include "mdtensor/tuning.hpp"
-#include "mdtensor/lazy_add.hpp"
+#include "mdtensor/optimized_add.hpp"
 #endif
 
 namespace md = mdtensor;
@@ -81,6 +81,34 @@ TEST(AliasCost, LazyAddReusesScratchAndDefersWork) {
     });
     EXPECT_EQ(out(0), 19);
     EXPECT_EQ(cost.calls, 0u);
+}
+
+TEST(AliasCost, ExpressionExecutesWithoutAdditionalStorage) {
+    using Route = md::tuning::ExpressionRoute;
+    md::tensor<float, md::dims<1>> a(127), b(127), c(127), out(127);
+    a(0) = 3;
+    b(0) = 5;
+    c(0) = 7;
+    const auto expr = md::lazy::add(md::lazy::add(a, b), c);
+    constexpr md::tuning::Environment env{123, 1};
+#ifdef MDTENSOR_USE_OPENMP
+    if (omp_get_max_threads() != 1 || omp_get_dynamic())
+        GTEST_SKIP() << "One-worker allocation check";
+#endif
+    for (auto route : {Route::direct, Route::prepared, Route::fused}) {
+        const md::tuning::ExpressionChoice choice{route, md::Backend::SIMD, 1};
+        auto plan = md::lazy::detail::trial_plan(env, choice, expr, out);
+        ASSERT_EQ(plan.choice(), choice);
+        EXPECT_EQ(plan.scratch_size(), route == Route::fused ? 0u : 127u);
+        auto actual = 0u;
+        const auto cost = measure([&] {
+            actual += plan.execute();
+            actual += plan.execute();
+        });
+        EXPECT_EQ(cost.calls, 0u);
+        EXPECT_EQ(actual, 2u);
+        EXPECT_EQ(out(0), 15);
+    }
 }
 
 TEST(AliasCost, TunedAndPreparedAddUsePreallocatedOutput) {

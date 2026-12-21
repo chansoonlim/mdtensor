@@ -33,3 +33,8 @@ mdtensor_benchmark(
     name = "lazy",
     srcs = ["lazy.cpp"],
 )
+
+mdtensor_benchmark(
+    name = "expression",
+    srcs = ["expression.cpp"],
+)

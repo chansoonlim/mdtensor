@@ -23,4 +23,5 @@
 #include "static_tuning.hpp"
 #include "add_schedule.hpp"
 #include "lazy_add.hpp"
+#include "optimized_add.hpp"
 #include "util/util.hpp"
