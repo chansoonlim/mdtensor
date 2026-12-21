@@ -53,6 +53,7 @@ fi
 # Compare the same numerical cases with and without relaxed arithmetic.
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
+    //tests/contracts:main //tests/stability:main
     //tests/creation/{arange,linspace}:main //tests/random/uniform:main
     //tests/linalg/{alias,cholesky,contracts,inv,solve,lu,norm}:main
     //tests/linalg/contracts:inputs //tests/math/{sin,nan_extrema}:main
@@ -106,7 +107,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     # Run the exception paths with ordinary FP semantics and an actual
     # OpenMP team too. Each test executable has its own Bazel process.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" -c opt \
-        "${parallel[@]}" //tests/creation/linspace:main \
+        "${parallel[@]}" //tests/contracts:main //tests/creation/linspace:main \
         //tests/math/{denormal,reduction_contract}:main
     test_fma 'tests/(creation/(arange|linspace)|linalg/(cholesky|lu))/main[.]cpp$' \
         //tests/creation/{arange,linspace}:main //tests/linalg/{cholesky,lu}:main
@@ -143,7 +144,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     bazelisk --output_user_root=/ci/bazel-root test "${args[@]}" \
-        -c opt "${parallel[@]}" \
+        -c opt "${parallel[@]}" //tests/contracts:main \
         //tests/core/{alias,elementwise}:main \
         //tests/linalg/{alias,dot,matmul,norm}:main \
         //tests/logic/{all,any,boolean_reduction}:main \

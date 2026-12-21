@@ -19,6 +19,7 @@ cc_library(
     hdrs = [
         "cmath.hpp",
         "combinations.hpp",
+        "contracts.hpp",
         "gtest.hpp",
         "property.hpp",
     ],

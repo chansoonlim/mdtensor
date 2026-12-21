@@ -4,7 +4,7 @@ These instructions apply throughout the repository. mdtensor is a header-only C+
 
 ## Development principles
 
-Lower numbers indicate higher design priority. Every optimization must preserve mathematical correctness and the meaning of existing calls.
+Lower numbers indicate higher design priority. Preserve the mathematical operation and the meaning of existing calls. For robotics workloads, prefer lower latency over extra precision once the required error bounds are met. Measure the cost of precision retries on ordinary and extreme inputs separately. If a faster algorithm needs a looser accuracy contract, make that choice explicit to callers and test both policies before exposing it.
 
 1. **Compile-time optimization** — Use C++ static types, shape information known at compile time, and constant evaluation to improve performance.
 2. **Hardware acceleration** — Make full use of SIMD and other forms of hardware acceleration, along with parallel execution across multiple cores and processes.
@@ -138,13 +138,20 @@ Use [the shared test helpers](tests/common/gtest.hpp) with GoogleTest. Use `stat
 
 Use [for_each_output](tests/common/combinations.hpp) for the same case with omitted output, bare storage, `noalias` and `always_copy`. Reset observed inputs and destination sentinels in each invocation. Cross these variants with stable, changing and throwing reads. Add compile-time shape checks and include a strided or broadcast case where it affects dispatch. See [ProductInputs](tests/linalg/contracts/inputs.cpp). For x86 floating-point cases use `md_test::for_each_denormal_mode`. For OpenMP additionally test [mixed worker modes](tests/math/reduction_contract/regions.cpp) at 131071 and 131072 elements. The test wrapper restores each worker’s own settings.
 
+Register masked binary operations with [the typed contracts](tests/common/contracts.hpp) in [tests/contracts](tests/contracts/main.cpp). Supply a public call adapter, an independent scalar reference and explicit input and result types. Cross masks, broadcasting, backends and valid output policies. Test shifted overlap without promising disjoint storage. Keep the reference valid for the selected input domain. Test mathematical properties and error budgets instead of preserving historical failures or requiring incidental bits of a particular algorithm.
+
 For `solve` and `inv`, test individual headers in [solve/header.cpp](tests/linalg/solve/header.cpp) and [inv/header.cpp](tests/linalg/inv/header.cpp). Sharing a scalar helper must not expose a new public overload to existing callers. Preserve static evaluation at orders 14, 20, 24 and 36 with the default GCC operation limit. Include near-midpoint cases that still require exact elimination. For linear systems, permute equations and variables, scale a row and its RHS together, and add independent blocks. Compare against analytic solutions and include connected controls. Use [the isolated retry tests](tests/linalg/solve/retries.cpp) to count integer residuals, corrections and prime eliminations separately. Keep `MDTENSOR_TEST_SOLVE_COUNT` confined to this single translation unit. Use benchmarks for timings.
+
+Normal inputs can still produce subnormal intermediates. In binary64 solves classify each equilibrated RHS before substitution. Use extra exponent range only when needed. Without it, keep binary lifts and downward shifts local to the dependent rows. Preserve small terms across cancellation in mixed columns. Leave ordinary solves free of reference calculations and test-only dependencies. See [the mode tests](tests/stability/main.cpp).
+
+Run `bash tests/stability/run.sh /path/to/mdspan/include 20000 317` to replay a sample count and seed. [The reference](tests/stability/reference.hpp) runs in a separate translation unit without relaxed arithmetic or LTO. For well-conditioned dyadic systems it checks known solutions, componentwise backward errors and both inverse products in rescaled units. Treat nonfinite successes and unexpected rejections as failures. The test tolerances apply only to this domain. On x86-64 the runner exercises all four DAZ/FTZ combinations and, where supported, emulates binary64 long double in the kernel only. The NumPy job varies the seed and runs a larger sample on weekly and manual runs.
 
 Run commands from the repository root. Use `bazelisk` in place of `bazel` in the [development container](.devcontainer/dockerfile). Replace the example targets with those for the operation you changed.
 
 ```sh
 bazel test //tests/math/add:main //tests/math/sum:main
 bazel test //tests/linalg/solve:all //tests/linalg/inv:main
+bazel test //tests/contracts:main //tests/stability:main
 bazel test -c opt //tests/math/sum:main
 bazel run -c opt //benchmarks/math/add:main
 ```

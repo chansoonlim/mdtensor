@@ -16,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "../../core/base/checked_cast.hpp"
 #include "../../core/base/floating.hpp"
@@ -139,6 +140,59 @@ substitute(const auto &lu, auto &rows) {
         const index_t i = k - 1;
         update(i, k, n);
         rows(i).value = rhs_precision<WideRhs>(rows(i).value / lu(i, i));
+    }
+    return lost;
+}
+
+// A mixed column may have no common binary lift. Accumulate the
+// triangular updates in integer limbs before rounding (DAZ / FTZ may
+// discard the stored operands themselves). Preserve the pivot quotient.
+template <core::detail::binary_float T>
+[[nodiscard]] constexpr T mixed_divide(T x, T d) {
+    if (!std::is_constant_evaluated() &&
+        core::detail::tiny_ratio_possible(x, d))
+        return core::detail::tiny_ratio(x, d);
+    return x / d;
+}
+
+constexpr bool substitute_mixed(const auto &lu, auto &rows, const auto &marks) {
+    using index_t = typename std::remove_cvref_t<decltype(lu)>::index_type;
+    const auto n = lu.extent(0);
+    bool lost = false;
+    const auto update = [&](index_t i, index_t first, index_t last) {
+        if (first == last)
+            return;
+        const auto len = static_cast<std::size_t>(last - first);
+        // Dependencies can carry a larger lift than the current row.
+        // Apply D*LU*inv(D) only on crossing edges. Shift the larger
+        // factor to avoid underflow of an otherwise significant term.
+        const auto operands = [&](index_t j) {
+            double a = -lu(i, j), b = rows(j).value;
+            if (a != 0 && marks(i).bound != marks(j).bound) {
+                auto &large = magnitude(a) > magnitude(b) ? a : b;
+                large *= marks(i).bound / marks(j).bound;
+            }
+            return std::pair{a, b};
+        };
+        const auto previous = rows(i).value;
+        rows(i).value = retry_product<double>(
+            len + 1,
+            [&](auto j) {
+                return j == len ? previous : operands(first + j).first;
+            },
+            [&](auto j) {
+                return j == len ? 1. : operands(first + j).second;
+            },
+            std::numeric_limits<double>::quiet_NaN());
+        lost |= core::detail::truth(previous) &&
+                !core::detail::truth(rows(i).value);
+    };
+    for (index_t i = 0; i < n; ++i)
+        update(i, 0, i);
+    for (index_t k = n; k > 0; --k) {
+        const index_t i = k - 1;
+        update(i, k, n);
+        rows(i).value = mixed_divide(rows(i).value, lu(i, i));
     }
     return lost;
 }
@@ -2097,7 +2151,9 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             bool changed = false;
             for (index_t j = 0; j < n; ++j) {
                 auto &t = trial(j);
-                const auto v = t.bound + t.value;
+                // Refinement can add zero to a subnormal trial on
+                // platforms with binary64 long double.
+                const auto v = core::detail::fp_sum(t.bound, t.value);
                 if (!core::is_finite_value(v) ||
                     magnitude(v) > std::numeric_limits<Calc>::max())
                     return;
@@ -2306,62 +2362,89 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             }
             if constexpr (std::same_as<work_t, Calc> &&
                           std::same_as<Calc, double>) {
-                const auto scale = rows(i).scale;
-                small_rhs |=
-                    b != 0 && scale > 1 && magnitude(b) < limits::min() * scale;
-                if constexpr (!can_widen) {
-                    // Cancellation or division can still push a normal
-                    // entry below min() during substitution.
+                if (!small_rhs && b != 0) {
+                    // A normal equilibrated RHS can still lose a product,
+                    // difference or quotient in substitution. Detect this
+                    // before choosing between widening and a binary lift.
+                    const auto scale = rows(i).scale;
                     constexpr auto low = limits::min() * 0x1p64;
-                    small_rhs |= b != 0 &&
-                                 magnitude(b) <= low * std::max(1., scale) &&
-                                 core::detail::protect_subnormals();
+                    small_rhs =
+                        (scale > 1 && magnitude(b) < limits::min() * scale) ||
+                        (magnitude(b) <= low * std::max(1., scale) &&
+                         (!can_widen || core::detail::protect_subnormals()));
                 }
             }
         }
-        // Without a wider exponent format, scale only connected LU
-        // blocks. Reuse the correction workspace as a three-state mark
-        // (independent, pending, scaled) until substitution is complete.
+        // Without a wider exponent range, one RHS can require both a
+        // downward shift and a lift in disconnected LU blocks. Propagate
+        // each constraint through the block before changing any values.
         constexpr bool local = !can_widen && std::same_as<work_t, Calc>;
+        bool lift_all = false, lift_blocks = false;
         if constexpr (local) {
-            if (down != 1) {
+            // A negative mark is pending. Reuse correction storage until
+            // substitution has restored the original units.
+            const auto spread = [&](work_t from, work_t to, bool directed) {
                 auto &marks = workspace();
-                for (index_t i = 0; i < n; ++i) {
-                    marks(i).bound = needs_scale(i) ? -1 : 1;
-                }
                 for (;;) {
                     index_t i = 0;
-                    while (i < n && marks(i).bound >= 0) {
+                    while (i < n && marks(i).bound >= 0)
                         ++i;
-                    }
-                    if (i == n) {
+                    if (i == n)
                         break;
-                    }
-                    marks(i).bound = down;
+                    marks(i).bound = to;
                     for (index_t j = 0; j < n; ++j) {
-                        if (marks(j).bound == 1 &&
-                            (lu(i, j) != 0 || lu(j, i) != 0)) {
+                        if (marks(j).bound == from &&
+                            (lu(j, i) != 0 || (!directed && lu(i, j) != 0)))
                             marks(j).bound = -1;
+                    }
+                }
+            };
+            if (down != 1) {
+                auto &marks = workspace();
+                for (index_t i = 0; i < n; ++i)
+                    marks(i).bound = needs_scale(i) ? -1 : 1;
+                // In mixed columns a large dependent must not shrink
+                // the tiny inputs it consumes. Scale downstream only.
+                spread(1, down, small_rhs);
+                if constexpr (binary64) {
+                    if (small_rhs) {
+                        // A connected block with both extreme scales cannot
+                        // use a common downshift. Try its original units.
+                        for (index_t i = 0; i < n; ++i) {
+                            const auto v = magnitude(rows(i).value);
+                            if (marks(i).bound == down && v != 0 &&
+                                v < (limits::min() / down) * rows(i).scale)
+                                marks(i).bound = -1;
                         }
+                        spread(down, 1, false);
                     }
                 }
             }
-        }
-        // With no wider exponent range, a tiny column can lose every
-        // bit before substitution. Lift it by an exact power of two if
-        // both the raw and equilibrated entries are bounded by one.
-        work_t restore = 1;
-        if constexpr (local && std::same_as<Calc, double>) {
-            if (small_rhs && down == 1) {
-                bool bounded = true;
-                for (index_t i = 0; i < n; ++i) {
-                    bounded &= magnitude(rows(i).value) <=
-                               std::min(work_t{1}, rows(i).scale);
-                }
-                if (bounded) {
-                    for (index_t i = 0; i < n; ++i)
-                        rows(i).value *= 0x1p64;
-                    restore = 0x1p-64;
+            if constexpr (binary64) {
+                if (small_rhs) {
+                    // Keep the equilibrated entries bounded by one.
+                    // Raw entries above one can still be lifted safely
+                    // when the row divisor is large enough.
+                    const auto bounded = [&](index_t i) {
+                        return magnitude(rows(i).value) <=
+                               std::min(limits::max() * 0x1p-64, rows(i).scale);
+                    };
+                    lift_all = down == 1;
+                    for (index_t i = 0; i < n && lift_all; ++i)
+                        lift_all = bounded(i);
+                    if (!lift_all) {
+                        auto &marks = workspace();
+                        for (index_t i = 0; i < n; ++i) {
+                            if (down == 1 || marks(i).bound == 1)
+                                marks(i).bound = bounded(i) ? 0x1p64 : -1;
+                        }
+                        spread(0x1p64, 1, true);
+                        lift_blocks = true;
+                    }
+                    for (index_t i = 0; i < n; ++i) {
+                        if (lift_all || workspace()(i).bound > 1)
+                            rows(i).value *= 0x1p64;
+                    }
                 }
             }
         }
@@ -2370,7 +2453,8 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             const auto factor_for = [&](index_t i) -> T {
                 if constexpr (local) {
                     if (factor != 1) {
-                        return static_cast<T>(workspace()(i).bound);
+                        const auto shift = static_cast<T>(workspace()(i).bound);
+                        return std::min(T{1}, shift);
                     }
                 }
                 return factor;
@@ -2382,6 +2466,12 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                 if (scale < 1 && magnitude(b) * shrink >
                                      std::numeric_limits<T>::max() * scale) {
                     return false;
+                }
+                if constexpr (local && binary64 && !wide_rhs) {
+                    if (lift_blocks && shrink == 1) {
+                        values(i).value = mixed_divide(b, scale);
+                        continue;
+                    }
                 }
                 values(i).value =
                     rhs_precision<wide_rhs>(scaled_rhs(b, scale, shrink));
@@ -2399,7 +2489,14 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
                 binary64_product<double> &&
                 (std::same_as<Calc, double> || std::same_as<Calc, float>);
             constexpr bool watch = check && std::same_as<Calc, double>;
-            bool lost = substitute<wide_rhs, watch>(lu, values);
+            bool lost = [&] {
+                if constexpr (local && binary64 && !wide_rhs) {
+                    if (lift_blocks) {
+                        return substitute_mixed(lu, values, workspace());
+                    }
+                }
+                return substitute<wide_rhs, watch>(lu, values);
+            }();
             const bool mixed_rhs = smallest <= float_roundoff * largest;
             bool mixed = mixed_rows != 0 || mixed_rhs;
             if constexpr (check && std::same_as<Calc, float> && !wide_rhs) {
@@ -2415,10 +2512,8 @@ try_solve_columns(const A &matrix, const X &x, const auto &right,
             for (index_t i = 0; i < n; ++i) {
                 auto v = values(i).value;
                 if constexpr (local && binary64 && !wide_rhs) {
-                    if (restore != 1)
+                    if (lift_all || (lift_blocks && workspace()(i).bound > 1))
                         v = core::detail::scale_down_64(v);
-                } else {
-                    v *= restore;
                 }
                 const T shrink = factor_for(i);
                 if (!core::is_finite_value(v))

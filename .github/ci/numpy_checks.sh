@@ -16,3 +16,12 @@ for mode in standard relaxed; do
     OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OPENBLAS_NUM_THREADS=1 \
         python3 .github/ci/numpy_checks.py "$tmp/kernels.so" "$@"
 done
+
+# Check known solutions independently of both NumPy and the tested kernel.
+# The printed seed allows replay even when a scheduled job changes it.
+cases=512
+case ${GITHUB_EVENT_NAME:-} in
+    schedule|workflow_dispatch) cases=20000 ;;
+esac
+seed=$(( ${GITHUB_RUN_ID:-317} % 4294967296 ))
+bash tests/stability/run.sh "$include" "$cases" "$seed"

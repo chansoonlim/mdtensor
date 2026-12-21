@@ -1,0 +1,3 @@
+load("//:macro.bzl", "mdtensor_cc_test")
+
+mdtensor_cc_test()
