@@ -21,28 +21,18 @@
 #include <utility>
 
 #include "../base/base.hpp"
+#include "../broadcast/layout_broadcast.hpp"
 
 namespace mdtensor::core::detail {
 
-// A contiguous range along the innermost axis can yield a padded submdspan.
-template <typename Layout> inline constexpr bool is_padded_layout_v = false;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_left_padded<P>> = true;
-
-template <std::size_t P>
-inline constexpr bool is_padded_layout_v<stdex::layout_right_padded<P>> = true;
-
-// Only standard strided layouts with ordinary accessors permit reasoning
+// Only known strided layouts with ordinary accessors permit reasoning
 // about the addresses from the data handle alone.
 template <typename View>
 concept direct_view =
+    !std::is_volatile_v<typename View::element_type> &&
     std::same_as<typename View::accessor_type,
                  stdex::default_accessor<typename View::element_type>> &&
-    (std::same_as<typename View::layout_type, stdex::layout_right> ||
-     std::same_as<typename View::layout_type, stdex::layout_left> ||
-     std::same_as<typename View::layout_type, stdex::layout_stride> ||
-     is_padded_layout_v<typename View::layout_type>);
+    zero_origin_layout<typename View::layout_type>;
 
 enum class overlap_status { disjoint, overlap, unknown };
 
@@ -191,28 +181,37 @@ constexpr void snapshot_element(const Src &src, T &dst) {
             return;
         }
     }
-    dst = src;
+    dst = declared_value<T>(src);
 }
 
 // Use real T storage, including for mdspan<bool> (vector<bool> has no data()).
 // Keep small fixed-size temporaries local without placing large views on the
 // stack. The callback finishes, including any OpenMP work, before release.
-template <typename T, extents_c E>
-constexpr void with_snapshot_storage(const E &exts, auto &&run) {
+template <typename T, bool Partial = false, extents_c E>
+constexpr auto with_snapshot_storage(const E &exts, auto &&run) {
     constexpr std::size_t stack_bytes = 4096;
     constexpr auto local_size = E::rank_dynamic() == 0 ? extents_size(E{}) : 0;
-    if constexpr (local_size > 0 && local_size <= stack_bytes / sizeof(T)) {
+    // Include statically empty inputs. Instantiating new T[0] can trip
+    // -Walloc-size even when dispatch skips an empty result at runtime.
+    if constexpr (E::rank_dynamic() == 0 &&
+                  local_size <= stack_bytes / sizeof(T)) {
         std::array<T, local_size> buffer;
-        run(buffer.data());
+        // A masked accessor snapshot can leave holes. Initialize only
+        // those stack buffers, never reading a skipped source element.
+        if constexpr (Partial)
+            buffer.fill(T{});
+        return run(buffer.data());
     } else {
         const auto size = extents_size(exts);
         if (std::is_constant_evaluated()) {
             // unique_ptr is not constexpr until C++23.
-            auto *buffer = new T[size];
-            run(buffer);
-            delete[] buffer;
+            struct storage {
+                T *data;
+                constexpr ~storage() { delete[] data; }
+            } buffer{new T[size]};
+            return run(buffer.data);
         } else {
-            run(std::make_unique_for_overwrite<T[]>(size).get());
+            return run(std::make_unique_for_overwrite<T[]>(size).get());
         }
     }
 }

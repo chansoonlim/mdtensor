@@ -35,9 +35,25 @@ bitwise_xor_ufunc(const core::integral_c auto &in1,
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t,
+template <core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+bitwise_xor(P, const core::integral_tensor_c auto &in1,
+            const core::integral_tensor_c auto &in2,
+            out_t &&out = out_t{std::nullopt},
+            const where_t &where = std::nullopt)
+    requires core::integral_c<
+                 core::calc_type_t<void, decltype(in1), decltype(in2)>> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<void, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        [](auto &&...elems) { ufunc::bitwise_xor_ufunc<calc_t>(elems...); },
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 bitwise_xor(const core::integral_tensor_c auto &in1,
@@ -49,10 +65,8 @@ bitwise_xor(const core::integral_tensor_c auto &in1,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
 {
-    using calc_t = core::calc_type_t<void, decltype(in1), decltype(in2)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::bitwise_xor_ufunc<calc_t>(elems...); },
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::bitwise_xor(exec::default_policy, in1, in2,
+                                 std::forward<out_t>(out), where);
 }
 
 namespace operators {

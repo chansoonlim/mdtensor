@@ -13,8 +13,8 @@
 #include "mdtensor.hpp"
 #else
 #include "mdtensor/core/core.hpp"
-#include "mdtensor/creation/full.hpp"
-#include "mdtensor/creation/zeros.hpp"
+#include "mdtensor/creation/creation.hpp"
+#include "mdtensor/util/fill.hpp"
 #include "mdtensor/util/to_string.hpp"
 #endif
 
@@ -119,4 +119,79 @@ TEST(FullDtype, CastsToRequestedTypeBeforeWiderOutput) {
     static_cast<void>(md::full<float>(out.extents(), 16777217., out));
     EXPECT_EQ(out(0), 16777216.);
     EXPECT_EQ(out(1), 16777216.);
+}
+
+namespace {
+struct CountedValue {
+    using element_type = const int;
+    using reference = int;
+    using data_handle_type = const int *;
+    using offset_policy = CountedValue;
+    int *reads;
+    int access(data_handle_type p, std::size_t i) const {
+        ++*reads;
+        return p[i];
+    }
+    auto offset(data_handle_type p, std::size_t i) const { return p + i; }
+};
+} // namespace
+
+TEST(FullShape, SourceSingletonsAndValidationBeforeAccess) {
+    // NumPy 2.3.5 full((3,), [[1,2,3]]) gives [1,2,3].
+    int data[]{1, 2, 3, 4};
+    const md::mdspan<const int, md::dims<2>> row(data, 1, 3);
+    const md::mdspan<int, md::dims<1>> out(data + 1, 3);
+    static_cast<void>(md::full(3, row, out));
+    EXPECT_EQ(data[1], 1);
+    EXPECT_EQ(data[2], 2);
+    EXPECT_EQ(data[3], 3);
+
+    using E = md::dims<1>;
+    using L = md::core::stdex::layout_right;
+    using View = md::mdspan<const int, E, L, CountedValue>;
+    int reads = 0;
+    const View two(data, L::mapping<E>(E{2}), CountedValue{&reads});
+    const View one(data, L::mapping<E>(E{1}), CountedValue{&reads});
+    EXPECT_THROW(static_cast<void>(md::full(3, two, out)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(md::full(3, two)), std::invalid_argument);
+    const md::mdspan<int, E> empty(data, 0);
+    static_cast<void>(md::full(0, one, empty));
+    EXPECT_EQ(reads, 0);
+}
+
+namespace {
+template <class T>
+concept FullShapeArg = requires(T t) { md::full(md::exec::fast, t, 1); };
+template <class T>
+concept FillTarget = requires(T &t) { md::fill(md::exec::native, t, 1); };
+template <class T>
+concept CopyDtype = requires { md::copy<T>(md::exec::balanced, 1); };
+static_assert(FullShapeArg<unsigned> && !FullShapeArg<md::Policy<>>);
+static_assert(FillTarget<int> && !FillTarget<md::Policy<>>);
+static_assert(CopyDtype<double> && !CopyDtype<md::Policy<>>);
+} // namespace
+
+TEST(CreationPolicy, KeepStaticShapeAndTaggedDestinations) {
+    constexpr auto run = [](auto policy) {
+        using E = md::extents<std::size_t, 3>;
+        constexpr auto row = md::linspace<3, 0, int>(policy, 1, 3);
+        static_assert(std::same_as<decltype(row), const md::tensor<int, E>>);
+        auto out = md::zeros_like(policy, row);
+        static_cast<void>(md::full(policy, E{}, row, md::noalias(out)));
+        if (out(0) != 1 || out(2) != 3)
+            return false;
+        static_cast<void>(
+            md::full_like(policy, row, out(1), md::always_copy(out)));
+        if (out(0) != 2 || out(2) != 2)
+            return false;
+        const auto copy = md::copy<double>(policy, out);
+        md::fill(policy, md::noalias(out), 0);
+        return copy(1) == 2. && out(1) == 0 &&
+               md::ones_like(policy, out)(0) == 1 &&
+               md::eye<3, int>(policy, -1)(1, 0) == 1;
+    };
+    static_assert(run(md::exec::fast));
+    EXPECT_TRUE(run(md::exec::balanced.on<md::Backend::NATIVE>()));
+    EXPECT_TRUE(run(md::exec::accurate));
 }

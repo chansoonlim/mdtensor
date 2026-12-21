@@ -9,123 +9,46 @@
 
 #pragma once
 
-#include "../creation/empty_like.hpp"
-#include "../manipulation/copyto.hpp"
+#include <utility>
 
-#include "detail/factorization.hpp"
-#include "lu.hpp"
+#include "detail/solve.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::floating_c calc_t>
+template <core::floating_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr bool solve_ufunc(auto &&a, auto &&b, auto &&x) {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
     const auto x_mds = core::to_output_mdspan(std::forward<decltype(x)>(x));
 
-    // The algorithm updates its output in place. A wider user buffer
-    // must not silently change the precision of those intermediate steps.
-    if constexpr (!std::same_as<calc_t, typename decltype(x_mds)::value_type>) {
-        auto tmp = empty_like<calc_t>(x_mds);
-
-        if (!solve_ufunc<calc_t>(a_mds, b_mds, tmp)) {
-            return false;
+    return detail::solve_columns<calc_t, decltype(b_mds)::static_extent(0),
+                                 accuracy>(a_mds, x_mds, [&](auto i, auto col) {
+        if constexpr (decltype(b_mds)::rank() == 1) {
+            return b_mds(i);
+        } else {
+            return b_mds(i, col);
         }
-
-        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(x_mds,
-                                                                       tmp);
-
-        return true;
-    }
-
-    using index_t = typename decltype(a_mds)::index_type;
-
-    const index_t n = a_mds.extent(0);
-
-    // LU decomposition of A
-    const auto [p_indices, l, u] = lu_p_indices<calc_t>(a_mds);
-
-    // Check the diagonal once, before substitution for any right-hand side.
-    const auto tolerance = detail::pivot_tolerance<calc_t>(a_mds);
-    for (index_t idx = 0; idx < n; idx++) {
-        if (!detail::usable_pivot(u(idx, idx), tolerance)) {
-            return false;
-        }
-    }
-
-    if constexpr (decltype(b_mds)::rank() == 1) {
-        // initialize out
-        for (index_t idx = 0; idx < n; idx++) {
-            x_mds(p_indices(idx)) = b_mds(idx);
-        }
-
-        // forward substitution
-        for (index_t idx = 0; idx < n; idx++) {
-            for (index_t jdx = 0; jdx < idx; jdx++) {
-                x_mds(idx) -= l(idx, jdx) * x_mds(jdx);
-            }
-        }
-
-        // backward substitution
-        for (index_t i = n; i > 0; i--) {
-            const index_t idx = i - 1;
-
-            for (index_t jdx = i; jdx < n; jdx++) {
-                x_mds(idx) -= u(idx, jdx) * x_mds(jdx);
-            }
-
-            x_mds(idx) /= u(idx, idx);
-        }
-
-    } else {
-        const index_t nrhs = b_mds.extent(1);
-
-        assert(x_mds.extent(1) == nrhs);
-
-        for (index_t rhs = 0; rhs < nrhs; rhs++) {
-            // initialize out
-            for (index_t idx = 0; idx < n; idx++) {
-                x_mds(p_indices(idx), rhs) = b_mds(idx, rhs);
-            }
-
-            // forward substitution
-            for (index_t idx = 0; idx < n; idx++) {
-                for (index_t jdx = 0; jdx < idx; jdx++) {
-                    x_mds(idx, rhs) -= l(idx, jdx) * x_mds(jdx, rhs);
-                }
-            }
-
-            // backward substitution
-            for (index_t i = n; i > 0; i--) {
-                const index_t idx = i - 1;
-
-                for (index_t jdx = i; jdx < n; jdx++) {
-                    x_mds(idx, rhs) -= u(idx, jdx) * x_mds(jdx, rhs);
-                }
-
-                x_mds(idx, rhs) /= u(idx, idx);
-            }
-        }
-    }
-
-    return true;
+    });
 }
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
-                                   out_t &&out = out_t{std::nullopt}) {
+[[nodiscard]] constexpr auto solve(P, auto &&a, auto &&b,
+                                   out_t &&out = out_t{std::nullopt})
+    requires detail::solve_call_c<dtype, decltype(a), decltype(b), out_t>
+{
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
+    detail::check_square(a_mds, b_mds);
 
     using calc_t =
         detail::factorization_type_t<dtype, decltype(a_mds), decltype(b_mds)>;
 
-    constexpr std::size_t rhs_rank = decltype(b_mds)::rank() == 1 ? 1 : 2;
+    constexpr auto rhs_rank = detail::rhs_rank_v<decltype(b_mds)>;
 
     auto out_md = core::resolve_broadcasted_output<calc_t>(
         core::forward_output<out_t>(out), std::index_sequence<2, rhs_rank>{},
@@ -136,17 +59,40 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
         std::index_sequence<2, rhs_rank>{}, core::extents<std::uint8_t>{},
         a_mds, b_mds);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
-        [](auto &&a, auto &&b, auto &&o, auto &&valid) {
-            valid = ufunc::solve_ufunc<calc_t>(std::forward<decltype(a)>(a),
-                                               std::forward<decltype(b)>(b),
-                                               std::forward<decltype(o)>(o));
-        },
-        std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
-        std::integer_sequence<bool, true, true, false, false>{}, a_mds, b_mds,
-        out_md, core::detail::scratch_output{valid});
+    constexpr auto policy = core::alias_mode_v<out_t>;
+    const auto run = [&](const auto &lhs, const auto &rhs) {
+        core::batch<P::backend, policy>(
+            [](auto &&a, auto &&b, auto &&o, auto &&valid) {
+                valid = ufunc::solve_ufunc<calc_t, P::accuracy>(
+                    std::forward<decltype(a)>(a), std::forward<decltype(b)>(b),
+                    std::forward<decltype(o)>(o));
+            },
+            std::index_sequence<2, rhs_rank, rhs_rank, 0>{},
+            std::integer_sequence<bool, true, true, false, false>{}, lhs, rhs,
+            out_md, core::detail::scratch_output{valid});
+    };
 
-    return std::pair{out_md, valid};
+    // Reuse the same values for pivots, residuals and precision retries.
+    // AUTO and ALWAYS_COPY already stage non-direct inputs. A broadcast
+    // with no systems must not read even a singleton operand.
+    if (!core::to_mdspan(valid).empty()) {
+        if constexpr (policy == core::AliasMode::NO_ALIAS)
+            core::detail::with_stable_inputs(a_mds, b_mds, run);
+        else
+            run(a_mds, b_mds);
+    }
+
+    return std::pair{std::move(out_md), std::move(valid)};
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto solve(auto &&a, auto &&b,
+                                   out_t &&out = out_t{std::nullopt})
+    requires detail::solve_call_c<dtype, decltype(a), decltype(b), out_t>
+{
+    return mdtensor::linalg::solve<dtype>(
+        exec::default_policy, std::forward<decltype(a)>(a),
+        std::forward<decltype(b)>(b), std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

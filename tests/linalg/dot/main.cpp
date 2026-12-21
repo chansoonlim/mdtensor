@@ -10,6 +10,7 @@
 #include "tests/common/gtest.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -47,6 +48,21 @@ TEST(Dot, ScalarOutputCannotExpandTheOperand) {
     EXPECT_THROW(static_cast<void>(md::dot(row, 2, out)),
                  std::invalid_argument);
     EXPECT_MD_EQ(out, 9);
+}
+
+TEST(Dot, BooleanConversionUsesStoredMagnitude) {
+    md_test::for_each_denormal_mode([] {
+        const auto check = []<class T>() {
+            volatile T tiny = std::numeric_limits<T>::denorm_min();
+            const md::tensor<T, Shape<1>> a{{tiny}}, b{{1}};
+            EXPECT_TRUE(md::dot<bool>(T(tiny), T{1}));
+            EXPECT_TRUE(md::dot<bool>(a, b));
+            EXPECT_TRUE(md::dot<bool>(b, a));
+            EXPECT_TRUE(md::dot<bool>(a, T{1})(0));
+        };
+        check.template operator()<float>();
+        check.template operator()<double>();
+    });
 }
 
 TEST(Dot, VectorsReturnAScalar) {
@@ -164,7 +180,8 @@ TEST(Dot, ScalarCanAliasItsDestination) {
 TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
     const auto check = []<md::Backend backend>() {
         md::tensor<double, Shape<2, 2>> a{{1., 2., 3., 4.}};
-        const auto result = md::dot<void, backend>(a, a, md::always_copy(a));
+        constexpr auto exec = md::exec::accurate.on<backend>();
+        const auto result = md::dot(exec, a, a, md::always_copy(a));
         EXPECT_EQ(result.data_handle(), a.data());
         const md::tensor<double, Shape<2, 2>> expected{{7., 10., 15., 22.}};
         EXPECT_MD_EQ(a, expected);
@@ -173,6 +190,50 @@ TEST(Dot, FloatingPointBackendsAndAliasedOutput) {
 #ifdef MDTENSOR_USE_OPENMP
     check.template operator()<md::Backend::OPENMP>();
 #endif
+}
+
+struct OneRead {
+    using element_type = const double;
+    using reference = double;
+    using data_handle_type = const double *;
+    using offset_policy = OneRead;
+    int *reads;
+    double access(const double *p, std::size_t i) const {
+        if (++*reads > 1)
+            throw std::runtime_error("repeated dot read");
+        return p[i];
+    }
+    data_handle_type offset(const double *p, std::size_t i) const {
+        return p + i;
+    }
+};
+
+TEST(Dot, ValidateShapesBeforeReadingAndUseCheckedValues) {
+    int reads = 0;
+    double value = 2.5;
+    const auto make = [&]<class E>(E e) {
+        using V =
+            md::mdspan<const double, E, md::core::stdex::layout_right, OneRead>;
+        return V(&value, typename V::mapping_type(e), OneRead{&reads});
+    };
+    const auto scalar = make(Shape<>{});
+    const auto row = make(Shape<1>{});
+    const auto empty = md::zeros<double>(0);
+    EXPECT_EQ(md::dot<int>(empty, scalar).size(), 0u);
+    EXPECT_EQ(md::dot(scalar, empty).size(), 0u);
+    EXPECT_THROW((void)md::dot<int>(row, empty), std::invalid_argument);
+    EXPECT_EQ(reads, 0);
+    const md::tensor<double, Shape<1>> unit{{3.5}};
+    EXPECT_EQ(md::dot<int>(row, unit), 6);
+    EXPECT_EQ(reads, 1);
+    reads = 0;
+    EXPECT_EQ(md::dot<int>(unit, scalar)(0), 6);
+    EXPECT_EQ(reads, 1);
+    reads = 0;
+    value = std::numeric_limits<double>::infinity();
+    int out = 19;
+    EXPECT_THROW((void)md::dot<int>(row, unit, out), std::invalid_argument);
+    EXPECT_EQ(out, 19);
 }
 
 TEST(Dot, InvalidShapesLeaveOutputUntouched) {

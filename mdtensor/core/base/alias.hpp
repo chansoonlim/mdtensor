@@ -30,6 +30,20 @@ template <AliasMode Mode, mdspan_c View> struct alias_output {
 
     [[nodiscard]] constexpr View to_mdspan() const { return view; }
 
+    [[nodiscard]] friend constexpr View to_mdspan(const alias_output &out) {
+        return out.view;
+    }
+    [[nodiscard]] friend constexpr auto
+    to_const_mdspan(const alias_output &out) {
+        return core::to_const_mdspan(out.view);
+    }
+    [[nodiscard]] friend constexpr View
+    to_output_mdspan(const alias_output &out)
+        requires writable_reference_c<View>
+    {
+        return out.view;
+    }
+
     template <arithmetic_tensor_c Src>
     constexpr View operator=(const Src &src) const;
 
@@ -37,6 +51,10 @@ template <AliasMode Mode, mdspan_c View> struct alias_output {
 };
 
 namespace detail {
+
+// An alias tag stores only a view of a previously validated destination.
+template <AliasMode Mode, mdspan_c View>
+inline constexpr bool borrowed_wrapper<alias_output<Mode, View>> = true;
 
 template <typename T> struct output_policy {
     static constexpr bool tagged = false;
@@ -53,6 +71,19 @@ struct output_policy<alias_output<Mode, View>> {
 
 template <typename T>
 concept alias_output_c = detail::output_policy<std::remove_cvref_t<T>>::tagged;
+
+namespace detail {
+
+// Shape-only and view operations also accept non-arithmetic elements. Keep
+// those types and adapters, but never interpret a selector as scalar data
+// or silently strip an output policy. Explicit view extraction is separate.
+template <class T>
+concept data_operand = view_source<T> && !alias_output_c<T>;
+
+template <class T>
+concept borrowed_input = borrowed_source<T> && data_operand<T>;
+
+} // namespace detail
 
 template <AliasMode Mode, typename... Ts>
 inline constexpr AliasMode combined_alias_mode_v = [] {
@@ -96,11 +127,15 @@ forward_output(std::remove_reference_t<T> &out) {
 }
 
 template <typename T>
-concept writable_output_c =
-    (mdspan_c<T> ||
-     (std::is_lvalue_reference_v<T> && (mdarray_c<T> || arithmetic_c<T>))) &&
-    !std::is_const_v<typename decltype(to_mdspan(
-        std::declval<T>()))::element_type>;
+concept writable_view_source_c =
+    detail::borrowed_source<T> &&
+    (md_c<T> || arithmetic_c<T> || alias_output_c<T>) &&
+    writable_reference_c<decltype(to_mdspan(std::declval<T>()))>;
+
+// Extracting a writable view from a tag is fine. Retagging it could silently
+// discard an explicitly requested alias policy.
+template <typename T>
+concept writable_output_c = !alias_output_c<T> && writable_view_source_c<T>;
 
 } // namespace mdtensor::core
 
@@ -118,13 +153,14 @@ template <AliasMode Mode, typename T>
 template <typename T>
     requires core::writable_output_c<T &&>
 [[nodiscard]] constexpr auto noalias(T &&out) {
-    return with_alias_mode<AliasMode::NO_ALIAS>(std::forward<T>(out));
+    return mdtensor::with_alias_mode<AliasMode::NO_ALIAS>(std::forward<T>(out));
 }
 
 template <typename T>
     requires core::writable_output_c<T &&>
 [[nodiscard]] constexpr auto always_copy(T &&out) {
-    return with_alias_mode<AliasMode::ALWAYS_COPY>(std::forward<T>(out));
+    return mdtensor::with_alias_mode<AliasMode::ALWAYS_COPY>(
+        std::forward<T>(out));
 }
 
 } // namespace mdtensor

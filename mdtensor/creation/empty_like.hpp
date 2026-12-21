@@ -14,7 +14,7 @@
 namespace mdtensor {
 
 template <typename dtype = void>
-[[nodiscard]] constexpr auto empty_like(auto &&in) {
+[[nodiscard]] constexpr auto empty_like(core::detail::data_operand auto &&in) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using value_t = core::calc_type_t<dtype, decltype(in_mds)>;

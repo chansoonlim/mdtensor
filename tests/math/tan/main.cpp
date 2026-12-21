@@ -48,10 +48,12 @@ TEST(static_input, 1) {
     static constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {1.22460635e-16, 1.63317787e+16, -1.22460635e-16}};
 
-    md_test::check_cmath([] { return std::tan(0.5); }, [] {
-        const auto out = md::tan(x);
-        constexpr md_test::tolerance tol{1e-04, 1e-08};
-        return md_test::compare<md_test::op::close>(out, expected, tol)
-            .passed();
-    });
+    md_test::check_cmath([] { return std::tan(0.5); },
+                         [] {
+                             const auto out = md::tan(x);
+                             constexpr md_test::tolerance tol{1e-04, 1e-08};
+                             return md_test::compare<md_test::op::close>(
+                                        out, expected, tol)
+                                 .passed();
+                         });
 }

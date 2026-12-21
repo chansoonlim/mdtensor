@@ -1,0 +1,21 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//:macro.bzl", "mdtensor_cc_test")
+
+mdtensor_cc_test(
+    name = "main",
+    srcs = ["main.cpp"],
+)
+
+# GNU linker instrumentation belongs only to this GCC/OpenMP CI target.
+cc_test(
+    name = "regions",
+    srcs = ["regions.cpp"],
+    copts = ["-fopenmp"],
+    linkopts = ["-fopenmp", "-Wl,--wrap=GOMP_parallel"],
+    tags = ["manual"],
+    deps = [
+        "//:mdtensor",
+        "//tests/common:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

@@ -12,7 +12,56 @@
 #include "batch.hpp"
 
 namespace mdtensor::core {
+
+// A sequence on a rank-zero input must be empty. The empty sequence is
+// mdtensor's all-axes spelling for every rank.
+template <typename Input, std::size_t Axes>
+concept reduction_input_c =
+    arithmetic_tensor_c<Input> &&
+    (Axes == 0 || (md_c<Input> && std::remove_cvref_t<Input>::rank() != 0));
+
 namespace detail {
+
+// Probe normalization as a constant template argument before asking
+// get_sorted_axes to instantiate its duplicate-axis assertion.
+template <std::size_t Rank, std::integral T, T... axes>
+[[nodiscard]] consteval bool
+valid_reduction_axes(std::integer_sequence<T, axes...>) {
+    if constexpr (sizeof...(axes) > Rank) {
+        return false;
+    } else if constexpr (requires {
+                             typename std::index_sequence<normalize_index(
+                                 axes, Rank - 1)...>;
+                         }) {
+        std::array<bool, Rank> seen{};
+        for (const auto i : std::array<std::size_t, sizeof...(axes)>{
+                 normalize_index(axes, Rank - 1)...}) {
+            if (seen[i])
+                return false;
+            seen[i] = true;
+        }
+        return true;
+    } else {
+        return false;
+    }
+}
+
+// Built-in reductions visit the last reduced axis in the innermost loop.
+// Keep the established descending-axis traversal for user callbacks.
+template <std::size_t Rank, bool row_major, typename Axes>
+[[nodiscard]] consteval auto reduction_axes(Axes axes) {
+    if constexpr (Axes::size() == 0) {
+        std::array<std::size_t, Rank> result{};
+        for (std::size_t i = 0; i < Rank; ++i) {
+            result[i] = row_major ? i : Rank - 1 - i;
+        }
+        return result;
+    } else if constexpr (row_major) {
+        return get_sorted_axes<Rank>(axes, std::less<>{});
+    } else {
+        return get_sorted_axes<Rank>(axes, std::greater<>{});
+    }
+}
 
 template <bool is_input, std::size_t axis, bool keepdims, mdspan_c io_t,
           typename index_t>
@@ -28,12 +77,16 @@ template <bool is_input, std::size_t axis, bool keepdims, mdspan_c io_t,
     }
 }
 
-template <bool keepdims, bool has_escape, extents_c bext_t, bool... is_input,
-          mdspan_c... ios_t>
+template <bool keepdims, bool has_escape, bool row_major, std::size_t removed,
+          extents_c bext_t, bool... is_input, mdspan_c... ios_t>
 [[nodiscard]] constexpr decltype(auto)
 batch_reduced(auto &&func, bext_t &&, std::index_sequence<>,
               std::integer_sequence<bool, is_input...>, ios_t &&...ios) {
-    if constexpr (has_escape) {
+    if constexpr (row_major) {
+        // The built-in slice loop must see the mask before any scalar read,
+        // even when reducing every axis or processing a rank-zero input.
+        return func(std::forward<ios_t>(ios)...);
+    } else if constexpr (has_escape) {
         return func(unwrap_scalar(std::forward<ios_t>(ios))...);
 
     } else {
@@ -42,24 +95,27 @@ batch_reduced(auto &&func, bext_t &&, std::index_sequence<>,
     }
 }
 
-template <bool keepdims, bool has_escape, extents_c bext_t, std::size_t axis,
-          std::size_t... axes, bool... is_input, mdspan_c... ios_t>
+template <bool keepdims, bool has_escape, bool row_major, std::size_t removed,
+          extents_c bext_t, std::size_t axis, std::size_t... axes,
+          bool... is_input, mdspan_c... ios_t>
 [[nodiscard]] constexpr decltype(auto)
 batch_reduced(auto &&func, bext_t &&bext, std::index_sequence<axis, axes...>,
               std::integer_sequence<bool, is_input...>, ios_t &&...ios) {
     static_assert(sizeof...(is_input) == sizeof...(ios_t));
-    static_assert(((axis > axes) && ...), "Axes must be in descending order.");
+    // Extents use original axes. The view has lost one dimension for
+    // each earlier axis removed on its left, including kept output axes.
+    constexpr auto current = row_major ? axis - removed : axis;
 
     using index_t = typename std::remove_cvref_t<bext_t>::index_type;
 
     if constexpr (has_escape) {
         for (index_t i = 0; i < bext.extent(axis); i++) {
-            if (!batch_reduced<keepdims, has_escape>(
+            if (!batch_reduced<keepdims, has_escape, row_major, removed + 1>(
                     std::forward<decltype(func)>(func),
                     std::forward<decltype(bext)>(bext),
                     std::index_sequence<axes...>{},
                     std::integer_sequence<bool, is_input...>{},
-                    reduce_input<is_input, axis, keepdims>(
+                    reduce_input<is_input, current, keepdims>(
                         std::forward<ios_t>(ios), i)...)) {
                 return false;
             }
@@ -68,13 +124,13 @@ batch_reduced(auto &&func, bext_t &&bext, std::index_sequence<axis, axes...>,
 
     } else {
         for (index_t i = 0; i < bext.extent(axis); i++) {
-            batch_reduced<keepdims, has_escape>(
+            batch_reduced<keepdims, has_escape, row_major, removed + 1>(
                 std::forward<decltype(func)>(func),
                 std::forward<decltype(bext)>(bext),
                 std::index_sequence<axes...>{},
                 std::integer_sequence<bool, is_input...>{},
-                reduce_input<is_input, axis, keepdims>(std::forward<ios_t>(ios),
-                                                       i)...);
+                reduce_input<is_input, current, keepdims>(
+                    std::forward<ios_t>(ios), i)...);
         }
         return;
     }
@@ -158,8 +214,8 @@ broadcast_only_input(std::index_sequence<uranks...>,
         ins_bexts);
 }
 
-template <bool keepdims, bool has_escape, std::integral axes_t, axes_t... axes,
-          std::size_t... uranks, bool... is_input>
+template <bool keepdims, bool has_escape, bool row_major, std::integral axes_t,
+          axes_t... axes, std::size_t... uranks, bool... is_input>
 [[nodiscard]] constexpr decltype(auto)
 reduce_impl(auto &&prepare, auto &&func,
             std::integer_sequence<axes_t, axes...> dims,
@@ -175,27 +231,14 @@ reduce_impl(auto &&prepare, auto &&func,
     const auto &ins_bexts = std::get<1>(broadcasted);
     using ins_bexts_t = std::remove_cvref_t<decltype(ins_bexts)>;
 
-    // get sorted array
-    constexpr auto axes_sorted = [&]() {
-        if constexpr (ins_bexts_t::rank() == 0) {
-            return std::array<std::size_t, 0>{};
-
-        } else if constexpr (sizeof...(axes) == 0) {
-            return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return std::array{(ins_bexts_t::rank() - 1 - Is)...};
-            }(std::make_index_sequence<ins_bexts_t::rank()>{});
-
-        } else {
-            return get_sorted_axes<ins_bexts_t::rank()>(
-                dims, std::greater<std::size_t>{});
-        }
-    }();
+    constexpr auto axes_sorted =
+        reduction_axes<ins_bexts_t::rank(), row_major>(dims);
 
     prepare();
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return [&]<std::size_t... Js>(std::index_sequence<Js...>) {
-            return detail::batch_reduced<keepdims, has_escape>(
+            return detail::batch_reduced<keepdims, has_escape, row_major, 0>(
                 std::forward<decltype(func)>(func), ins_bexts,
                 std::index_sequence<axes_sorted[Js]...>{},
                 std::integer_sequence<bool, is_input...>{},
@@ -212,18 +255,18 @@ reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
     bool completed = true;
     const auto run = [&](auto &&...args) {
         if constexpr (has_escape) {
-            completed = reduce_impl<keepdims, true>(
+            completed = reduce_impl<keepdims, true, masked>(
                 prepare, std::forward<decltype(func)>(func), axes, ranks, flags,
                 std::forward<decltype(args)>(args)...);
         } else {
-            reduce_impl<keepdims, false>(
+            reduce_impl<keepdims, false, masked>(
                 prepare, std::forward<decltype(func)>(func), axes, ranks, flags,
                 std::forward<decltype(args)>(args)...);
         }
     };
 
-    with_safe_ios<false, mode, masked>(
-        flags, run, std::forward<decltype(ios)>(ios)...);
+    with_safe_ios<false, mode, masked>(flags, run,
+                                       std::forward<decltype(ios)>(ios)...);
     if constexpr (has_escape) {
         return completed;
     }
@@ -234,8 +277,8 @@ reduce_with_init(auto &&prepare, auto &&func, Axes axes, Ranks ranks,
 template <Backend backend>
 constexpr void batch_slice(auto &&func, auto &&first, auto &&...rest) {
     constexpr auto rank = decltype(to_mdspan(first))::rank();
-    batch_impl<backend, rank>(std::forward<decltype(func)>(func), first,
-                              rest...);
+    batch_impl<backend, rank, false, true>(std::forward<decltype(func)>(func),
+                                           first, rest...);
 }
 
 template <bool keepdims, Backend backend, AliasMode mode, typename Axes,
@@ -277,7 +320,7 @@ reduce(auto &&func, std::integer_sequence<axes_t, axes...> dims,
 
 [[nodiscard]] constexpr bool initialize_ufunc(auto &&init, auto &&where) {
     if constexpr (requires { static_cast<bool>(where); }) {
-        if (!static_cast<bool>(where)) {
+        if (!detail::truth(where)) {
             return false;
         }
     }

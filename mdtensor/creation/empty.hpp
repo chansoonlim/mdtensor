@@ -14,7 +14,7 @@
 namespace mdtensor {
 
 template <typename value_t = double>
-[[nodiscard]] constexpr auto empty(auto &&shape) {
+[[nodiscard]] constexpr auto empty(core::shape_c auto &&shape) {
     return core::make_tensor<value_t>(
         core::to_extents(std::forward<decltype(shape)>(shape)));
 }

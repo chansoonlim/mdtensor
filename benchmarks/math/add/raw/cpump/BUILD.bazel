@@ -16,7 +16,7 @@ cc_binary(
         "//conditions:default": ["-fopenmp"],
     }),
     deps = [
-        "//benchmarks/common:benchmarking",
+        "//benchmarks/math/add/raw:add",
     ] + select({
         "@rules_cc//cc/compiler:clang": ["@system_libomp//:omp"],
         "//conditions:default": [],

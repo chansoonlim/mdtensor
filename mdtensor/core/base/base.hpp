@@ -11,9 +11,9 @@
 
 #include "type/type.hpp"
 
+#include "alias.hpp"
 #include "comparison.hpp"
 #include "extents.hpp"
 #include "mdspan.hpp"
 #include "submdspan.hpp"
 #include "tensor.hpp"
-#include "alias.hpp"

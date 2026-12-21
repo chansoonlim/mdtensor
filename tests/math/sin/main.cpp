@@ -9,7 +9,9 @@
 
 #include "tests/common/cmath.hpp"
 
+#include <cstdint>
 #include <numbers>
+#include <type_traits>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -57,8 +59,17 @@ TEST(static_input, 2) {
     static constexpr md::tensor<value_t, md::extents<index_t, 5>> expected{
         {0, 0.5, 0.70710678, 0.8660254, 1}};
 
-    md_test::check_cmath([] { return std::sin(0.5); }, [] {
-        const auto out = md::sin(x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::sin(0.5); },
+        [] {
+            const auto out = md::sin(x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
+}
+
+TEST(Sin, SmallIntegersUseFloat) {
+    // NumPy 2.3.5 may default to float16 for int8. Check its float32 form.
+    static_assert(std::is_same_v<decltype(md::sin(std::int8_t{1})), float>);
+    static_assert(std::is_same_v<decltype(md::sin(std::uint8_t{1})), float>);
+    EXPECT_FLOAT_EQ(md::sin(std::int8_t{1}), 0.84147096f);
 }

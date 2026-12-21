@@ -1,10 +1,11 @@
 {
-    "C_Cpp.clang_format_style": "{ IndentWidth: 4, ColumnLimit: 80 }",
-    "C_Cpp.clang_format_fallbackStyle": "Google",
+    "C_Cpp.formatting": "clangFormat",
+    "C_Cpp.clang_format_path": "/usr/bin/clang-format",
+    "C_Cpp.clang_format_style": "file",
     "[cpp]": {
         "editor.formatOnSaveMode": "file",
         "editor.formatOnSave": true,
-        "editor.defaultFormatter": "ms-vscode.cpptools",
+        "editor.defaultFormatter": "ms-vscode.cpptools"
     },
     "bazel.buildifier.executable": "/usr/local/bin/buildifier",
     "todo-tree.ripgrep.ripgrep": "/usr/bin/rg",

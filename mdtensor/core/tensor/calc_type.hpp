@@ -46,8 +46,9 @@ using linalg_calc_type_t =
 
 // True division uses double for integral input pairs, including small types.
 template <typename dtype, typename L, typename R>
-using divide_calc_type_t = std::conditional_t<
-    integral_c<calc_type_t<dtype, L, R>>, double, calc_type_t<dtype, L, R>>;
+using divide_calc_type_t =
+    std::conditional_t<integral_c<calc_type_t<dtype, L, R>>, double,
+                       calc_type_t<dtype, L, R>>;
 
 // Shift operations use an int8 loop for a pair of Boolean operands.
 template <typename L, typename R>
@@ -59,7 +60,10 @@ template <typename dtype, typename... Ts>
 using signed_calc_type_t =
     promote_type_t<calc_type_t<dtype, Ts...>, std::int8_t>;
 
+// Combine the original inputs with float. An explicit dtype bypasses those
+// inputs, so the outer promotion also enforces the minimum floating type.
 template <typename dtype, typename... Ts>
-using floating_calc_type_t = promote_type_t<calc_type_t<dtype, Ts...>, float>;
+using floating_calc_type_t =
+    promote_type_t<calc_type_t<dtype, float, Ts...>, float>;
 
 } // namespace mdtensor::core

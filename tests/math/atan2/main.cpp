@@ -9,7 +9,11 @@
 
 #include "tests/common/cmath.hpp"
 
+#include <cfenv>
+#include <concepts>
+#include <cstdint>
 #include <limits>
+#include <numbers>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER // for single header include
 #include "mdtensor.hpp"
@@ -78,10 +82,12 @@ TEST(static_input, 1) {
     static constexpr md::tensor<double, md::extents<index_t, 4>> expected{
         {-135., -45., 45., 135.}};
 
-    md_test::check_cmath([] { return std::atan2(1., -1.); }, [] {
-        const auto out = md::rad2deg(md::atan2<value_t>(y, x));
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(1., -1.); },
+        [] {
+            const auto out = md::rad2deg(md::atan2<value_t>(y, x));
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }
 
 TEST(static_input, 2) {
@@ -94,10 +100,12 @@ TEST(static_input, 2) {
     static constexpr md::tensor<value_t, md::extents<index_t, 2>> expected{
         {1.57079633, -1.57079633}};
 
-    md_test::check_cmath([] { return std::atan2(1., 0.); }, [] {
-        const auto out = md::atan2(y, x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(1., 0.); },
+        [] {
+            const auto out = md::atan2(y, x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }
 
 TEST(static_input, 3) {
@@ -111,8 +119,45 @@ TEST(static_input, 3) {
     static constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {0., 3.14159265, 0.78539816}};
 
-    md_test::check_cmath([] { return std::atan2(inf, inf); }, [] {
-        const auto out = md::atan2(y, x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::atan2(inf, inf); },
+        [] {
+            const auto out = md::atan2(y, x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
+}
+
+TEST(Atan2, FloatingLoopUsesOriginalWidths) {
+    // NumPy 2.3.5 selects float32 for int16/uint16 and float64 for int32.
+    constexpr auto y = std::int16_t{1};
+    constexpr auto x = std::uint16_t{2};
+    static_assert(std::same_as<decltype(md::atan2(y, x)), float>);
+    static_assert(std::same_as<decltype(md::atan2(x, y)), float>);
+    static_assert(
+        std::same_as<decltype(md::atan2(std::int32_t{1}, x)), double>);
+    static_assert(std::same_as<decltype(md::atan2<double>(y, x)), double>);
+    float out = 0.f;
+    static_cast<void>(md::atan2(y, x, out));
+    EXPECT_NEAR(out, 0.46364763f, 1e-7f);
+}
+
+TEST(Atan2, ExtremeExponentGapPreservesConstantEvaluation) {
+    const auto check = []<typename T>() {
+        using L = std::numeric_limits<T>;
+        md_test::check_cmath(
+            [] { return std::atan2(L::max(), L::denorm_min()); },
+            [] {
+                return md::atan2(L::max(), L::denorm_min()) ==
+                       std::numbers::pi_v<T> / 2;
+            });
+        volatile T large = L::max(), tiny = L::denorm_min();
+        std::feclearexcept(FE_OVERFLOW);
+        const auto angle = md::atan2(T(large), T(tiny));
+        const auto negative = md::atan2(-T(tiny), -T(large));
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW), 0);
+        EXPECT_EQ(angle, std::numbers::pi_v<T> / 2);
+        EXPECT_EQ(negative, -std::numbers::pi_v<T>);
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
 }

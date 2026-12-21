@@ -45,21 +45,8 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
 
     using ins_bexts_t = decltype(ins_bexts);
 
-    // get sorted array
-    constexpr auto axes_sorted = [&]() {
-        if constexpr (ins_bexts_t::rank() == 0) {
-            return std::array<std::size_t, 0>{};
-
-        } else if constexpr (sizeof...(axes) == 0) {
-            return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return std::array{(ins_bexts_t::rank() - 1 - Is)...};
-            }(std::make_index_sequence<ins_bexts_t::rank()>{});
-
-        } else {
-            return get_sorted_axes<ins_bexts_t::rank()>(
-                dims, std::greater<std::size_t>{});
-        }
-    }();
+    constexpr auto axes_sorted =
+        detail::reduction_axes<ins_bexts_t::rank(), true>(dims);
 
     // generate out_bexts
     constexpr auto not_axes_size = ins_bexts_t::rank() - axes_sorted.size();
@@ -104,6 +91,46 @@ make_reduced_extents(std::integer_sequence<axes_t, axes...> dims,
     return compose_extents(out_bexts, std::forward<uout_exts_t>(uout_exts));
 }
 
+namespace detail {
+
+// Static shapes follow the same two broadcasts as the runtime checks.
+// The mask expands to the input. The seed expands to the reduced shape,
+// and a supplied destination must match that shape without expanding.
+template <class Input, class Axes, bool Keep, class Out, class Mask, class Seed>
+[[nodiscard]] consteval bool valid_reduction_shapes() {
+    using input = typename output_view_t<Input &>::extents_type;
+    using mask = typename output_view_t<Mask &>::extents_type;
+    using roles = std::integer_sequence<bool, false, true>;
+    if constexpr (!ufunc_optional_input_c<Seed> ||
+                  !valid_reduction_axes<input::rank()>(Axes{}) ||
+                  !compatible_shapes<true>(roles{}, input{}, mask{})) {
+        return false;
+    } else if constexpr (nullopt_t_c<Out> && nullopt_t_c<Seed>) {
+        return true;
+    } else {
+        using shape = decltype(make_reduced_extents<Keep>(
+            Axes{}, std::index_sequence<0>{}, extents<std::uint8_t>{},
+            std::declval<Input &>()));
+        using seed = typename output_view_t<Seed &>::extents_type;
+        if constexpr (nullopt_t_c<Out>) {
+            return compatible_shapes<true>(roles{}, shape{}, seed{});
+        } else {
+            using dest = typename output_view_t<Out>::extents_type;
+            return compatible_shapes<true>(
+                std::integer_sequence<bool, false, false, true>{}, shape{},
+                dest{}, seed{});
+        }
+    }
+}
+
+} // namespace detail
+
+template <class Input, class Axes, bool Keep, class Out, class Mask,
+          class Seed = std::nullopt_t>
+concept reduction_shape_c =
+    reduction_input_c<Input, Axes::size()> && ufunc_optional_input_c<Mask> &&
+    detail::valid_reduction_shapes<Input, Axes, Keep, Out, Mask, Seed>();
+
 template <typename dtype = void, bool keepdims = false, std::integral axes_t,
           axes_t... axes, std::size_t... uranks, extents_c uout_exts_t>
 [[nodiscard]] constexpr auto
@@ -112,10 +139,10 @@ make_reduced_tensor(std::integer_sequence<axes_t, axes...> dims,
                     auto &&...ins) {
     using value_t = calc_type_t<dtype, decltype(ins)...>;
 
-    const auto out_exts = make_reduced_extents<keepdims>(
-        dims, std::index_sequence<uranks...>{},
-        std::forward<uout_exts_t>(uout_exts),
-        std::forward<decltype(ins)>(ins)...);
+    const auto out_exts =
+        make_reduced_extents<keepdims>(dims, std::index_sequence<uranks...>{},
+                                       std::forward<uout_exts_t>(uout_exts),
+                                       std::forward<decltype(ins)>(ins)...);
 
     return make_tensor<value_t>(out_exts);
 }

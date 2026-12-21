@@ -7,7 +7,8 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include <gtest/gtest.h>
+#include "tests/common/gtest.hpp"
+#include <limits>
 
 #include <iomanip>
 #include <sstream>
@@ -107,4 +108,17 @@ TEST(StreamInsertion, CoexistsWithLeftShift) {
     std::ostringstream os;
     os << (a << 1) << ' ' << (1 << a) << ' ' << (1 << 3);
     EXPECT_EQ(os.str(), "[2, 6] [2, 8] 8");
+}
+
+TEST(ToString, PreserveTinyMagnitudesUnderDAZ) {
+    md_test::for_each_denormal_mode([] {
+        const volatile float f = std::numeric_limits<float>::denorm_min();
+        const volatile double d = -std::numeric_limits<double>::denorm_min();
+        EXPECT_EQ(md::to_string(float(f)), "1.e-45");
+        EXPECT_EQ(md::to_string(double(d)), "-5.e-324");
+        const volatile double t = 3 * std::numeric_limits<double>::denorm_min();
+        EXPECT_EQ(md::to_string(double(t)), "1.5e-323");
+        EXPECT_EQ(md::to_string(-0.0), "-0.");
+        EXPECT_EQ(md::to_string(1.25), "1.25");
+    });
 }

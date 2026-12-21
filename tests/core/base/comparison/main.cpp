@@ -134,12 +134,12 @@ TEST(compile_time, mixed_integer_float) {
     static_assert(both(0u, -0.5, order::greater));
     static_assert(both(-1, -1.5, order::greater));
     static_assert(both(1, 1.5, order::less));
-    static_assert(both(lo, -std::numeric_limits<double>::infinity(),
-                       order::greater));
-    static_assert(both(umax, std::numeric_limits<double>::infinity(),
-                       order::less));
-    static_assert(both(hi, std::numeric_limits<double>::quiet_NaN(),
-                       order::unordered));
+    static_assert(
+        both(lo, -std::numeric_limits<double>::infinity(), order::greater));
+    static_assert(
+        both(umax, std::numeric_limits<double>::infinity(), order::less));
+    static_assert(
+        both(hi, std::numeric_limits<double>::quiet_NaN(), order::unordered));
 }
 
 TEST(run_time, mixed_nan_is_unordered) {

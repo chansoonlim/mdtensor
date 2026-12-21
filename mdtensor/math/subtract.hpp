@@ -19,7 +19,7 @@
 namespace mdtensor {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t, bool protect = true>
     requires(!core::bool_c<calc_t>)
 constexpr void
 subtract_ufunc(const core::arithmetic_c auto &in1,
@@ -29,8 +29,8 @@ subtract_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
+    const auto in1_casted = core::detail::fp_cast<calc_t>(in1);
+    const auto in2_casted = core::detail::fp_cast<calc_t>(in2);
 
     if constexpr (core::integral_c<calc_t>) {
         using diff_t = std::make_unsigned_t<decltype(in1_casted - in2_casted)>;
@@ -38,17 +38,38 @@ subtract_ufunc(const core::arithmetic_c auto &in1,
         out = static_cast<calc_t>(static_cast<diff_t>(in1_casted) -
                                   static_cast<diff_t>(in2_casted));
 
+    } else if constexpr (!protect) {
+        out = in1_casted - in2_casted;
     } else {
-        out = static_cast<calc_t>(in1_casted - in2_casted);
+        core::detail::store_result(
+            out, core::detail::fp_sum(in1_casted, -in2_casted));
     }
 }
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+subtract(P, const core::arithmetic_tensor_c auto &in1,
+         const core::arithmetic_tensor_c auto &in2,
+         out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             (!core::bool_c<
+                 core::calc_type_t<dtype, decltype(in1), decltype(in2)>>) &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
+            ufunc::subtract_ufunc<calc_t, protect>(xs...);
+        }),
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto subtract(const core::arithmetic_tensor_c auto &in1,
                                       const core::arithmetic_tensor_c auto &in2,
@@ -60,10 +81,8 @@ template <core::ufunc_dtype_c dtype = void,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::subtract_ufunc<calc_t>(elems...); },
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::subtract<dtype>(exec::default_policy, in1, in2,
+                                     std::forward<out_t>(out), where);
 }
 
 namespace operators {
@@ -75,14 +94,14 @@ inline constexpr auto subtract_assign = compound_assignment(
 } // namespace detail
 
 template <typename in1_t, typename in2_t>
-    requires (detail::binary_operands_c<in1_t, in2_t> &&
+    requires(detail::binary_operands_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 [[nodiscard]] constexpr auto operator-(const in1_t &in1, const in2_t &in2) {
     return mdtensor::subtract(in1, in2);
 }
 
 template <typename in1_t, typename in2_t>
-    requires (detail::compound_assignable_c<in1_t, in2_t> &&
+    requires(detail::compound_assignable_c<in1_t, in2_t> &&
              !core::bool_c<core::calc_type_t<void, in1_t, in2_t>>)
 constexpr in1_t &operator-=(in1_t &in1, const in2_t &in2) {
     return detail::subtract_assign(in1, in2);

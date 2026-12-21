@@ -7,31 +7,20 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "benchmarks/common/benchmarking.hpp"
-
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
+#include "benchmarks/math/add/raw/add.hpp"
 
 struct Target {
-    template <typename dtype, md::Backend backend>
-    static inline void run(benchmark::State &state) {
-        const auto len = static_cast<std::size_t>(state.range(0));
+    static constexpr auto dispatch = benchmarking::Dispatch::fixed;
+    static constexpr auto suffix = "/raw_none";
+    static constexpr auto kernel(std::size_t) { return "kernel=raw_serial"; }
 
-        const auto in1 = std::vector<dtype>(len, 1);
-        const auto in2 = std::vector<dtype>(len, 2);
-        auto out = std::vector<dtype>(len, 0);
-
-        benchmark::ClobberMemory();
-
-        for (auto _ : state) {
-            for (std::size_t i = 0; i < len; i++) {
-                out[i] = in1[i] + in2[i];
+    template <typename dtype> static inline void run(benchmark::State &state) {
+        raw_add::measure<dtype>(state, [](const dtype *a, const dtype *b,
+                                          dtype *out, std::size_t n) {
+            for (std::size_t i = 0; i < n; ++i) {
+                out[i] = raw_add::sum(a[i], b[i]);
             }
-            benchmark::ClobberMemory();
-        }
-
-        state.SetComplexityN(state.range(0));
+        });
     }
 };
 
@@ -40,7 +29,6 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "add";
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "auto";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

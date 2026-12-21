@@ -27,15 +27,12 @@ namespace md = mdtensor;
 
 // Test overload participation without instantiating an invalid function body.
 template <typename D>
-concept any_floating_loop = requires { md::atan2<D>(1, 2); } ||
-                            requires { md::cos<D>(1); } ||
-                            requires { md::deg2rad<D>(1); } ||
-                            requires { md::divide<D>(1, 2); } ||
-                            requires { md::log<D>(1); } ||
-                            requires { md::rad2deg<D>(1); } ||
-                            requires { md::sin<D>(1); } ||
-                            requires { md::sqrt<D>(1); } ||
-                            requires { md::tan<D>(1); };
+concept any_floating_loop =
+    requires { md::atan2<D>(1, 2); } || requires { md::cos<D>(1); } ||
+    requires { md::deg2rad<D>(1); } || requires { md::divide<D>(1, 2); } ||
+    requires { md::log<D>(1); } || requires { md::rad2deg<D>(1); } ||
+    requires { md::sin<D>(1); } || requires { md::sqrt<D>(1); } ||
+    requires { md::tan<D>(1); };
 
 template <typename D, typename T>
 concept any_arithmetic_loop = requires(T x) { md::absolute<D>(x); } ||

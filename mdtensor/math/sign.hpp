@@ -62,26 +62,33 @@ sign_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         }
     }
 
-    // Compare before conversion so an integral result retains fractional signs.
-    out = static_cast<calc_t>(core::cmp_greater(in, 0) - core::cmp_less(in, 0));
+    // Read the bits once. Both signs of zero compare equal, even though
+    // the sign of any nonzero subnormal must survive DAZ.
+    if constexpr (core::detail::binary_float<
+                      std::remove_cvref_t<decltype(in)>>) {
+        const int magnitude = core::detail::truth(in);
+        out = static_cast<calc_t>(core::detail::fp_negative(in) ? -magnitude
+                                                                : magnitude);
+    } else {
+        out = static_cast<calc_t>(core::cmp_greater(in, 0) -
+                                  core::cmp_less(in, 0));
+    }
 }
 
 } // namespace ufunc
 
-template <typename dtype = detail::default_sign_dtype,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = detail::default_sign_dtype, core::policy_c P,
           typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
-[[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
+[[nodiscard]] constexpr auto sign(P, const core::arithmetic_tensor_c auto &in,
                                   out_t &&out = out_t{std::nullopt},
                                   const where_t &where = std::nullopt)
     requires detail::sign_dtype_c<dtype, decltype(in)> &&
-             core::ufunc_output_c<
-                 out_t, detail::sign_calc_t<dtype, decltype(in)>>
+             core::ufunc_output_c<out_t,
+                                  detail::sign_calc_t<dtype, decltype(in)>>
 {
     using calc_t = detail::sign_calc_t<dtype, decltype(in)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
+    return core::detail::apply_elementwise<calc_t, P::backend>(
         [](const auto &x, auto &dst, const auto &mask) {
             // An explicit NumPy loop casts before comparison. Keep fractional
             // signs for the C++ floating-to-signed extension and avoid casting
@@ -90,14 +97,28 @@ template <typename dtype = detail::default_sign_dtype,
                           !(core::floating_c<decltype(x)> &&
                             core::integral_c<calc_t>)) {
                 if (core::detail::where_enabled(mask)) {
-                    ufunc::sign_ufunc<calc_t>(static_cast<calc_t>(x), dst,
-                                              std::nullopt);
+                    ufunc::sign_ufunc<calc_t>(core::detail::fp_cast<calc_t>(x),
+                                              dst, std::nullopt);
                 }
             } else {
                 ufunc::sign_ufunc<calc_t>(x, dst, mask);
             }
         },
         std::forward<out_t>(out), where, in);
+}
+
+template <typename dtype = detail::default_sign_dtype,
+          typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto sign(const core::arithmetic_tensor_c auto &in,
+                                  out_t &&out = out_t{std::nullopt},
+                                  const where_t &where = std::nullopt)
+    requires detail::sign_dtype_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<out_t,
+                                  detail::sign_calc_t<dtype, decltype(in)>>
+{
+    return mdtensor::sign<dtype>(exec::default_policy, in,
+                                 std::forward<out_t>(out), where);
 }
 
 } // namespace mdtensor

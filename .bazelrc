@@ -6,7 +6,9 @@ build:single-header --define=mdtensor_single_header=true
 # fastmath option (use as bazel run --config=fastmath)
 build:fastmath -c opt
 build:fastmath --cxxopt=-ffast-math
+build:fastmath --cxxopt=-fno-finite-math-only
 build:fastmath --linkopt=-ffast-math
+build:fastmath --linkopt=-fno-finite-math-only
 
 # using clang (use as bazel run --config=clang)
 build:clang \

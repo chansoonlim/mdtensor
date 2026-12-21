@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+
 #include "bcast_extents.hpp"
 #include "bcast_to.hpp"
 
@@ -67,10 +70,47 @@ always_cannot_broadcast(std::index_sequence<uranks...>,
             std::declval<ios_t>()))>::extents_type>{}...);
 }
 
+namespace detail {
+
+// Merge trailing dimensions without constructing a mapping or reading any
+// elements. A missing axis is a singleton, and 0 can broadcast with 1.
+// Unknown lengths in a static check are validated again with actual shapes.
+template <bool Static = false, bool... Input, extents_c... E>
+[[nodiscard]] constexpr bool
+compatible_shapes(std::integer_sequence<bool, Input...>, const E &...shapes) {
+    constexpr auto rank = std::max({E::rank()...});
+    if constexpr (((!Input && E::rank() != rank) || ...))
+        return false;
+    std::array<std::size_t, rank> merged{};
+    std::array<bool, rank> fixed{};
+    const auto merge = [&]<bool Read, class Shape>(const Shape &shape) {
+        for (std::size_t i = 0; i < Shape::rank(); ++i) {
+            const auto n = Static ? Shape::static_extent(i)
+                                  : static_cast<std::size_t>(shape.extent(i));
+            // Only readable lanes can expand from a singleton.
+            if ((Static && n == dyn) || (Read && n == 1))
+                continue;
+            const auto axis = rank - Shape::rank() + i;
+            if (fixed[axis] && merged[axis] != n)
+                return false;
+            merged[axis] = n;
+            fixed[axis] = true;
+        }
+        return true;
+    };
+    return (merge.template operator()<Input>(shapes) && ...);
+}
+
+} // namespace detail
+
+// ADL can expose this overload directly. Every returned view must also
+// be safe to retain after the call, including writable output lanes.
 template <std::size_t... uranks, bool... bcast>
 [[nodiscard]] constexpr auto broadcast(std::index_sequence<uranks...>,
                                        std::integer_sequence<bool, bcast...>,
-                                       auto &&...ios) {
+                                       detail::borrowed_source auto &&...ios)
+    requires((!bcast || !alias_output_c<decltype(ios)>) && ...)
+{
     static_assert(sizeof...(uranks) == sizeof...(ios));
     static_assert(sizeof...(bcast) == sizeof...(ios));
 
@@ -97,15 +137,15 @@ template <std::size_t... uranks, bool... bcast>
                     // A writable view cannot expand to the batch shape.
                     // Its trailing kernel dimensions do not participate.
                     const auto &out = std::get<I>(ios_mds);
-                    constexpr auto rank = std::remove_cvref_t<
-                        decltype(out)>::rank() - ur[I];
+                    constexpr auto rank =
+                        std::remove_cvref_t<decltype(out)>::rank() - ur[I];
                     assert_same_extents(
                         bexts, slice_extents_from_left<rank>(out.extents()));
                     return out;
 
                 } else if constexpr (bexts_t::rank() == 0) {
                     // change to const mdspan without broadcasting
-                    return to_const_mdspan(std::get<I>(ios_mds));
+                    return detail::const_view(std::get<I>(ios_mds));
 
                 } else {
                     // broadcast to const mdspan
@@ -127,14 +167,13 @@ template <std::size_t... uranks, bool... bcast>
 [[nodiscard]] constexpr bool
 can_broadcast(std::index_sequence<uranks...>,
               std::integer_sequence<bool, bcast...>, auto &&...ios) {
-    try {
-        static_cast<void>(broadcast(std::index_sequence<uranks...>{},
-                                    std::integer_sequence<bool, bcast...>{},
-                                    std::forward<decltype(ios)>(ios)...));
-        return true;
-
-    } catch (const std::exception &e) {
+    if constexpr (((decltype(to_mdspan(ios))::rank() < uranks) || ...)) {
         return false;
+    } else {
+        return detail::compatible_shapes(
+            std::integer_sequence<bool, bcast...>{},
+            slice_extents_from_left<decltype(to_mdspan(ios))::rank() - uranks>(
+                to_mdspan(ios).extents())...);
     }
 }
 

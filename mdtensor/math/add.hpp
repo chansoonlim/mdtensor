@@ -19,7 +19,7 @@
 namespace mdtensor {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t, bool protect = true>
 constexpr void
 add_ufunc(const core::arithmetic_c auto &in1,
           const core::arithmetic_c auto &in2, core::arithmetic_c auto &out,
@@ -28,8 +28,8 @@ add_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    const auto in1_casted = static_cast<calc_t>(in1);
-    const auto in2_casted = static_cast<calc_t>(in2);
+    const auto in1_casted = core::detail::fp_cast<calc_t>(in1);
+    const auto in2_casted = core::detail::fp_cast<calc_t>(in2);
 
     if constexpr (core::bool_c<calc_t>) {
         out = in1_casted || in2_casted;
@@ -40,17 +40,36 @@ add_ufunc(const core::arithmetic_c auto &in1,
         out = static_cast<calc_t>(static_cast<sum_t>(in1_casted) +
                                   static_cast<sum_t>(in2_casted));
 
+    } else if constexpr (!protect) {
+        out = in1_casted + in2_casted;
     } else {
-        out = static_cast<calc_t>(in1_casted + in2_casted);
+        core::detail::store_result(
+            out, core::detail::fp_sum(in1_casted, in2_casted));
     }
 }
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto add(P, const core::arithmetic_tensor_c auto &in1,
+                                 const core::arithmetic_tensor_c auto &in2,
+                                 out_t &&out = out_t{std::nullopt},
+                                 const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in1), decltype(in2)> &&
+             core::ufunc_output_c<
+                 out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
+            ufunc::add_ufunc<calc_t, protect>(xs...);
+        }),
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto add(const core::arithmetic_tensor_c auto &in1,
                                  const core::arithmetic_tensor_c auto &in2,
@@ -60,17 +79,15 @@ template <core::ufunc_dtype_c dtype = void,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::add_ufunc<calc_t>(elems...); },
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::add<dtype>(exec::default_policy, in1, in2,
+                                std::forward<out_t>(out), where);
 }
 
 namespace operators {
 namespace detail {
 
-inline constexpr auto add_assign = compound_assignment(
-    [](auto &...args) { return mdtensor::add(args...); });
+inline constexpr auto add_assign =
+    compound_assignment([](auto &...args) { return mdtensor::add(args...); });
 
 } // namespace detail
 

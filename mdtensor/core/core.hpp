@@ -107,42 +107,24 @@ template <extents_c... ins_t>
     return core::is_same_extents(std::forward<ins_t>(ins)...);
 }
 
-[[nodiscard]] constexpr auto to_mdspan(auto &&io) {
+[[nodiscard]] constexpr auto
+to_mdspan(core::detail::borrowed_source auto &&io) {
     return core::to_mdspan(std::forward<decltype(io)>(io));
 }
 
-[[nodiscard]] constexpr auto to_const_mdspan(auto &&in) {
-    return core::to_const_mdspan(std::forward<decltype(in)>(in));
+[[nodiscard]] constexpr auto
+to_const_mdspan(core::detail::borrowed_source auto &&in) {
+    return core::detail::const_view(std::forward<decltype(in)>(in));
 }
 
-[[nodiscard]] constexpr auto to_output_mdspan(auto &&out) {
+[[nodiscard]] constexpr auto
+to_output_mdspan(core::writable_view_source_c auto &&out) {
     return core::to_output_mdspan(std::forward<decltype(out)>(out));
 }
 
-[[nodiscard]] constexpr auto submdspan(auto &&io, auto &&...slices) {
-    return core::submdspan(std::forward<decltype(io)>(io),
-                           std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t lspace = 0, std::size_t rspace = 0>
-[[nodiscard]] constexpr auto submdspan_with_space(auto &&io, auto &&...slices) {
-    return core::submdspan_with_space<lspace, rspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t lspace = 0>
-[[nodiscard]] constexpr auto submdspan_from_left(auto &&io, auto &&...slices) {
-    return core::submdspan_from_left<lspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
-
-template <std::size_t rspace = 0>
-[[nodiscard]] constexpr auto submdspan_from_right(auto &&io, auto &&...slices) {
-    return core::submdspan_from_right<rspace>(
-        std::forward<decltype(io)>(io),
-        std::forward<decltype(slices)>(slices)...);
-}
+using core::submdspan;
+using core::submdspan_from_left;
+using core::submdspan_from_right;
+using core::submdspan_with_space;
 
 } // namespace mdtensor

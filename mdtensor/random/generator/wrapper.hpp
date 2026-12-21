@@ -10,12 +10,12 @@
 #pragma once
 
 #include <bit>
-#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <type_traits>
 
 namespace mdtensor::random::generator {
@@ -106,8 +106,7 @@ template <typename EngineType = std::mt19937_64> class EngineWrapper {
         using uint_t = std::remove_cvref_t<value_t>;
 
         if (bound == 0) {
-            assert(false && "get_bounded: bound must be greater than 0");
-            return 0;
+            throw std::invalid_argument("Bound must be positive");
 
         } else if constexpr (std::same_as<uint_t, bool>) {
             return false; // [0, true) contains only false.
@@ -128,27 +127,31 @@ template <typename EngineType = std::mt19937_64> class EngineWrapper {
     template <std::integral value_t>
     [[nodiscard]] constexpr value_t get_bounded(const value_t low,
                                                 const value_t high) {
-        using int_t = std::remove_cvref_t<value_t>;
-
         if (low >= high) {
-            assert(false && "get_bounded: low must be less than high");
+            throw std::invalid_argument("get_bounded requires low < high");
+        }
+        return get_closed(low, static_cast<value_t>(high - 1));
+    }
 
-            // NOTE: select mdtensor::clip like behavior
-            return high;
-
-        } else if constexpr (std::same_as<int_t, bool>) {
-            return low; // [false, true) contains only false.
-
+    // A closed interval also represents [low, max()+1) without narrowing
+    // the exclusive upper bound or needing an integer wider than uint64_t.
+    template <std::integral T>
+    [[nodiscard]] constexpr T get_closed(T low, T high) {
+        if (low > high) {
+            throw std::invalid_argument("get_closed requires low <= high");
+        }
+        if constexpr (std::same_as<T, bool>) {
+            return low == high ? low : get<bool>();
         } else {
-            using uint_t = std::make_unsigned_t<int_t>;
-
-            const uint_t u_low = to_ordered_unsigned<int_t>(low);
-            const uint_t u_high = to_ordered_unsigned<int_t>(high);
-
-            const uint_t bound = u_high - u_low;
-
-            return from_ordered_unsigned<int_t>(u_low +
-                                                get_bounded<uint_t>(bound));
+            using U = std::make_unsigned_t<T>;
+            const U first = to_ordered_unsigned(low);
+            const U last = to_ordered_unsigned(high);
+            const U count = static_cast<U>(last - first + U{1});
+            if (count == 0) {
+                return get<T>(); // Width is exactly 2^digits.
+            }
+            return from_ordered_unsigned<T>(
+                static_cast<U>(first + get_bounded<U>(count)));
         }
     }
 

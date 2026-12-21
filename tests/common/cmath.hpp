@@ -18,11 +18,9 @@ namespace md_test {
 
 // Probe only the standard function. A regression in the tensor implementation
 // must fail the static assertion when the compiler supports this cmath call.
-template <class Probe, class Check>
-void check_cmath(Probe, Check check) {
-    constexpr bool supported = requires {
-        typename std::bool_constant<static_cast<bool>(Probe{}())>;
-    };
+template <class Probe, class Check> void check_cmath(Probe, Check check) {
+    constexpr bool supported =
+        requires { typename std::bool_constant<static_cast<bool>(Probe{}())>; };
     if constexpr (supported) {
         static_assert(Check{}());
     }

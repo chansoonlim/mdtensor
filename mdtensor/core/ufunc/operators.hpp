@@ -38,8 +38,7 @@ concept compound_assignable_c =
 // Each adapter invokes its named operation directly with an explicit output.
 // Ordinary lvalues return the original object by reference. A temporary policy
 // wrapper must return the operation's view by value, keeping its alias policy.
-template <typename Operation>
-constexpr auto compound_assignment(Operation op) {
+template <typename Operation> constexpr auto compound_assignment(Operation op) {
     return [op](auto &lhs, const auto &rhs) -> decltype(auto) {
         if constexpr (core::alias_output_c<decltype(lhs)>) {
             return op(lhs.view, rhs, lhs);

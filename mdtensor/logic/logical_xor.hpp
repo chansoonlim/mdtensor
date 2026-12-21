@@ -27,14 +27,26 @@ logical_xor_ufunc(const core::arithmetic_c auto &in1,
         return;
     }
 
-    out = static_cast<bool>(in1) != static_cast<bool>(in2);
+    out = core::detail::truth(in1) != core::detail::truth(in2);
 }
 
 } // namespace ufunc
 
-template <core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_t = std::nullopt_t,
+template <core::policy_c P, typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+logical_xor(P, const core::arithmetic_tensor_c auto &in1,
+            const core::arithmetic_tensor_c auto &in2,
+            out_t &&out = out_t{std::nullopt},
+            const where_t &where = std::nullopt)
+    requires core::ufunc_output_c<out_t, bool>
+{
+    return core::detail::apply_elementwise<bool, P::backend>(
+        [](auto &&...elems) { ufunc::logical_xor_ufunc(elems...); },
+        std::forward<out_t>(out), where, in1, in2);
+}
+
+template <typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
 logical_xor(const core::arithmetic_tensor_c auto &in1,
@@ -43,9 +55,8 @@ logical_xor(const core::arithmetic_tensor_c auto &in1,
             const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return core::detail::apply_elementwise<bool, backend, mode>(
-        [](auto &&...elems) { ufunc::logical_xor_ufunc(elems...); },
-        std::forward<out_t>(out), where, in1, in2);
+    return mdtensor::logical_xor(exec::default_policy, in1, in2,
+                                 std::forward<out_t>(out), where);
 }
 
 } // namespace mdtensor

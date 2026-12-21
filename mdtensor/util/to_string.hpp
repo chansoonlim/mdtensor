@@ -27,6 +27,32 @@ namespace detail {
 
 inline constexpr int numpy_default_precision = 8;
 
+// A library may support scientific output but lack long double input.
+// Only a subnormal rendered as zero needs this round-trip check.
+template <std::floating_point Wide>
+[[nodiscard]] inline bool read_tiny_decimal(const char *first, const char *last,
+                                            Wide &value) {
+    constexpr auto fmt = std::chars_format::scientific;
+    if constexpr (requires { std::from_chars(first, last, value, fmt); }) {
+        const auto r = std::from_chars(first, last, value, fmt);
+        return r.ec == std::errc{} && r.ptr == last;
+    } else {
+        // Read only the normal significand in double. Applying the negative
+        // exponent in Wide avoids flushing or overflowing the parser.
+        double significand{};
+        const auto m = std::from_chars(first, last, significand,
+                                       std::chars_format::fixed);
+        if (m.ec != std::errc{} || m.ptr == last || *m.ptr != 'e')
+            return false;
+        int exponent{};
+        const auto e = std::from_chars(m.ptr + 1, last, exponent);
+        if (e.ec != std::errc{} || e.ptr != last)
+            return false;
+        value = static_cast<Wide>(significand) * std::pow(Wide{10}, exponent);
+        return true;
+    }
+}
+
 template <std::floating_point value_t>
 [[nodiscard]] inline std::string floating_value_to_string(const value_t value) {
     if (std::isnan(value)) {
@@ -48,7 +74,7 @@ template <std::floating_point value_t>
      * scientific notation even when an individual value would not.
      */
     const bool use_scientific =
-        magnitude != value_t{0} &&
+        core::detail::truth(magnitude) &&
         (magnitude < value_t{1e-4} || magnitude >= value_t{1e8});
 
     const std::chars_format format = use_scientific
@@ -58,8 +84,34 @@ template <std::floating_point value_t>
     std::array<char, 128> buffer{};
 
     // First obtain the shortest round-trippable representation.
-    auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(),
-                                   value, format);
+    auto *const begin = buffer.data();
+    auto *const end = begin + buffer.size();
+    auto [ptr, ec] = std::to_chars(begin, end, value, format);
+
+    // Some standard libraries format a subnormal as zero under DAZ.
+    // Where a wider exponent range is available, find the shortest
+    // decimal that rounds back to the stored value, up to our digit cap.
+    if constexpr (core::detail::binary_float<value_t> &&
+                  std::numeric_limits<long double>::min_exponent <
+                      std::numeric_limits<value_t>::min_exponent -
+                          std::numeric_limits<value_t>::digits) {
+        if (core::detail::subnormal(value) && ec == std::errc{} &&
+            begin[core::detail::fp_negative(value)] == '0') {
+            const auto wide = core::detail::fp_cast<long double>(value);
+            for (int digits = 0; digits <= numpy_default_precision; ++digits) {
+                const auto r = std::to_chars(begin, end, wide, format, digits);
+                ptr = r.ptr;
+                ec = r.ec;
+                if (ec != std::errc{} || digits == numpy_default_precision)
+                    break;
+                long double parsed{};
+                if (read_tiny_decimal(begin, ptr, parsed) &&
+                    core::cmp_equal(core::detail::fp_cast<value_t>(parsed),
+                                    value))
+                    break;
+            }
+        }
+    }
 
     if (ec != std::errc{}) {
         throw std::runtime_error(

@@ -9,26 +9,41 @@
 
 #pragma once
 
-#include "../base/base.hpp"
+#include "layout_broadcast.hpp"
 
 namespace mdtensor::core {
 namespace detail {
 
-// layout_stride stores both strides and offsets in the extents' index type.
+// Both reshape and broadcast_to use an unqualified call so user-defined
+// shape adapters can supply to_extents by argument-dependent lookup.
+template <class T>
+concept view_shape = !policy_c<T> && !alias_output_c<T> && requires(T &&shape) {
+    { to_extents(std::forward<T>(shape)) } -> extents_c;
+};
+
+// Strides and offsets must fit the index type of the broadcast view.
 // A small target shape can still refer to a view with a large row pitch.
 template <mdspan_c View, typename Index, std::size_t... Dims>
 [[nodiscard]] constexpr auto
 broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
     constexpr auto rank = sizeof...(Dims);
     constexpr auto leading = rank - View::rank();
-    using index_t = std::conditional_t<
-        View::rank() == 0, Index,
-        std::common_type_t<typename View::index_type, Index>>;
+    using source_t =
+        std::conditional_t<View::rank() == 0, Index, typename View::index_type>;
+    using index_t = derived_index_t<rank, source_t, Index>;
     using shape_t = extents<index_t, Dims...>;
+    (void)checked_size<index_t>(shape);
 
     // New leading axes and expanded singleton axes repeat the same element.
     std::array<index_t, rank> strides{};
     if constexpr (View::rank() > 0) {
+        if constexpr (!std::same_as<typename View::layout_type,
+                                    layout_broadcast>) {
+            if (!in.is_strided() || !in.is_unique()) {
+                throw std::invalid_argument(
+                    "Broadcast source must have unique, strided storage.");
+            }
+        }
         static_assert(
             [] {
                 for (std::size_t i = 0; i < View::rank(); i++) {
@@ -52,7 +67,7 @@ broadcast_mapping(const View &in, const extents<Index, Dims...> &shape) {
         }
     }
 
-    return stdex::layout_stride::mapping<shape_t>{shape_t{shape}, strides};
+    return layout_broadcast::mapping<shape_t>{shape_t{shape}, strides};
 }
 
 // A custom strided mapping can start at a nonzero offset. Fold it into the
@@ -84,10 +99,34 @@ template <mdspan_c View, extents_c Shape>
     return in.accessor().offset(in.data_handle(), origin);
 }
 
+// Replace the mapping while preserving the location of the first element.
+// A custom mapping's origin must be consumed through the accessor exactly
+// once, including when its offset policy has a different handle type.
+template <mdspan_c View, typename Mapping>
+[[nodiscard]] constexpr auto remap_view(const View &view,
+                                        const Mapping &mapping) {
+    using source_t = typename View::layout_type;
+    using layout_t = typename Mapping::layout_type;
+    using shape_t = typename Mapping::extents_type;
+    using element_t = typename View::element_type;
+    using accessor_t = typename View::accessor_type;
+
+    if constexpr (zero_origin_layout<source_t>) {
+        return mdspan<element_t, shape_t, layout_t, accessor_t>{
+            view.data_handle(), mapping, view.accessor()};
+    } else {
+        using offset_t = typename accessor_t::offset_policy;
+        return mdspan<element_t, shape_t, layout_t, offset_t>{
+            broadcast_handle(view, mapping.extents()), mapping,
+            offset_t{view.accessor()}};
+    }
+}
+
 } // namespace detail
 
-[[nodiscard]] constexpr auto broadcast_to(auto &&in, auto &&shape) {
-    const auto in_mds = to_const_mdspan(std::forward<decltype(in)>(in));
+[[nodiscard]] constexpr auto broadcast_to(detail::borrowed_input auto &&in,
+                                          detail::view_shape auto &&shape) {
+    const auto in_mds = detail::const_view(std::forward<decltype(in)>(in));
     const auto exts = to_extents(std::forward<decltype(shape)>(shape));
 
     using in_mds_t = std::remove_cvref_t<decltype(in_mds)>;
@@ -103,25 +142,8 @@ template <mdspan_c View, extents_c Shape>
         return in_mds; // change to const mdspan
 
     } else {
-        const auto mapping = detail::broadcast_mapping(in_mds, exts);
-        using out_exts_t = typename decltype(mapping)::extents_type;
-        using layout_t = typename in_mds_t::layout_type;
-        using accessor_t = typename in_mds_t::accessor_type;
-        using element_t = typename in_mds_t::element_type;
-
-        if constexpr (std::same_as<layout_t, stdex::layout_right> ||
-                      std::same_as<layout_t, stdex::layout_left> ||
-                      std::same_as<layout_t, stdex::layout_stride>) {
-            using result_t =
-                mdspan<element_t, out_exts_t, stdex::layout_stride, accessor_t>;
-            return result_t{in_mds.data_handle(), mapping, in_mds.accessor()};
-        } else {
-            using offset_t = typename accessor_t::offset_policy;
-            using result_t =
-                mdspan<element_t, out_exts_t, stdex::layout_stride, offset_t>;
-            return result_t{detail::broadcast_handle(in_mds, exts), mapping,
-                            offset_t{in_mds.accessor()}};
-        }
+        return detail::remap_view(in_mds,
+                                  detail::broadcast_mapping(in_mds, exts));
     }
 }
 

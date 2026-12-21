@@ -9,101 +9,38 @@
 
 #pragma once
 
-#include "../creation/copy.hpp"
-#include "../creation/empty_like.hpp"
-#include "../creation/eye.hpp"
-#include "../manipulation/copyto.hpp"
-#include "../math/absolute.hpp"
+#include <utility>
 
-#include "detail/factorization.hpp"
+#include "detail/solve.hpp"
 
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::floating_c calc_t>
+template <core::floating_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr bool inv_ufunc_native(auto &&in, auto &&out) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto out_mds =
         core::to_output_mdspan(std::forward<decltype(out)>(out));
 
-    if constexpr (!std::same_as<calc_t,
-                                typename decltype(out_mds)::value_type>) {
-        auto tmp = empty_like<calc_t>(out_mds);
-        if (!inv_ufunc_native<calc_t>(in_mds, tmp)) {
-            return false;
-        }
-
-        copyto<void, core::Backend::NATIVE, core::AliasMode::NO_ALIAS>(out_mds,
-                                                                       tmp);
-
-        return true;
-    }
-
-    using index_t = typename decltype(in_mds)::index_type;
-
-    auto in_copy = copy<calc_t>(in_mds);
-    const auto tolerance = detail::pivot_tolerance<calc_t>(in_copy);
-    static_cast<void>(eye<calc_t>(out_mds.extents(), 0, out_mds));
-
-    for (index_t i = 0; i < in_mds.extent(0); i++) {
-        index_t pivot_row = i;
-        auto max_abs = absolute(in_copy(i, i));
-
-        for (index_t row = i + 1; row < in_mds.extent(0); row++) {
-            const auto candidate = absolute(in_copy(row, i));
-
-            if (candidate > max_abs) {
-                max_abs = candidate;
-                pivot_row = row;
-            }
-        }
-
-        if (!detail::usable_pivot(max_abs, tolerance)) {
-            return false;
-        }
-
-        if (pivot_row != i) {
-            for (index_t j = 0; j < in_mds.extent(0); j++) {
-                std::swap(in_copy(i, j), in_copy(pivot_row, j));
-                std::swap(out_mds(i, j), out_mds(pivot_row, j));
-            }
-        }
-
-        const auto pivot = in_copy(i, i);
-
-        for (index_t j = 0; j < in_mds.extent(0); j++) {
-            in_copy(i, j) /= pivot;
-            out_mds(i, j) /= pivot;
-        }
-
-        for (index_t j = 0; j < in_mds.extent(0); j++) {
-            if (i == j) {
-                continue;
-            }
-
-            const auto factor = in_copy(j, i);
-
-            if (factor == 0) {
-                continue;
-            }
-
-            for (index_t k = 0; k < in_mds.extent(0); k++) {
-                in_copy(j, k) -= factor * in_copy(i, k);
-                out_mds(j, k) -= factor * out_mds(i, k);
-            }
-        }
-    }
-
-    return true;
+    // Generate the identity on demand. Its order also equals the output
+    // column count, which can be the only statically known dimension.
+    return detail::solve_columns<calc_t, decltype(out_mds)::static_extent(1),
+                                 accuracy>(
+        in_mds, out_mds,
+        [](std::size_t i, std::size_t col) { return i == col; });
 }
 
 } // namespace ufunc
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt}) {
+[[nodiscard]] constexpr auto inv(P, auto &&in,
+                                 out_t &&out = out_t{std::nullopt})
+    requires detail::square_call_c<dtype, decltype(in), out_t>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    detail::check_square(in_mds);
 
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
@@ -112,17 +49,39 @@ template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
     auto valid = core::make_broadcasted_tensor<bool>(
         std::index_sequence<2>{}, core::extents<std::uint8_t>{}, in_mds);
 
-    core::batch<backend, core::alias_mode_v<out_t, mode>>(
-        [](auto &&in, auto &&out, auto &&valid) {
-            valid = ufunc::inv_ufunc_native<calc_t>(
-                std::forward<decltype(in)>(in),
-                std::forward<decltype(out)>(out));
-        },
-        std::index_sequence<2, 2, 0>{},
-        std::integer_sequence<bool, true, false, false>{}, in_mds, out_md,
-        core::detail::scratch_output{valid});
+    constexpr auto policy = core::alias_mode_v<out_t>;
+    const auto run = [&](const auto &matrix) {
+        core::batch<P::backend, policy>(
+            [](auto &&in, auto &&out, auto &&valid) {
+                valid = ufunc::inv_ufunc_native<calc_t, P::accuracy>(
+                    std::forward<decltype(in)>(in),
+                    std::forward<decltype(out)>(out));
+            },
+            std::index_sequence<2, 2, 0>{},
+            std::integer_sequence<bool, true, false, false>{}, matrix, out_md,
+            core::detail::scratch_output{valid});
+    };
 
-    return std::pair{out_md, valid};
+    // Reuse the same values for pivots, residuals and precision retries.
+    // AUTO and ALWAYS_COPY already stage non-direct inputs. A broadcast
+    // with no systems must not read even a singleton operand.
+    if (!core::to_mdspan(valid).empty()) {
+        if constexpr (policy == core::AliasMode::NO_ALIAS)
+            core::detail::with_stable_input(in_mds, run);
+        else
+            run(in_mds);
+    }
+
+    return std::pair{std::move(out_md), std::move(valid)};
+}
+
+template <typename dtype = void, typename out_t = std::nullopt_t>
+[[nodiscard]] constexpr auto inv(auto &&in, out_t &&out = out_t{std::nullopt})
+    requires detail::square_call_c<dtype, decltype(in), out_t>
+{
+    return mdtensor::linalg::inv<dtype>(exec::default_policy,
+                                        std::forward<decltype(in)>(in),
+                                        std::forward<out_t>(out));
 }
 
 } // namespace mdtensor::linalg

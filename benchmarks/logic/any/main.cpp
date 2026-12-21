@@ -9,43 +9,33 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr auto dispatch = benchmarking::Dispatch::batch;
+
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(md::dims<2>{len, len});
+        const auto in = benchmarking::input<dtype>(md::dims<2>{len, len});
 
-            } else {
-                return md::random::randint<dtype>(md::dims<2>{len, len});
-            }
-        }();
-
-        auto out = md::empty<dtype>(md::dims<1>{len});
+        auto out = md::empty<bool>(md::dims<1>{len});
 
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::any<false, backend>(in, md::axes<0>{}, out));
+            static_cast<void>(md::any(policy, in, md::axes<0>{}, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "nxn";
 
     settings.benchmark_name = "any";
+    settings.complexity = benchmark::oNSquared;
     settings.defaults.dtype = "b";
-    settings.defaults.backend = "auto";
     settings.defaults.range_end = 10'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

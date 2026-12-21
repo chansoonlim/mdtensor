@@ -8,6 +8,7 @@
  */
 
 #include "tests/common/gtest.hpp"
+#include "tests/common/property.hpp"
 
 #include <type_traits>
 
@@ -64,8 +65,8 @@ TEST(compile_time, 1) {
 
     constexpr md::core::tensor<value_t, md::extents<index_t, 3, 2>> expected{
         {0, 1, 2, 3, 4, 5}};
-    STATIC_ASSERT_MD_EQ(
-        md::core::reshape(a, md::extents<index_t, 3, 2>{}), expected);
+    STATIC_ASSERT_MD_EQ(md::core::reshape(a, md::extents<index_t, 3, 2>{}),
+                        expected);
 }
 
 TEST(compile_time, 2) {
@@ -76,8 +77,8 @@ TEST(compile_time, 2) {
 
     constexpr md::core::tensor<value_t, md::extents<index_t, 2, 3>> expected{
         {0, 1, 2, 3, 4, 5}};
-    STATIC_ASSERT_MD_EQ(
-        md::core::reshape(a, md::extents<index_t, 2, 3>{}), expected);
+    STATIC_ASSERT_MD_EQ(md::core::reshape(a, md::extents<index_t, 2, 3>{}),
+                        expected);
 }
 
 TEST(compile_time, 3) {
@@ -105,7 +106,8 @@ TEST(ReshapeCopyMode, SameStaticShapePreservesSharingAndConstness) {
 
         static_assert(md::mdspan_c<decltype(view)>);
         static_assert(md::mdspan_c<decltype(read_only)>);
-        static_assert(std::is_const_v<typename decltype(read_only)::element_type>);
+        static_assert(
+            std::is_const_v<typename decltype(read_only)::element_type>);
         static_assert(md::mdspan_c<decltype(automatic)>);
         static_assert(md::mdarray_c<decltype(copy)>);
 
@@ -127,4 +129,46 @@ TEST(ReshapeCopyMode, SameDynamicShapeAndMixedExtentsShareStorage) {
     view(1, 1) = 8;
     EXPECT_EQ(input(1, 1), 8);
     EXPECT_EQ(mixed(1, 1), 8);
+}
+
+TEST(ReshapeCopyMode, RejectsNarrowTargetBeforeBuildingView) {
+    md::tensor<int, md::dims<1>> values(md::dims<1>{400});
+    const auto target = md::dims<2, std::uint8_t>{20, 20};
+    EXPECT_THROW(static_cast<void>(
+                     md::reshape<md::core::CopyMode::FALSE>(values, target)),
+                 std::length_error);
+}
+
+TEST(ReshapeCopyMode, GeneratedPaddedViewsFollowLogicalOffsets) {
+    namespace ex = md::core::stdex;
+    using md::core::CopyMode;
+    using Right =
+        md::core::mdarray<int, md::dims<2>, ex::layout_right_padded<8>>;
+    using Left = md::core::mdarray<int, md::dims<2>, ex::layout_left_padded<8>>;
+    md_test::for_cases(0x5ab1u, 64, [](auto &rng) {
+        const int n = rng.integer(1, 32);
+        Right row(1, n);
+        Left col(n, 1);
+        const auto target = md::dims<1>{n};
+        auto r = md::reshape<CopyMode::FALSE>(row, target);
+        auto c = md::reshape<CopyMode::FALSE>(col, target);
+        EXPECT_EQ(r.data_handle(), row.data());
+        EXPECT_EQ(c.data_handle(), col.data());
+        for (int i = 0; i < n; ++i) {
+            r(i) = i + 1;
+            c(i) = -i - 1;
+            EXPECT_EQ(row(0, i), i + 1);
+            EXPECT_EQ(col(i, 0), -i - 1);
+        }
+
+        Right rows(2, n);
+        if (n % 8 != 0) {
+            EXPECT_THROW(static_cast<void>(md::reshape<CopyMode::FALSE>(
+                             rows, md::dims<1>{2 * n})),
+                         std::invalid_argument);
+        } else {
+            auto flat = md::reshape<CopyMode::FALSE>(rows, md::dims<1>{2 * n});
+            EXPECT_EQ(flat.data_handle(), rows.data());
+        }
+    });
 }

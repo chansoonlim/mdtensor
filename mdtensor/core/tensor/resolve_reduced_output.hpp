@@ -46,8 +46,8 @@ resolve_reduced_output(auto &&out, std::integer_sequence<axes_t, axes...> dims,
                        uout_exts_t &&uout_exts, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return resolve_reduced_output<dtype, keepdims>(
-            std::forward<decltype(out)>(out),
-            dims, std::index_sequence<((void)Is, 0)...>{},
+            std::forward<decltype(out)>(out), dims,
+            std::index_sequence<((void)Is, 0)...>{},
             std::forward<uout_exts_t>(uout_exts),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});
@@ -101,8 +101,8 @@ resolve_reduced_outputs(auto &&out_tuple,
                         auto &&uout_exts_tuple, auto &&...ins) {
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return resolve_reduced_outputs<dtype, keepdims>(
-            std::forward<decltype(out_tuple)>(out_tuple),
-            dims, std::index_sequence<((void)Is, 0)...>{},
+            std::forward<decltype(out_tuple)>(out_tuple), dims,
+            std::index_sequence<((void)Is, 0)...>{},
             std::forward<decltype(uout_exts_tuple)>(uout_exts_tuple),
             std::forward<decltype(ins)>(ins)...);
     }(std::make_index_sequence<sizeof...(ins)>{});

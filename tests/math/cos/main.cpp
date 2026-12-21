@@ -46,8 +46,10 @@ TEST(static_input, 1) {
     static constexpr md::tensor<value_t, md::extents<index_t, 3>> expected{
         {1, 6.12303177e-17, -1}};
 
-    md_test::check_cmath([] { return std::cos(0.5); }, [] {
-        const auto out = md::cos(x);
-        return md_test::compare<md_test::op::close>(out, expected).passed();
-    });
+    md_test::check_cmath(
+        [] { return std::cos(0.5); },
+        [] {
+            const auto out = md::cos(x);
+            return md_test::compare<md_test::op::close>(out, expected).passed();
+        });
 }

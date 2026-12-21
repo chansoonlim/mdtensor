@@ -107,9 +107,10 @@ TEST(compile_time, 3) {
 namespace {
 template <typename D, typename A, typename B, typename Out = std::nullopt_t,
           typename Mask = std::nullopt_t>
-concept can_add = requires(const A &a, const B &b, Out &&out, const Mask &mask) {
-    md::add<D>(a, b, std::forward<Out>(out), mask);
-};
+concept can_add =
+    requires(const A &a, const B &b, Out &&out, const Mask &mask) {
+        md::add<D>(a, b, std::forward<Out>(out), mask);
+    };
 
 TEST(AddDtype, ExplicitDtypeUsesSameKindInputs) {
     // NumPy 2.3.5, np.add(float64, float64, dtype=int32) raises TypeError.
@@ -123,7 +124,8 @@ TEST(AddDtype, ExplicitDtypeUsesSameKindInputs) {
     static_assert(can_add<std::int8_t, int, std::uint8_t>);
     static_assert(can_add<float, double, int>);
     static_assert(can_add<bool, bool, bool>);
-    static_assert(md::add<int>(static_cast<int>(1.7), static_cast<int>(1.7)) == 2);
+    static_assert(md::add<int>(static_cast<int>(1.7), static_cast<int>(1.7)) ==
+                  2);
     EXPECT_EQ(md::add<std::int8_t>(130, 1), -125);
 }
 

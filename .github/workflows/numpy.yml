@@ -1,0 +1,52 @@
+name: NumPy differential checks
+
+on:
+  schedule:
+    - cron: '17 19 * * 4'
+  workflow_dispatch:
+  push:
+    branches: [fix/stabilize]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: numpy-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    name: NumPy on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the pinned mdspan revision
+        id: mdspan
+        run: |
+          revision=$(sed -nE 's/.*strip_prefix = "mdspan-([[:xdigit:]]{40})".*/\1/p' MODULE.bazel)
+          test "${#revision}" = 40
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: kokkos/mdspan
+          ref: ${{ steps.mdspan.outputs.revision }}
+          path: .ci-mdspan
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Compare regular and relaxed kernels
+        env:
+          TRIALS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1500' || '64' }}
+        run: |
+          python3 -m pip install --only-binary=:all: numpy==2.3.5
+          bash .github/ci/numpy_checks.sh .ci-mdspan/include --trials "$TRIALS"

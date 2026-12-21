@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -55,6 +56,36 @@ constexpr bool interleaved() {
            dst(2, 1) == -3;
 }
 
+TEST(CoreAlias, TaggedAssignmentChecksBeforeWriting) {
+    // Match the portable truncation and modulo policy of copyto<int8_t>.
+    static_assert([] {
+        using E = md::dims<1>;
+        double data[]{1.5, -129., 200.25};
+        std::int8_t values[3]{};
+        const md::mdspan<double, E> src(data, 3);
+        const md::mdspan<std::int8_t, E> dst(values, 3);
+        md::always_copy(dst) = src;
+        return values[0] == 1 && values[1] == 127 && values[2] == -56;
+    }());
+    md::tensor<double, Shape> source{{1.5, -129., 200.25}};
+    md::tensor<std::int8_t, Shape> out{};
+    const auto check = [&](auto dst) {
+        source(2) = 200.25;
+        dst = source;
+        EXPECT_MD_EQ(out, (decltype(out){{1, 127, -56}}));
+        for (const double v : {std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity()}) {
+            md::fill(out, 9);
+            source(2) = v;
+            EXPECT_THROW(dst = source, std::invalid_argument);
+            EXPECT_MD_EQ(out, 9);
+        }
+    };
+    check(md::noalias(out));
+    check(md::always_copy(out));
+    check(md::with_alias_mode<md::AliasMode::AUTO>(out));
+}
+
 TEST(CoreAlias, DisjointColumnsAreAllowed) {
     static_assert(interleaved());
     EXPECT_TRUE(interleaved());
@@ -91,9 +122,9 @@ TEST(CoreAlias, RejectPartialOutputCollisionBeforeKernel) {
                  std::invalid_argument);
     EXPECT_THROW(md::core::batch(kernel, flags, x, a, md::always_copy(b)),
                  std::invalid_argument);
-    EXPECT_THROW(md::core::reduce(kernel, md::axes<0>{}, flags, x,
-                                  dst[0], dst[0]),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        md::core::reduce(kernel, md::axes<0>{}, flags, x, dst[0], dst[0]),
+        std::invalid_argument);
     EXPECT_FALSE(called);
 }
 
@@ -197,12 +228,12 @@ TEST(CoreAlias, RandomForwardsOutputTags) {
     Row b{{4, 0, 2}};
     static_cast<void>(
         md::random::uniform(Shape{}, a(0), 10.0, md::always_copy(a), seed));
-    EXPECT_MD_EQ(
-        a, md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed));
+    EXPECT_MD_EQ(a,
+                 md::random::uniform(Shape{}, 4.0, 10.0, std::nullopt, seed));
     static_cast<void>(
         md::random::randint<int>(Shape{}, b(0), 10, md::always_copy(b), seed));
-    EXPECT_MD_EQ(
-        b, md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed));
+    EXPECT_MD_EQ(b,
+                 md::random::randint<int>(Shape{}, 4, 10, std::nullopt, seed));
     static_cast<void>(md::random::rand(Shape{}, md::noalias(a), seed));
     EXPECT_MD_EQ(a, md::random::rand(Shape{}, std::nullopt, seed));
 }
@@ -256,10 +287,10 @@ TEST(CoreAlias, FillSnapshotsScalarBeforeWriting) {
 TEST(CoreAlias, ParallelFillWithScalarInDestination) {
     auto dst = md::ones<double>(4096);
     dst(0) = 2;
-    md::fill<Backend::OPENMP>(dst, dst(0));
+    md::fill(md::exec::openmp, dst, dst(0));
     EXPECT_MD_EQ(dst, 2.0);
     dst(0) = 3;
-    md::fill<Backend::OPENMP>(md::always_copy(dst), dst(0));
+    md::fill(md::exec::openmp, md::always_copy(dst), dst(0));
     EXPECT_MD_EQ(dst, 3.0);
 }
 #endif

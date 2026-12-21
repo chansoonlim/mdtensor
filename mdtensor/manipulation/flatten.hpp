@@ -14,43 +14,22 @@
 namespace mdtensor {
 namespace detail {
 
-template <std::size_t... Extents>
-[[nodiscard]] consteval std::size_t flatten_static_extent() noexcept {
-    static_assert(sizeof...(Extents) > 0,
-                  "At least one extent must be provided for flattening.");
-
-    if constexpr (((Extents == core::dyn) || ...)) {
-        return core::dyn;
-
+template <core::extents_c Shape>
+[[nodiscard]] constexpr auto flatten_extents(const Shape &in) {
+    using index_t =
+        core::derived_index_t<Shape::rank(), typename Shape::index_type>;
+    if constexpr (Shape::rank_dynamic() == 0) {
+        // The empty product of a scalar shape is one.
+        return core::extents<index_t, core::extents_size(Shape{})>{};
     } else {
-        return (Extents * ...);
+        return core::dims<1, index_t>{
+            static_cast<index_t>(core::extents_size(in))};
     }
-}
-
-template <typename index_t, std::convertible_to<index_t>... exts_t>
-[[nodiscard]] constexpr index_t flatten_extent(exts_t &&...exts) noexcept {
-    static_assert(sizeof...(exts) > 0,
-                  "At least one extent must be provided for flattening.");
-
-    return (exts * ...);
-}
-
-template <core::extents_c in_t>
-[[nodiscard]] constexpr auto flatten_extents(in_t &&in) noexcept {
-    using base_t = std::remove_cvref_t<in_t>;
-    using index_t = typename base_t::index_type;
-
-    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        return core::extents<
-            typename base_t::index_type,
-            flatten_static_extent<base_t::static_extent(Is)...>()>{
-            flatten_extent<index_t>(in.extent(Is)...)};
-    }(std::make_index_sequence<base_t::rank()>{});
 }
 
 } // namespace detail
 
-[[nodiscard]] constexpr auto flatten(auto &&in) {
+[[nodiscard]] constexpr auto flatten(core::detail::data_operand auto &&in) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     return reshape<core::CopyMode::TRUE>(

@@ -7,38 +7,43 @@
  * See README and LICENSE files for full attribution details.
  */
 
-#include "benchmarks/common/benchmarking.hpp"
-
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
+#include "benchmarks/common/contraction.hpp"
 
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr bool compare_accuracy = true;
+    static constexpr auto dispatch = benchmarking::Dispatch::single;
+    static constexpr auto kernel(std::size_t) { return "kernel=contraction"; }
+
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in1 = md::ones<dtype>(md::dims<1>{len});
-        const auto in2 = md::ones<dtype>(md::dims<2>{len, len});
+        const auto in1 =
+            benchmarking::contraction_input<dtype>(md::dims<1>{len}, 1);
+        const auto in2 =
+            benchmarking::contraction_input<dtype>(md::dims<2>{len, len}, 2);
         auto out = md::empty<dtype>(len);
 
+        static_cast<void>(md::linalg::vecmat(policy, in1, in2, out));
+        benchmarking::check_contraction<policy.accuracy>(
+            state, 1, len, len, in1.data(), in2.data(), out.data());
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::linalg::vecmat<void, backend>(in1, in2, out));
+            static_cast<void>(md::linalg::vecmat(policy, in1, in2, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
 int main(int argc, char **argv) {
     benchmarking::Settings settings;
+    settings.shape = "n, nxn";
 
+    settings.shape += ", signed random floats or integer ones";
     settings.benchmark_name = "vecmat";
+    settings.complexity = benchmark::oNSquared;
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
 
     settings.defaults.range_multiplier = false;
     settings.defaults.range_step = 1;

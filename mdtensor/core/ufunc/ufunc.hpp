@@ -33,6 +33,15 @@ concept ufunc_dtype_c = std::same_as<T, void> || std::is_arithmetic_v<T>;
 template <typename T>
 concept ufunc_optional_input_c = nullopt_t_c<T> || arithmetic_tensor_c<T>;
 
+// Some APIs also accept adapters. Output tags provide a view for writes
+// but must never bind as an input, shape prototype or tolerance.
+template <class T>
+concept readable_operand_c =
+    arithmetic_tensor_c<T> || (!alias_output_c<T> && requires(T &operand) {
+        { operand.to_mdspan() } -> mdspan_c;
+        requires arithmetic_md_c<decltype(operand.to_mdspan())>;
+    });
+
 // NumPy same_kind for the real arithmetic types supported here. Width can
 // decrease within a kind. This is separate from the ufunc out constraint.
 template <typename From, typename To>
@@ -59,7 +68,7 @@ concept ufunc_inputs_c =
 template <typename out_t, typename result_t>
 concept ufunc_assignable_c =
     arithmetic_md_c<out_t> && !std::is_const_v<out_t> &&
-    !std::is_const_v<typename out_t::element_type> &&
+    writable_reference_c<out_t> &&
     std::same_as<promote_type_t<result_t, typename out_t::value_type>,
                  typename out_t::value_type>;
 
@@ -71,13 +80,11 @@ using output_view_t = decltype(core::to_mdspan(std::declval<T>()));
 template <typename T>
 concept ufunc_destination_c =
     (writable_output_c<T &&> || alias_output_c<T>) &&
-    arithmetic_md_c<output_view_t<T>> &&
-    !std::is_const_v<typename output_view_t<T>::element_type>;
+    arithmetic_md_c<output_view_t<T>> && writable_reference_c<output_view_t<T>>;
 
 template <typename out_t, typename result_t>
 concept ufunc_output_c =
-    nullopt_t_c<out_t> ||
-    (ufunc_destination_c<out_t> &&
-     ufunc_assignable_c<output_view_t<out_t>, result_t>);
+    nullopt_t_c<out_t> || (ufunc_destination_c<out_t> &&
+                           ufunc_assignable_c<output_view_t<out_t>, result_t>);
 
 } // namespace mdtensor::core

@@ -9,34 +9,23 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr auto dispatch = benchmarking::Dispatch::batch;
+
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(len);
-
-            } else {
-                return md::random::randint<dtype>(len);
-            }
-        }();
+        const auto in = benchmarking::input<dtype>(len);
 
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            auto out = md::copy<void, backend>(in);
+            auto out = md::copy(policy, in);
 
             benchmark::DoNotOptimize(out);
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
@@ -45,7 +34,6 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "copy";
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

@@ -9,13 +9,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 
 #include "../creation/arange.hpp"
 #include "../creation/copy.hpp"
 #include "../creation/empty.hpp"
-#include "../math/absolute.hpp"
 
 #include "detail/factorization.hpp"
 
@@ -49,49 +50,13 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     assert(u_mds.extent(1) == n);
 
     // initialize
-    auto in_copy = copy<calc_t>(in_mds);
-    auto row_order = empty<index_t>(core::extents<index_t, m_s>{m});
+    auto in_copy = mdtensor::copy<calc_t>(in_mds);
+    auto row_order = mdtensor::empty<index_t>(core::extents<index_t, m_s>{m});
     for (index_t i = 0; i < m; i++) {
         row_order(i) = i;
     }
 
-    // Compute LU decomposition with partial pivoting
-    for (index_t i = 0; i < k; i++) {
-        // find maximum element in the current column
-        index_t pivot_row = i;
-        auto max_abs = absolute(in_copy(i, i));
-
-        for (index_t j = i + 1; j < m; j++) {
-            const auto candidate = absolute(in_copy(j, i));
-            if (candidate > max_abs) {
-                max_abs = candidate;
-                pivot_row = j;
-            }
-        }
-
-        // swap row if necessary
-        if (pivot_row != i) {
-            for (index_t j = 0; j < n; j++) {
-                std::swap(in_copy(i, j), in_copy(pivot_row, j));
-            }
-            std::swap(row_order(i), row_order(pivot_row));
-        }
-
-        if (max_abs == 0) {
-            continue;
-        }
-
-        // compute the multipliers and update the U matrix
-        for (index_t j = i + 1; j < m; j++) {
-            in_copy(j, i) /= in_copy(i, i);
-
-            const auto factor = in_copy(j, i);
-
-            for (index_t k = i + 1; k < n; k++) {
-                in_copy(j, k) -= factor * in_copy(i, k);
-            }
-        }
-    }
+    detail::factor_lu(in_copy, row_order);
 
     // Generate P
     for (index_t i = 0; i < m; i++) {
@@ -103,7 +68,8 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     for (index_t i = 0; i < m; i++) {
         for (index_t j = 0; j < k; j++) {
             if (i > j) {
-                l_mds(i, j) = in_copy(i, j);
+                using out_t = typename decltype(l_mds)::value_type;
+                l_mds(i, j) = core::detail::fp_cast<out_t>(in_copy(i, j));
 
             } else if (i == j) {
                 l_mds(i, j) = 1;
@@ -118,7 +84,8 @@ constexpr void lu_p_indices_ufunc(auto &&in, auto &&p_indices, auto &&l,
     for (index_t i = 0; i < k; i++) {
         for (index_t j = 0; j < n; j++) {
             if (i <= j) {
-                u_mds(i, j) = in_copy(i, j);
+                using out_t = typename decltype(u_mds)::value_type;
+                u_mds(i, j) = core::detail::fp_cast<out_t>(in_copy(i, j));
 
             } else {
                 u_mds(i, j) = 0;
@@ -141,9 +108,9 @@ constexpr void lu_full_ufunc(auto &&in, auto &&p, auto &&l, auto &&u) {
 
     const index_t m = in_mds.extent(0);
 
-    auto p_indices = empty<index_t>(core::extents<index_t, m_s>{m});
+    auto p_indices = mdtensor::empty<index_t>(core::extents<index_t, m_s>{m});
 
-    lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l_mds, u_mds);
+    ufunc::lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l_mds, u_mds);
 
     for (index_t i = 0; i < m; i++) {
         for (index_t j = 0; j < m; j++) {
@@ -179,10 +146,10 @@ constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
     const index_t n = in_mds.extent(1);
     const index_t k = m < n ? m : n;
 
-    auto p_indices = empty<index_t>(core::extents<index_t, m_s>{m});
-    auto l = empty<value_t>(core::extents<index_t, m_s, k_s>{m, k});
+    auto p_indices = mdtensor::empty<index_t>(core::extents<index_t, m_s>{m});
+    auto l = mdtensor::empty<value_t>(core::extents<index_t, m_s, k_s>{m, k});
 
-    lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l, u_mds);
+    ufunc::lu_p_indices_ufunc<calc_t>(in_mds, p_indices, l, u_mds);
 
     // Apply the permutation to L
     for (index_t i = 0; i < m; i++) {
@@ -195,6 +162,122 @@ constexpr void lu_permute_l_ufunc(auto &&in, auto &&pl, auto &&u) {
 } // namespace ufunc
 
 namespace detail {
+
+template <class View> struct lu_sizes {
+    static constexpr auto m = View::static_extent(View::rank() - 2);
+    static constexpr auto n = View::static_extent(View::rank() - 1);
+    static constexpr auto k = m == dyn || n == dyn ? dyn : std::min(m, n);
+};
+
+template <class... Out> [[nodiscard]] consteval bool lu_tags_compatible() {
+    constexpr auto has = [](core::AliasMode mode) {
+        return (
+            (core::alias_output_c<Out> && core::alias_mode_v<Out> == mode) ||
+            ...);
+    };
+    return !(has(core::AliasMode::NO_ALIAS) &&
+             has(core::AliasMode::ALWAYS_COPY));
+}
+
+template <class Tuple, std::size_t I>
+using lu_element_t = decltype(std::get<I>(std::declval<Tuple>()));
+
+// A dynamic input dimension can be fixed by any supplied factor. Unify
+// those dimensions across the tuple before checking k = min(m, n).
+template <class Out> constexpr std::size_t lu_axis(std::size_t axis) {
+    if constexpr (core::nullopt_t_c<Out>)
+        return core::dyn;
+    else
+        return core::output_view_t<Out>::static_extent(axis);
+}
+
+template <class View, bool Indices, class P, class L, class U>
+[[nodiscard]] consteval bool lu_factors_match() {
+    const auto match = [](std::size_t &known, std::size_t axis) {
+        if (known == core::dyn)
+            known = axis;
+        return axis == core::dyn || known == axis;
+    };
+    constexpr auto row = View::rank() - 2;
+    for (std::size_t i = 0; i < row; ++i) {
+        auto dim = View::static_extent(i);
+        if (!match(dim, lu_axis<P>(i)) || !match(dim, lu_axis<L>(i)) ||
+            !match(dim, lu_axis<U>(i)))
+            return false;
+    }
+    auto m = lu_sizes<View>::m;
+    auto n = lu_sizes<View>::n;
+    auto k = lu_axis<L>(row + 1);
+    if (!match(m, lu_axis<P>(row)) ||
+        (!Indices && !match(m, lu_axis<P>(row + 1))) ||
+        !match(m, lu_axis<L>(row)) || !match(n, lu_axis<U>(row + 1)) ||
+        !match(k, lu_axis<U>(row)))
+        return false;
+    if (k != core::dyn &&
+        (k > m || k > n ||
+         (m != core::dyn && n != core::dyn && k != std::min(m, n))))
+        return false;
+    return lu_tags_compatible<P, L, U>();
+}
+
+// Inspect each element in its original value category. A temporary tuple
+// of references or tagged views is valid, a tuple of temporary owners is not.
+template <bool Permute, bool Indices, class D, class View, class Tuple>
+[[nodiscard]] consteval bool lu_outputs_match() {
+    using tuple_t = std::remove_cvref_t<Tuple>;
+    if constexpr (core::nullopt_t_c<Tuple>) {
+        return true;
+    } else if constexpr (!requires { std::tuple_size<tuple_t>::value; }) {
+        return false;
+    } else if constexpr (std::tuple_size_v<tuple_t> != (Permute ? 2 : 3)) {
+        return false;
+    } else if constexpr (!requires { std::get<0>(std::declval<Tuple>()); }) {
+        return false;
+    } else {
+        using calc_t = factorization_type_t<D, View>;
+        using sizes = lu_sizes<View>;
+        using index_t = typename View::index_type;
+        using batch =
+            core::slice_extents_from_left_t<View::rank() - 2,
+                                            typename View::extents_type>;
+        using l = core::extents<index_t, sizes::m, sizes::k>;
+        using u = core::extents<index_t, sizes::k, sizes::n>;
+        using L = lu_element_t<Tuple, Permute ? 0 : 1>;
+        using U = lu_element_t<Tuple, Permute ? 1 : 2>;
+        using lower = decltype(core::compose_extents(batch{}, l{}));
+        using upper = decltype(core::compose_extents(batch{}, u{}));
+        if constexpr (!factor_output_c<L, calc_t, lower> ||
+                      !factor_output_c<U, calc_t, upper>) {
+            return false;
+        } else if constexpr (Permute) {
+            return lu_factors_match<View, false, std::nullopt_t, L, U>();
+        } else {
+            using P = lu_element_t<Tuple, 0>;
+            using p =
+                std::conditional_t<Indices, core::extents<index_t, sizes::m>,
+                                   core::extents<index_t, sizes::m, sizes::m>>;
+            using shape = decltype(core::compose_extents(batch{}, p{}));
+            if constexpr (!factor_output_c<P, bool, shape>) {
+                return false;
+            } else {
+                if constexpr (Indices && !core::nullopt_t_c<P>) {
+                    using value_t = typename core::output_view_t<P>::value_type;
+                    if constexpr (core::bool_c<value_t>)
+                        return false;
+                }
+                return lu_factors_match<View, Indices, P, L, U>();
+            }
+        }
+    }
+}
+
+template <bool Permute, bool Indices, class D, class In, class Tuple>
+concept lu_call_c =
+    !(Permute && Indices) && core::ufunc_dtype_c<D> && factor_input_c<In> &&
+    core::arithmetic_md_c<decltype(core::to_mdspan(std::declval<In>()))> &&
+    (decltype(core::to_mdspan(std::declval<In>()))::rank() >= 2) &&
+    lu_outputs_match<Permute, Indices, D,
+                     decltype(core::to_mdspan(std::declval<In>())), Tuple>();
 
 // Preserve the value category of each output so a temporary tuple of
 // owning tensors cannot leave dangling views in the result.
@@ -267,19 +350,34 @@ template <typename calc_t, core::extents_c p_exts_t>
         core::resolve_output<calc_t>(u_out, core::compose_extents(batch, u))};
 }
 
-// A tag on any output applies to the entire factorization.
-template <core::AliasMode Mode>
-[[nodiscard]] constexpr auto lu_outputs(auto &&outputs) {
+// Snapshot the source for any always_copy request. Skip overlap checks
+// only when every supplied destination promises to be disjoint. A fresh
+// slot has no prior storage and contributes NO_ALIAS to this decision.
+template <class Input> [[nodiscard]] constexpr auto lu_outputs(auto &&outputs) {
     if constexpr (core::nullopt_t_c<decltype(outputs)>) {
-        constexpr auto policy = core::alias_mode_v<std::nullopt_t, Mode>;
+        constexpr auto policy = core::alias_mode_v<std::nullopt_t>;
         return std::pair{std::integral_constant<core::AliasMode, policy>{},
                          std::nullopt};
 
     } else {
         return std::apply(
             []<typename... Out>(Out &&...out) {
+                // A disjoint destination cannot waive checked input
+                // conversions. Finish those before any batch writes.
+                using enum core::AliasMode;
+                constexpr auto mode = [] {
+                    if constexpr (((core::alias_mode_v<Out> == NO_ALIAS) &&
+                                   ...))
+                        return NO_ALIAS;
+                    else if constexpr (((core::alias_mode_v<Out> ==
+                                         ALWAYS_COPY) ||
+                                        ...))
+                        return ALWAYS_COPY;
+                    else
+                        return AUTO;
+                }();
                 constexpr auto policy =
-                    core::combined_alias_mode_v<Mode, Out...>;
+                    core::detail::checked_input_policy<mode, false, Input>;
                 return std::pair{
                     std::integral_constant<core::AliasMode, policy>{},
                     std::tuple{lu_output(std::forward<Out>(out))...}};
@@ -290,11 +388,12 @@ template <core::AliasMode Mode>
 
 } // namespace detail
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
+lu_p_indices(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, true, dtype, decltype(in), out_tuple_t>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using in_mds_t = decltype(in_mds);
@@ -302,16 +401,9 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     constexpr std::size_t rank = in_mds_t::rank();
 
-    constexpr std::size_t m_s = in_mds_t::static_extent(rank - 2);
-    constexpr std::size_t n_s = in_mds_t::static_extent(rank - 1);
-    constexpr std::size_t k_s = [] {
-        if constexpr (m_s == dyn || n_s == dyn) {
-            return dyn;
-
-        } else {
-            return m_s < n_s ? m_s : n_s;
-        }
-    }();
+    constexpr auto m_s = detail::lu_sizes<in_mds_t>::m;
+    constexpr auto n_s = detail::lu_sizes<in_mds_t>::n;
+    constexpr auto k_s = detail::lu_sizes<in_mds_t>::k;
 
     const index_t m = in_mds.extent(rank - 2);
     const index_t n = in_mds.extent(rank - 1);
@@ -320,13 +412,13 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
-        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
+        detail::lu_outputs<in_mds_t>(std::forward<out_tuple_t>(out_tuple));
     auto [p_indices_md, l_md, u_md] = detail::lu_factors<calc_t>(
         outputs, core::slice_extents_from_left<rank - 2>(in_mds.extents()),
         core::extents<index_t, m_s>{m}, core::extents<index_t, m_s, k_s>{m, k},
         core::extents<index_t, k_s, n_s>{k, n});
 
-    core::batch<backend, decltype(policy)::value>(
+    core::batch<P::backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_p_indices_ufunc<calc_t>(
                 std::forward<decltype(elems)>(elems)...);
@@ -339,11 +431,22 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
                       std::move(u_md)};
 }
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, true, dtype, decltype(in), out_tuple_t>
+{
+    return mdtensor::linalg::lu_p_indices<dtype>(
+        exec::default_policy, std::forward<decltype(in)>(in),
+        std::forward<out_tuple_t>(out_tuple));
+}
+
+template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
+lu_full(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, false, dtype, decltype(in), out_tuple_t>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using in_mds_t = decltype(in_mds);
@@ -351,16 +454,9 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     constexpr std::size_t rank = in_mds_t::rank();
 
-    constexpr std::size_t m_s = in_mds_t::static_extent(rank - 2);
-    constexpr std::size_t n_s = in_mds_t::static_extent(rank - 1);
-    constexpr std::size_t k_s = [] {
-        if constexpr (m_s == dyn || n_s == dyn) {
-            return dyn;
-
-        } else {
-            return m_s < n_s ? m_s : n_s;
-        }
-    }();
+    constexpr auto m_s = detail::lu_sizes<in_mds_t>::m;
+    constexpr auto n_s = detail::lu_sizes<in_mds_t>::n;
+    constexpr auto k_s = detail::lu_sizes<in_mds_t>::k;
 
     const index_t m = in_mds.extent(rank - 2);
     const index_t n = in_mds.extent(rank - 1);
@@ -369,14 +465,14 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
-        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
+        detail::lu_outputs<in_mds_t>(std::forward<out_tuple_t>(out_tuple));
     auto [p_md, l_md, u_md] = detail::lu_factors<calc_t>(
         outputs, core::slice_extents_from_left<rank - 2>(in_mds.extents()),
         core::extents<index_t, m_s, m_s>{m, m},
         core::extents<index_t, m_s, k_s>{m, k},
         core::extents<index_t, k_s, n_s>{k, n});
 
-    core::batch<backend, decltype(policy)::value>(
+    core::batch<P::backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_full_ufunc<calc_t>(
                 std::forward<decltype(elems)>(elems)...);
@@ -388,11 +484,22 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     return std::tuple{std::move(p_md), std::move(l_md), std::move(u_md)};
 }
 
-template <typename dtype = void, core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<false, false, dtype, decltype(in), out_tuple_t>
+{
+    return mdtensor::linalg::lu_full<dtype>(
+        exec::default_policy, std::forward<decltype(in)>(in),
+        std::forward<out_tuple_t>(out_tuple));
+}
+
+template <typename dtype = void, core::policy_c P,
           typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
+lu_permute_l(P, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<true, false, dtype, decltype(in), out_tuple_t>
+{
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
 
     using in_mds_t = decltype(in_mds);
@@ -400,16 +507,9 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
 
     constexpr std::size_t rank = in_mds_t::rank();
 
-    constexpr std::size_t m_s = in_mds_t::static_extent(rank - 2);
-    constexpr std::size_t n_s = in_mds_t::static_extent(rank - 1);
-    constexpr std::size_t k_s = [] {
-        if constexpr (m_s == dyn || n_s == dyn) {
-            return dyn;
-
-        } else {
-            return m_s < n_s ? m_s : n_s;
-        }
-    }();
+    constexpr auto m_s = detail::lu_sizes<in_mds_t>::m;
+    constexpr auto n_s = detail::lu_sizes<in_mds_t>::n;
+    constexpr auto k_s = detail::lu_sizes<in_mds_t>::k;
 
     const index_t m = in_mds.extent(rank - 2);
     const index_t n = in_mds.extent(rank - 1);
@@ -418,14 +518,14 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
     using calc_t = detail::factorization_type_t<dtype, decltype(in_mds)>;
 
     auto [policy, outputs] =
-        detail::lu_outputs<mode>(std::forward<out_tuple_t>(out_tuple));
+        detail::lu_outputs<in_mds_t>(std::forward<out_tuple_t>(out_tuple));
     auto [pl_md, u_md] = core::resolve_broadcasted_outputs<calc_t>(
         outputs, std::index_sequence<2>{},
         std::tuple{core::extents<index_t, m_s, k_s>{m, k},
                    core::extents<index_t, k_s, n_s>{k, n}},
         in_mds);
 
-    core::batch<backend, decltype(policy)::value>(
+    core::batch<P::backend, decltype(policy)::value>(
         [](auto &&...elems) {
             ufunc::lu_permute_l_ufunc<calc_t>(
                 std::forward<decltype(elems)>(elems)...);
@@ -433,33 +533,53 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
         std::index_sequence<2, 2, 2>{},
         std::integer_sequence<bool, true, false, false>{}, in_mds, pl_md, u_md);
 
-    return std::tuple{pl_md, u_md};
+    return std::tuple{std::move(pl_md), std::move(u_md)};
+}
+
+template <typename dtype = void, typename out_tuple_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<true, false, dtype, decltype(in), out_tuple_t>
+{
+    return mdtensor::linalg::lu_permute_l<dtype>(
+        exec::default_policy, std::forward<decltype(in)>(in),
+        std::forward<out_tuple_t>(out_tuple));
 }
 
 template <bool permute_l = false, bool p_indices = false, typename dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
-          typename out_tuple_t = std::nullopt_t>
+          core::policy_c P, typename out_tuple_t = std::nullopt_t>
 [[nodiscard]] constexpr auto
-lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt}) {
-    static_assert(!(permute_l && p_indices),
-                  "lu cannot return both permuted L and P indices.");
-
+lu(P exec, auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<permute_l, p_indices, dtype, decltype(in),
+                               out_tuple_t>
+{
     if constexpr (permute_l) {
-        return lu_permute_l<dtype, backend, mode>(
-            std::forward<decltype(in)>(in),
+        return mdtensor::linalg::lu_permute_l<dtype>(
+            exec, std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
 
     } else if constexpr (p_indices) {
-        return lu_p_indices<dtype, backend, mode>(
-            std::forward<decltype(in)>(in),
+        return mdtensor::linalg::lu_p_indices<dtype>(
+            exec, std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
 
     } else {
-        return lu_full<dtype, backend, mode>(
-            std::forward<decltype(in)>(in),
+        return mdtensor::linalg::lu_full<dtype>(
+            exec, std::forward<decltype(in)>(in),
             std::forward<decltype(out_tuple)>(out_tuple));
     }
+}
+
+template <bool permute_l = false, bool p_indices = false, typename dtype = void,
+          typename out_tuple_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
+    requires detail::lu_call_c<permute_l, p_indices, dtype, decltype(in),
+                               out_tuple_t>
+{
+    return mdtensor::linalg::lu<permute_l, p_indices, dtype>(
+        exec::default_policy, std::forward<decltype(in)>(in),
+        std::forward<out_tuple_t>(out_tuple));
 }
 
 } // namespace mdtensor::linalg

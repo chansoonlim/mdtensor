@@ -10,12 +10,16 @@
 #pragma once
 
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 
+#include "../core/base/checked_cast.hpp"
+#include "detail/arguments.hpp"
+#include "detail/sequence.hpp"
 #include "empty.hpp"
 
 namespace mdtensor {
@@ -25,6 +29,33 @@ namespace detail {
 arange_magnitude(core::integral_c auto x) {
     const auto bits = static_cast<std::uintmax_t>(x);
     return core::cmp_less(x, 0) ? std::uintmax_t{0} - bits : bits;
+}
+
+// Only the first two samples are converted from the input values. Later
+// integer terms use modular arithmetic in the destination dtype.
+template <typename I>
+constexpr void check_arange_seeds(std::size_t count, const auto &start,
+                                  const auto &step) {
+    if (count == 0)
+        return;
+    constexpr auto lo = std::numeric_limits<I>::lowest();
+    constexpr auto hi = std::numeric_limits<I>::max();
+    if (core::cmp_less(start, lo) || core::cmp_less(hi, start))
+        throw std::invalid_argument("arange first sample outside dtype");
+
+    if constexpr (core::integral_c<decltype(step)>) {
+        if (count > 1) {
+            // The distance to either limit fits in uintmax_t, even across
+            // zero. Form that distance instead of an overflowing sum.
+            const auto x = static_cast<std::uintmax_t>(start);
+            const auto room = core::cmp_less(step, 0)
+                                  ? x - static_cast<std::uintmax_t>(lo)
+                                  : static_cast<std::uintmax_t>(hi) - x;
+            if (arange_magnitude(step) > room)
+                throw std::invalid_argument(
+                    "arange second sample outside dtype");
+        }
+    }
 }
 
 // NumPy with Python integers rounds the exact quotient to binary64 before
@@ -50,8 +81,8 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
 
     } else if (bits == precision) {
         // Adjacent binary64 values are one integer apart. Round ties to even.
-        units += rem > divisor - rem ||
-                 (rem == divisor - rem && (units & 1) != 0);
+        units +=
+            rem > divisor - rem || (rem == divisor - rem && (units & 1) != 0);
 
     } else {
         // The spacing is now 2^shift. A nonzero remainder breaks a tie.
@@ -69,25 +100,68 @@ arange_integer_length(std::uintmax_t whole, std::uintmax_t rem,
     return negative ? 0 : static_cast<std::size_t>(units << shift);
 }
 
-template <typename T>
-[[nodiscard]] constexpr bool arange_is_finite(T value) noexcept {
-    using limits = std::numeric_limits<T>;
-    if constexpr (limits::is_iec559 && (sizeof(T) == 4 || sizeof(T) == 8)) {
-        // Fast-math can discard floating-point checks for NaN and infinity.
-        using bits_t = std::conditional_t<sizeof(T) == 4, std::uint32_t,
-                                          std::uint64_t>;
-        constexpr auto exponent = std::bit_cast<bits_t>(limits::infinity());
-        return (std::bit_cast<bits_t>(value) & exponent) != exponent;
+// Adding two magnitudes may require one bit more than uintmax_t.
+// Keep the carry and round the entire sum once, including half-ulp ties.
+template <std::floating_point T>
+[[nodiscard]] constexpr T arange_magnitude_sum(std::uintmax_t a,
+                                               std::uintmax_t b) {
+    const auto low = a + b;
+    if (low >= a) {
+        return static_cast<T>(low);
+    }
 
+    constexpr int width = std::numeric_limits<std::uintmax_t>::digits;
+    constexpr int precision = std::numeric_limits<T>::digits;
+    if constexpr (precision > width) {
+        return static_cast<T>(a) + static_cast<T>(b);
     } else {
-        return value >= limits::lowest() && value <= limits::max();
+        constexpr auto leading = std::uintmax_t{1} << (precision - 1);
+        constexpr auto spacing = std::uintmax_t{1} << (width + 1 - precision);
+        auto units = leading + low / spacing;
+        const auto rem = low % spacing;
+        units += rem > spacing / 2 || (rem == spacing / 2 && (units & 1) != 0);
+        return static_cast<T>(units) * static_cast<T>(spacing);
+    }
+}
+
+// Combine the integer magnitudes before converting. Even long double
+// may round a 65-bit seed onto the wrong side of a float or double tie.
+template <std::floating_point T>
+[[nodiscard]] constexpr T arange_integer_sum(core::integral_c auto lhs,
+                                             core::integral_c auto rhs,
+                                             bool subtract = false) {
+    const auto a = arange_magnitude(lhs);
+    const auto b = arange_magnitude(rhs);
+    const bool neg_a = core::cmp_less(lhs, 0);
+    const bool neg_b = core::cmp_less(rhs, 0) != subtract;
+    if (neg_a == neg_b) {
+        const T sum = arange_magnitude_sum<T>(a, b);
+        return neg_a ? -sum : sum;
+    }
+    const T difference = static_cast<T>(a > b ? a - b : b - a);
+    return (neg_a ? a > b : b > a) ? -difference : difference;
+}
+
+// For an integer pair, subtract before converting. Neighbouring integers
+// can become indistinguishable even when the resulting range has one item.
+template <typename T, typename A, typename B>
+[[nodiscard]] constexpr T arange_delta(A start, B stop) {
+    if constexpr (core::integral_c<A> && core::integral_c<B>) {
+        return arange_integer_sum<T>(stop, start, true);
+    } else {
+        // NumPy subtracts the typed endpoints before it divides by step.
+        // A wider step must not change the rounding of a float32 difference.
+        using delta_t = core::promote_type_t<A, B>;
+        const auto a = core::detail::fp_cast<delta_t>(start);
+        const auto b = core::detail::fp_cast<delta_t>(stop);
+        return core::detail::fp_cast<T>(core::detail::fp_sum(b, -a));
     }
 }
 
 // Count the half-open progression before applying the destination dtype.
 template <typename A, typename B, typename S>
 [[nodiscard]] constexpr std::size_t arange_length(A start, B stop, S step) {
-    if (step == 0) {
+    if (!core::detail::truth(step)) {
         throw std::invalid_argument("arange step must be nonzero");
     }
 
@@ -119,27 +193,59 @@ template <typename A, typename B, typename S>
         return arange_integer_length(qx + qy + carry, rem, d, negative);
 
     } else {
-        using T = std::common_type_t<A, B, S>;
+        // Subtraction and division are two separate promotions. For
+        // example, uint16 - int16 yields int32 before a float32 step.
+        using T = core::promote_type_t<core::promote_type_t<A, B>, S>;
         using index_limits = std::numeric_limits<std::ptrdiff_t>;
         constexpr auto lower = static_cast<T>(index_limits::min());
         constexpr auto upper = static_cast<T>(index_limits::max());
 
-        if (!arange_is_finite(static_cast<T>(step))) {
+        const T stride = core::detail::fp_cast<T>(step);
+        if (!core::is_finite_value(stride)) {
             throw std::invalid_argument("arange step must be finite");
         }
 
-        const T n = (static_cast<T>(stop) - static_cast<T>(start)) /
-                    static_cast<T>(step);
+        T delta = arange_delta<T>(start, stop);
+        T divisor = stride;
+        if constexpr (core::detail::binary_float<T>) {
+            // A tiny distance can still select the first sample. Compare
+            // stored magnitudes before dividing in a DAZ environment.
+            using namespace core::detail;
+            if (fp_magnitude(delta) <= fp_magnitude(stride))
+                return truth(delta) &&
+                       fp_negative(delta) == fp_negative(stride);
+            if (subnormal(stride)) {
+                // A larger numerator would exceed the signed length limit.
+                constexpr T limit = std::numeric_limits<T>::min() * T{0x1p64};
+                if (fp_magnitude(delta) >= fp_magnitude(limit))
+                    throw std::invalid_argument("invalid arange length");
+                delta = scale_up_64(delta);
+                divisor = scale_up_64(stride);
+            }
+        }
+        // Keep a long double quotient through the ceiling. Narrowing to
+        // binary64 as in NumPy 2.3.5 can discard a final in-range sample.
+        // A rounded reciprocal can also change the ceiling by one.
+        const T n = [&] {
+            if (std::is_constant_evaluated()) {
+                return delta / divisor;
+            }
+            const volatile T rounded = divisor;
+            return delta / rounded;
+        }();
 
         // Check ceil(n) before conversion. The cast of max() may round up
         // to -lower, while a value just below lower can still ceil to it.
-        if (!arange_is_finite(n) || n >= -lower || n > upper ||
+        if (!core::is_finite_value(n) || n >= -lower || n > upper ||
             (n < lower && n <= lower - 1)) {
             throw std::invalid_argument("invalid arange length");
         }
 
         if (n <= 0) {
-            return 0;
+            // A positive nonzero quotient may have underflowed to zero.
+            const bool forward =
+                core::cmp_less(delta, T{0}) == core::cmp_less(step, 0);
+            return n == 0 && core::detail::truth(delta) && forward ? 1 : 0;
         }
 
         const auto whole = static_cast<std::size_t>(n);
@@ -147,11 +253,26 @@ template <typename A, typename B, typename S>
     }
 }
 
+// Template deduction treats a braced argument (e.g. {1}) like an omitted
+// argument. Keep such calls on their original, explicitly typed int path.
+struct arange_default_step {
+    constexpr arange_default_step(int step = 0) : value(step) {}
+    int value;
+    bool omitted = false;
+};
+
+template <typename Step> constexpr auto arange_unit() {
+    auto unit = Step{1};
+    if constexpr (std::same_as<Step, arange_default_step>)
+        unit.omitted = true;
+    return unit;
+}
+
 } // namespace detail
 
 template <typename dtype = void, core::extents_c exts_t,
           core::arithmetic_c start_t = int, core::arithmetic_c step_t = int,
-          typename out_t = std::nullopt_t>
+          detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto arange(exts_t &&exts, start_t &&start = start_t{0},
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {
@@ -160,8 +281,20 @@ template <typename dtype = void, core::extents_c exts_t,
 
     using calc_t = core::calc_type_t<dtype, start_t, step_t>;
 
+    // Validate a supplied shape first. For owned results reject invalid
+    // integer seeds before allocating a potentially large range.
+    const auto check_seeds = [&](const auto &shape) {
+        if constexpr (core::integral_c<dtype> && !core::bool_c<dtype> &&
+                      core::integral_c<start_t>)
+            detail::check_arange_seeds<calc_t>(shape.extent(0), start, step);
+    };
+    if constexpr (core::nullopt_t_c<out_t>)
+        check_seeds(exts);
+
     auto out_md = core::resolve_output<calc_t>(
         core::forward_output<out_t>(out), std::forward<decltype(exts)>(exts));
+    if constexpr (!core::nullopt_t_c<out_t>)
+        check_seeds(out_md);
 
     if (out_md.extent(0) == 0) {
         return out_md;
@@ -185,13 +318,16 @@ template <typename dtype = void, core::extents_c exts_t,
             }
 
         } else {
-            using work_t = std::common_type_t<start_t, step_t>;
+            // Match the numeric path's input promotion before testing zero.
+            using work_t = core::calc_type_t<void, start_t, step_t>;
 
-            const auto first = static_cast<work_t>(start);
-            const auto stride = static_cast<work_t>(step);
+            const auto first = core::detail::fp_cast<work_t>(start);
+            const auto stride = core::detail::fp_cast<work_t>(step);
 
             for (index_t i = 0; i < out_md.extent(0); i++) {
-                out_md(i) = first != -(i * stride);
+                const auto offset =
+                    core::detail::fp_product(static_cast<work_t>(i), stride);
+                out_md(i) = !core::cmp_equal(first, -offset);
             }
         }
 
@@ -205,31 +341,82 @@ template <typename dtype = void, core::extents_c exts_t,
         }
 
     } else {
-        const auto first = static_cast<calc_t>(start);
+        const auto convert = [](auto value) {
+            if constexpr (core::integral_c<calc_t> &&
+                          core::floating_c<decltype(value)>) {
+                return core::checked_integer_cast<calc_t>(value);
+            } else {
+                return core::detail::fp_cast<calc_t>(value);
+            }
+        };
+        using dst_t = typename decltype(out_md)::value_type;
+        const auto first = convert(start);
         if (out_md.extent(0) == 1) {
-            out_md(0) = first;
+            out_md(0) = core::detail::fp_cast<dst_t>(first);
             return out_md;
         }
 
         // NumPy seeds the range with dtype(start) and dtype(start + step).
-        // Add integral inputs before rounding to a floating dtype, without
-        // overflowing the input integer type.
-        using add_t = std::conditional_t<
-            core::integral_c<start_t> && core::integral_c<step_t>, long double,
-            core::calc_type_t<void, start_t, step_t>>;
-        const auto second = static_cast<calc_t>(static_cast<add_t>(start) +
-                                                static_cast<add_t>(step));
+        const auto second = [&] {
+            if constexpr (core::integral_c<start_t> &&
+                          core::integral_c<step_t>) {
+                return detail::arange_integer_sum<calc_t>(start, step);
+            } else {
+                using add_t = core::calc_type_t<void, start_t, step_t>;
+                const auto a = core::detail::fp_cast<add_t>(start);
+                const auto b = core::detail::fp_cast<add_t>(step);
+                return convert(core::detail::fp_sum(a, b));
+            }
+        }();
 
         // Index from the first sample so neither rounding drift nor the
         // storage type of out feeds back into subsequent samples.
         using work_t = std::conditional_t<core::integral_c<calc_t>,
                                           std::uintmax_t, calc_t>;
+        // Preserve NumPy's separate rounding of the second sample and
+        // each offset. Reassociation can erase the effective stride and
+        // a fused multiply-add can turn an exact midpoint into a residual.
+        const auto rounded = [](work_t value) {
+            if constexpr (core::floating_c<work_t>) {
+                if (!std::is_constant_evaluated()) {
+                    const volatile work_t sample = value;
+                    return static_cast<work_t>(sample);
+                }
+            }
+            return value;
+        };
         const auto base = static_cast<work_t>(first);
-        const auto stride = static_cast<work_t>(second) - base;
-        out_md(0) = first;
-        out_md(1) = second;
+        const auto next = rounded(static_cast<work_t>(second));
+        out_md(0) = core::detail::fp_cast<dst_t>(first);
+        out_md(1) = core::detail::fp_cast<dst_t>(second);
+        if constexpr (core::detail::binary_float<work_t>) {
+            // Only tiny seeds can lose a stride or sample to underflow.
+            // Keep the ordinary index loop free of per-element checks.
+            constexpr work_t low =
+                std::numeric_limits<work_t>::min() * work_t{0x1p64};
+            using core::detail::fp_magnitude;
+            if (!std::is_constant_evaluated() &&
+                fp_magnitude(base) < fp_magnitude(low) &&
+                fp_magnitude(next) < fp_magnitude(low)) {
+                const auto stride = core::detail::fp_sum(next, -base);
+                for (index_t i = 2; i < out_md.extent(0); ++i) {
+                    const auto offset = rounded(core::detail::fp_product(
+                        static_cast<work_t>(i), stride));
+                    out_md(i) = core::detail::fp_cast<dst_t>(
+                        core::detail::fp_sum(base, offset));
+                }
+                return out_md;
+            }
+        }
+        const auto stride = next - base;
+        if constexpr (core::detail::binary_float<work_t>) {
+            if (!std::is_constant_evaluated() &&
+                detail::fill_sequence<2>(out_md, out_md.extent(0), base,
+                                         stride))
+                return out_md;
+        }
         for (index_t i = 2; i < out_md.extent(0); i++) {
-            const auto offset = static_cast<work_t>(i) * stride;
+            const auto offset = rounded(static_cast<work_t>(i) * stride);
             out_md(i) = static_cast<calc_t>(base + offset);
         }
     }
@@ -237,16 +424,39 @@ template <typename dtype = void, core::extents_c exts_t,
     return out_md;
 }
 
+/// Integral start and step form the second sample with a single rounding
+/// of their exact sum. This can differ by one float32 ULP from NumPy 2.3.5
+/// when converting Python integers through binary64 loses a tie-breaking bit.
 template <typename dtype = void, core::arithmetic_c start_t,
-          core::arithmetic_c stop_t, core::arithmetic_c step_t = int,
-          typename out_t = std::nullopt_t>
-[[nodiscard]] constexpr auto arange(start_t &&start, stop_t &&stop,
-                                    step_t &&step = step_t{1},
-                                    out_t &&out = out_t{std::nullopt}) {
-    const auto num = detail::arange_length(start, stop, step);
-    using calc_t = core::calc_type_t<dtype, start_t, stop_t, step_t>;
-    return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
-                          std::forward<step_t>(step), std::forward<out_t>(out));
+          core::arithmetic_c stop_t,
+          typename step_t = detail::arange_default_step,
+          detail::generator_output_c out_t = std::nullopt_t>
+    requires(core::arithmetic_c<step_t> ||
+             std::same_as<step_t, detail::arange_default_step>)
+[[nodiscard]] constexpr auto
+arange(start_t &&start, stop_t &&stop,
+       step_t &&step = detail::arange_unit<step_t>(),
+       out_t &&out = out_t{std::nullopt}) {
+    // Keep the historical integer unit for result promotion. For an omitted
+    // unit NumPy adds one in the floating start type before casting the seed.
+    constexpr bool default_step =
+        std::same_as<step_t, detail::arange_default_step>;
+    using nominal_t = std::conditional_t<default_step, int, step_t>;
+    using calc_t = core::calc_type_t<dtype, start_t, stop_t, nominal_t>;
+    const auto generate = [&](auto stride) {
+        const auto num = detail::arange_length(start, stop, stride);
+        return arange<calc_t>(core::dims<1>{num}, std::forward<start_t>(start),
+                              stride, std::forward<out_t>(out));
+    };
+    if constexpr (default_step) {
+        if constexpr (core::floating_c<start_t>) {
+            if (step.omitted)
+                return generate(std::remove_cvref_t<start_t>{1});
+        }
+        return generate(step.value);
+    } else {
+        return generate(step);
+    }
 }
 
 template <typename dtype = void, core::arithmetic_c stop_t>
@@ -258,7 +468,7 @@ template <typename dtype = void, core::arithmetic_c stop_t>
 
 template <std::size_t num, typename dtype = void,
           core::arithmetic_c start_t = int, core::arithmetic_c step_t = int,
-          typename out_t = std::nullopt_t>
+          detail::generator_output_c out_t = std::nullopt_t>
 [[nodiscard]] constexpr auto arange(start_t &&start = start_t{0},
                                     step_t &&step = step_t{1},
                                     out_t &&out = out_t{std::nullopt}) {

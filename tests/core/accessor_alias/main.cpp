@@ -44,10 +44,9 @@ template <typename T> struct Shift {
     constexpr T *offset(T *p, std::size_t i) const { return p + start + i; }
 };
 
-template <typename T, typename E>
-constexpr auto shifted(T *p, E shape) {
-    return md::mdspan<T, E, Layout, Shift<T>>(
-        p, Layout::mapping<E>{shape}, Shift<T>{1});
+template <typename T, typename E> constexpr auto shifted(T *p, E shape) {
+    return md::mdspan<T, E, Layout, Shift<T>>(p, Layout::mapping<E>{shape},
+                                              Shift<T>{1});
 }
 
 constexpr bool check_views() {
@@ -118,8 +117,8 @@ constexpr bool check_split() {
     int data[7]{};
     const auto a = shifted(data, Row3{});
     md::mdspan<int, Row3> b(data + 4, Row3{});
-    md::core::batch(split, roles, md::mdspan<const int, Row3>(src, Row3{}),
-                    a, b);
+    md::core::batch(split, roles, md::mdspan<const int, Row3>(src, Row3{}), a,
+                    b);
     return data[0] == 0 && data[1] == 1 && data[2] == 2 && data[3] == 3 &&
            data[4] == -1 && data[5] == -2 && data[6] == -3;
 }

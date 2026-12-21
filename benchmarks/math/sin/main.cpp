@@ -11,34 +11,23 @@
 
 #include "benchmarks/common/benchmarking.hpp"
 
-#include "mdtensor/mdtensor.hpp"
-
-namespace md = mdtensor;
-
 struct Target {
-    template <typename dtype, md::Backend backend>
+    static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
+
+    template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {
         const auto len = static_cast<std::size_t>(state.range(0));
 
-        const auto in = [&]() {
-            if constexpr (std::is_floating_point_v<dtype>) {
-                return md::random::rand<dtype>(len);
-
-            } else {
-                return md::random::randint<dtype>(len);
-            }
-        }();
+        const auto in = benchmarking::input<dtype>(len);
 
         auto out = md::empty<dtype>(len);
 
         benchmark::ClobberMemory();
 
         for (auto _ : state) {
-            static_cast<void>(md::sin<void, backend>(in, out));
+            static_cast<void>(md::sin(policy, in, out));
             benchmark::ClobberMemory();
         }
-
-        state.SetComplexityN(state.range(0));
     }
 };
 
@@ -47,7 +36,6 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "sin";
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

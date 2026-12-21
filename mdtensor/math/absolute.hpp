@@ -28,7 +28,7 @@ absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         return;
     }
 
-    const auto value = static_cast<calc_t>(in);
+    const auto value = core::detail::fp_cast<calc_t>(in);
 
     if constexpr (!std::is_signed_v<calc_t>) {
         out = value;
@@ -45,16 +45,28 @@ absolute_ufunc(const core::arithmetic_c auto &in, core::arithmetic_c auto &out,
         out = value == 0 ? calc_t{0} : (value < 0 ? -value : value);
 
     } else {
-        out = std::abs(value);
+        core::detail::store_result(out, std::abs(value));
     }
 }
 
 } // namespace ufunc
 
-template <core::ufunc_dtype_c dtype = void,
-          core::Backend backend = core::Backend::AUTO,
-          core::AliasMode mode = core::AliasMode::AUTO,
+template <core::ufunc_dtype_c dtype = void, core::policy_c P,
           typename out_t = std::nullopt_t,
+          core::ufunc_optional_input_c where_t = std::nullopt_t>
+[[nodiscard]] constexpr auto
+absolute(P, const core::arithmetic_tensor_c auto &in,
+         out_t &&out = out_t{std::nullopt}, const where_t &where = std::nullopt)
+    requires core::ufunc_inputs_c<dtype, decltype(in)> &&
+             core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
+{
+    using calc_t = core::calc_type_t<dtype, decltype(in)>;
+    return core::detail::apply_elementwise<calc_t, P::backend>(
+        [](auto &&...elems) { ufunc::absolute_ufunc<calc_t>(elems...); },
+        std::forward<out_t>(out), where, in);
+}
+
+template <core::ufunc_dtype_c dtype = void, typename out_t = std::nullopt_t,
           core::ufunc_optional_input_c where_t = std::nullopt_t>
 [[nodiscard]] constexpr auto absolute(const core::arithmetic_tensor_c auto &in,
                                       out_t &&out = out_t{std::nullopt},
@@ -62,10 +74,8 @@ template <core::ufunc_dtype_c dtype = void,
     requires core::ufunc_inputs_c<dtype, decltype(in)> &&
              core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    using calc_t = core::calc_type_t<dtype, decltype(in)>;
-    return core::detail::apply_elementwise<calc_t, backend, mode>(
-        [](auto &&...elems) { ufunc::absolute_ufunc<calc_t>(elems...); },
-        std::forward<out_t>(out), where, in);
+    return mdtensor::absolute<dtype>(exec::default_policy, in,
+                                     std::forward<out_t>(out), where);
 }
 
 } // namespace mdtensor

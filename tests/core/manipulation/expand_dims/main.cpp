@@ -86,10 +86,10 @@ TEST(run_time, 5) {
     EXPECT_MD_EQ(md::core::expand_dims<1>(x), md::core::expand_dims<-1>(x));
     EXPECT_MD_EQ(md::core::expand_dims<0>(x), md::core::expand_dims<-2>(x));
 
-    EXPECT_MD_EQ(
-        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<2, 0>(x)));
-    EXPECT_MD_EQ(
-        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<0, -1>(x)));
+    EXPECT_MD_EQ((md::core::expand_dims<0, 2>(x)),
+                 (md::core::expand_dims<2, 0>(x)));
+    EXPECT_MD_EQ((md::core::expand_dims<0, 2>(x)),
+                 (md::core::expand_dims<0, -1>(x)));
 }
 
 TEST(run_time, 6) {
@@ -158,15 +158,15 @@ TEST(compile_time, 5) {
     constexpr auto x =
         md::core::tensor<value_t, md::core::extents<index_t, 2>>{{1, 2}};
 
-    STATIC_ASSERT_MD_EQ(
-        md::core::expand_dims<1>(x), md::core::expand_dims<-1>(x));
-    STATIC_ASSERT_MD_EQ(
-        md::core::expand_dims<0>(x), md::core::expand_dims<-2>(x));
+    STATIC_ASSERT_MD_EQ(md::core::expand_dims<1>(x),
+                        md::core::expand_dims<-1>(x));
+    STATIC_ASSERT_MD_EQ(md::core::expand_dims<0>(x),
+                        md::core::expand_dims<-2>(x));
 
-    STATIC_ASSERT_MD_EQ(
-        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<2, 0>(x)));
-    STATIC_ASSERT_MD_EQ(
-        (md::core::expand_dims<0, 2>(x)), (md::core::expand_dims<0, -1>(x)));
+    STATIC_ASSERT_MD_EQ((md::core::expand_dims<0, 2>(x)),
+                        (md::core::expand_dims<2, 0>(x)));
+    STATIC_ASSERT_MD_EQ((md::core::expand_dims<0, 2>(x)),
+                        (md::core::expand_dims<0, -1>(x)));
 }
 
 TEST(compile_time, 6) {
@@ -185,21 +185,19 @@ namespace ex = md::core::stdex;
 using Matrix = md::tensor<int, md::extents<std::size_t, 2, 3>>;
 
 template <typename T>
-concept CanExpand = requires(T &&x) {
-    md::expand_dims<0>(std::forward<T>(x));
-};
+concept CanExpand = requires(T &&x) { md::expand_dims<0>(std::forward<T>(x)); };
 
 template <typename T>
-concept CanExpandSequence = requires(T &&x) {
-    md::expand_dims(std::forward<T>(x), md::axes<0>{});
-};
+concept CanExpandSequence =
+    requires(T &&x) { md::expand_dims(std::forward<T>(x), md::axes<0>{}); };
 
 static_assert(CanExpand<Matrix &> && CanExpandSequence<const Matrix &>);
 static_assert(!CanExpand<Matrix> && !CanExpandSequence<Matrix>);
 static_assert(!CanExpand<int> && !CanExpandSequence<int>);
 
 constexpr bool expand_transpose() {
-    // NumPy 2.3.5: np.expand_dims(x.T, axis=(-1, 0)) for int32 x of shape (2,3).
+    // NumPy 2.3.5: np.expand_dims(x.T, axis=(-1, 0)) for int32 x of shape
+    // (2,3).
     Matrix x{{1, 2, 3, 4, 5, 6}};
     auto y = md::expand_dims(md::transpose(x), md::axes<-1, 0>{});
     using shape = md::extents<std::size_t, 1, 3, 2, 1>;
@@ -241,10 +239,10 @@ TEST(ExpandDims, PreservesContiguousLayoutAndReadOnlyElements) {
     const auto a = md::expand_dims<1>(md::mdspan<const int, E>{data});
     const auto b =
         md::expand_dims<1>(md::mdspan<const int, E, ex::layout_left>{data});
-    static_assert(std::is_same_v<typename decltype(a)::layout_type,
-                                 ex::layout_right>);
-    static_assert(std::is_same_v<typename decltype(b)::layout_type,
-                                 ex::layout_left>);
+    static_assert(
+        std::is_same_v<typename decltype(a)::layout_type, ex::layout_right>);
+    static_assert(
+        std::is_same_v<typename decltype(b)::layout_type, ex::layout_left>);
     static_assert(std::is_const_v<typename decltype(b)::element_type>);
     EXPECT_EQ(&a(1, 0, 0), data + 3);
     EXPECT_EQ(&b(1, 0, 0), data + 1);

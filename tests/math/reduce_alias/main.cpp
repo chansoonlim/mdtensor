@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #ifdef MDTENSOR_USE_SINGLE_HEADER
@@ -144,8 +145,7 @@ TEST(ReduceAlias, ExplicitModes) {
 
     static_cast<void>(md::sum<int>(a, rows, md::noalias(out)));
     static_cast<void>(
-        md::sum<int, false, md::Backend::NATIVE, md::AliasMode::ALWAYS_COPY>(
-            a, rows, row));
+        md::sum<int>(md::exec::native, a, rows, md::always_copy(row)));
 
     EXPECT_MD_EQ(out, (tensor<int, 2>{{4, 6}}));
     EXPECT_MD_EQ(row, out);
@@ -154,20 +154,45 @@ TEST(ReduceAlias, ExplicitModes) {
     tensor<bool, 2> mask{};
     static_cast<void>(md::all(b, rows, md::always_copy(mask)));
     EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, false}}));
-    static_cast<void>(
-        md::any<false, md::Backend::NATIVE, md::AliasMode::NO_ALIAS>(b, rows,
-                                                                     mask));
+    static_cast<void>(md::any(md::exec::native, b, rows, md::noalias(mask)));
     EXPECT_MD_EQ(mask, (tensor<bool, 2>{{true, true}}));
 }
 
 #ifdef MDTENSOR_USE_OPENMP
+TEST(ReduceAlias, ParallelStridedOutputsShareInputMaskAndSeed) {
+    constexpr auto policy = md::exec::openmp;
+    tensor<int, 2, 3, 2> x{{1, 2, 3, 4, 5, 6, 7, 8, 0, 10, 11, 12}};
+    auto out =
+        md::submdspan(x, md::slice<1, 2>{}, md::full_extent, md::slice<0, 1>{});
+    auto mask = md::submdspan(x, 1, 1, md::full_extent);
+    // The first output supplies the seed and the second controls selection
+    // for all three slices. Only the odd-indexed elements are selected.
+    static_cast<void>(md::sum<int, true>(policy, x, md::axes<-1, 0>{}, out,
+                                         out(0, 0, 0), mask));
+    EXPECT_MD_EQ(out, (tensor<int, 1, 3, 1>{{17, 21, 25}}));
+}
+
+TEST(ReduceAlias, ParallelExtremaRejectBeforeWritingAnySlice) {
+    constexpr auto policy = md::exec::openmp;
+    tensor<int, 2, 3> x{{1, 2, 3, 4, 5, 6}};
+    auto out = md::submdspan(x, 1, md::full_extent);
+    const tensor<bool, 2, 3> mask{{true, true, false, true, false, false}};
+    EXPECT_THROW(static_cast<void>(
+                     md::min<int>(policy, x, rows, out, std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
+    EXPECT_THROW(static_cast<void>(
+                     md::max<int>(policy, x, rows, out, std::nullopt, mask)),
+                 std::runtime_error);
+    EXPECT_MD_EQ(out, (tensor<int, 3>{{4, 5, 6}}));
+}
+
 TEST(ReduceAlias, ParallelSharedInputAndMask) {
     auto a = md::ones<int>(md::dims<2>{3, 128});
     auto out = md::submdspan(a, 2, md::full_extent);
     out(2) = 0;
 
-    static_cast<void>(
-        md::sum<int, false, md::Backend::OPENMP>(a, rows, out, 0, out));
+    static_cast<void>(md::sum<int>(md::exec::openmp, a, rows, out, 0, out));
 
     for (std::size_t i = 0; i < out.extent(0); i++) {
         EXPECT_EQ(out(i), i == 2 ? 0 : 3);
