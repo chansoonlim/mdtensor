@@ -76,7 +76,7 @@ template <core::ufunc_dtype_c dtype = void,
     requires core::ufunc_inputs_c<dtype, decltype(in)> &&
              core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    return mdtensor::absolute<dtype>(exec::accurate, in,
+    return mdtensor::absolute<dtype>(exec::default_policy, in,
                                      std::forward<out_t>(out), where);
 }
 

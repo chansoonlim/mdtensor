@@ -59,7 +59,7 @@ template <typename out_t = std::nullopt_t,
                                       const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return mdtensor::isposinf(exec::accurate, in,
+    return mdtensor::isposinf(exec::default_policy, in,
                               std::forward<out_t>(out), where);
 }
 

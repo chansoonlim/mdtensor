@@ -88,9 +88,10 @@ template <core::mdspan_c View>
 
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr calc_t dot_ufunc(const auto &x, const auto &y) {
-    return detail::contract<calc_t>(
+    return detail::contract<calc_t, calc_t, accuracy>(
         x.extent(0), [&](auto i) { return detail::product_element(x, i); },
         [&](auto i) { return detail::product_element(y, i); });
 }
@@ -217,7 +218,7 @@ template <typename dtype = void, core::policy_c P,
                 detail::product_batch<backend, staging>(
                     [](const auto &x, const auto &y, auto &&dst) {
                         dst = detail::product_result<storage_t>(
-                            ufunc::dot_ufunc<calc_t>(x, y));
+                            ufunc::dot_ufunc<calc_t, P::accuracy>(x, y));
                     },
                     std::index_sequence<1, 1, 0>{},
                     detail::dot_rows<rb - 1>(rows), cols, result);
@@ -234,7 +235,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
                                       decltype(in1), decltype(in2), out_t>
 {
     return mdtensor::linalg::dot<dtype>(
-        exec::accurate, std::forward<decltype(in1)>(in1),
+        exec::default_policy, std::forward<decltype(in1)>(in1),
         std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 

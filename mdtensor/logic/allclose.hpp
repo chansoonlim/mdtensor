@@ -42,7 +42,7 @@ allclose(detail::close_operand_c auto &&in1,
          rtol_t &&rtol = rtol_t{1e-05},
          atol_t &&atol = atol_t{1e-08}, const bool equal_nan = false) {
     return mdtensor::allclose(
-        exec::accurate, std::forward<decltype(in1)>(in1),
+        exec::default_policy, std::forward<decltype(in1)>(in1),
         std::forward<decltype(in2)>(in2), std::forward<rtol_t>(rtol),
         std::forward<atol_t>(atol), equal_nan);
 }

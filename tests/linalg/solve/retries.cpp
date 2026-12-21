@@ -12,6 +12,7 @@
 #include <bit>
 #include <type_traits>
 
+// Count the adaptive kernel explicitly, irrespective of the default policy.
 // Only this test executable instruments the header. No clocks or hooks
 // are needed on the normal solve path, including constant evaluation.
 namespace {
@@ -59,7 +60,7 @@ void check(const Matrix &a, Matrix &q, int d) {
     for (auto &v : q.container())
         v /= d;
     counts = {};
-    const auto [x, ok] = md::linalg::solve(a, b);
+    const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
     ASSERT_TRUE(ok);
     EXPECT_MD_EQ(x, q);
     EXPECT_EQ(counts.primes, 0);
@@ -75,7 +76,7 @@ TEST(SolveRetries, CountersObserveRetries) {
         b(i, 0) = i == 0 ? -1 : a(i, i) - 1;
     }
     counts = {};
-    const auto [x, ok] = md::linalg::solve(a, b);
+    const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
     ASSERT_TRUE(ok);
     EXPECT_EQ(x(1, 0), 0x1.fffffep-1f);
     EXPECT_GT(counts.primes, 0);
@@ -93,7 +94,7 @@ TEST(SolveRetries, CountersObserveRetries) {
     b(3, 0) = h;
     b(4, 0) = 1 - t;
     counts = {};
-    const auto [y, valid] = md::linalg::solve(a, b);
+    const auto [y, valid] = md::linalg::solve(md::exec::accurate, a, b);
     ASSERT_TRUE(valid);
     EXPECT_EQ(y(0, 0), t / 3);
     EXPECT_GT(counts.corrections, 0);
@@ -193,7 +194,7 @@ TEST(SolveRetries, RoundedMixedBlock) {
                 b(0, c) += 1;
         }
         counts = {};
-        const auto [x, ok] = md::linalg::solve(a, b);
+        const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
         ASSERT_TRUE(ok);
         for (int c = 0; c < width; ++c) {
             // H^-1 e0 = ones / 32. Coupling subtracts
@@ -215,7 +216,7 @@ TEST(SolveRetries, RoundedMixedBlock) {
         // scaled RHS spread must override the preceding partial retry.
         b(n - 1, 8) = 0x1p-35f;
         counts = {};
-        const auto [y, valid] = md::linalg::solve(a, b);
+        const auto [y, valid] = md::linalg::solve(md::exec::accurate, a, b);
         ASSERT_TRUE(valid);
         EXPECT_GT(counts.primes, 0);
         for (int c = 0; c < width; ++c) {
@@ -302,7 +303,7 @@ TEST(SolveRetries, ExactMixedPairAndAmplifiedBlock) {
                 expected(col(m), c) = expected(col(m + 1), c) = 1;
             }
             counts = {};
-            const auto [x, ok] = md::linalg::solve(a, b, b);
+            const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b, b);
             ASSERT_TRUE(ok);
             EXPECT_EQ(x.data_handle(), &b(0, 0));
             EXPECT_MD_EQ(x, expected);
@@ -364,8 +365,9 @@ TEST(SolveRetries, ConnectedMixedCoefficients) {
                 }
             for (bool inverse : {false, true}) {
                 counts = {};
-                const auto [x, ok] = inverse ? md::linalg::inv(a)
-                                             : md::linalg::solve(a, b);
+                const auto [x, ok] =
+                    inverse ? md::linalg::inv(md::exec::accurate, a)
+                            : md::linalg::solve(md::exec::accurate, a, b);
                 ASSERT_TRUE(ok);
                 EXPECT_MD_EQ(x, expected);
                 // At orders 5 and 7 these tails nearly touch a midpoint.
@@ -398,7 +400,7 @@ TEST(SolveRetries, TailsStraddleThreshold) {
             expected(i, j) = float(((i == j) - term) / (1 - d(i)));
         }
     counts = {};
-    const auto [x, ok] = md::linalg::inv(a);
+    const auto [x, ok] = md::linalg::inv(md::exec::accurate, a);
     ASSERT_TRUE(ok);
     EXPECT_MD_EQ(x, expected);
     EXPECT_EQ(counts.primes, 0);
@@ -471,7 +473,7 @@ TEST(SolveRetries, MixedPairAndSmallUniformComponents) {
     for (int c = 0; c < k; ++c)
         b(m, c) = b(m + 1, c) = 1;
     counts = {};
-    const auto [x, ok] = md::linalg::solve(a, b);
+    const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
     ASSERT_TRUE(ok);
     EXPECT_EQ(counts.primes, 0);
     for (int c = 0; c < k; ++c) {
@@ -499,8 +501,9 @@ TEST(SolveRetries, MixedRightHandSideAndStarInverse) {
                 a(i, j) = i == j ? 1 : (!star || !i || !j ? d : 0);
                 rhs(i, j) = i == j ? 1 : b;
             }
-        const auto [x, ok] = star ? md::linalg::inv(a)
-                                  : md::linalg::solve(a, rhs);
+        const auto [x, ok] =
+            star ? md::linalg::inv(md::exec::accurate, a)
+                 : md::linalg::solve(md::exec::accurate, a, rhs);
         if (!ok)
             return false;
         for (int i = 0; i < n; ++i)

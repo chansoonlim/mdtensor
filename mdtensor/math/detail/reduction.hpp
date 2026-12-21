@@ -239,8 +239,8 @@ constexpr void with_accumulator(auto &result, auto &&reduce) {
                       std::numeric_limits<storage_t>::digits) {
         auto tmp = core::make_tensor<Calc>(core::to_mdspan(result).extents());
         reduce(tmp);
-        mdtensor::copyto(exec::accurate.on<backend>(), mdtensor::noalias(result),
-                         tmp);
+        mdtensor::copyto(exec::default_policy.on<backend>(),
+                         mdtensor::noalias(result), tmp);
     } else {
         reduce(result);
     }

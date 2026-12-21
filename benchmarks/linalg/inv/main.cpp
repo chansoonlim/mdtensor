@@ -17,7 +17,7 @@ struct Target {
     static constexpr bool compare_accuracy = true;
     static constexpr auto dispatch = benchmarking::Dispatch::single;
     template <auto policy> static constexpr auto kernel(std::size_t n) {
-        return n == 1 && policy.accuracy == md::Accuracy::ACCURATE
+        return n == 1 && policy.accuracy != md::Accuracy::FAST
                    ? "kernel=diagonal"
                    : "kernel=lu";
     }
@@ -56,10 +56,13 @@ struct Target {
         state.counters["max_identity_error"] = static_cast<double>(worst);
         benchmark::ClobberMemory();
 
+        bool valid = true;
         for (auto _ : state) {
-            static_cast<void>(md::linalg::inv(policy, in, out));
+            valid &= md::linalg::inv(policy, in, out).second;
             benchmark::ClobberMemory();
         }
+        if (!valid)
+            throw std::runtime_error("inv rejected a timed input");
     }
 };
 
@@ -70,7 +73,6 @@ int main(int argc, char **argv) {
     settings.benchmark_name = "inv";
     settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
 
     settings.defaults.range_multiplier = false;
     settings.defaults.range_step = 1;

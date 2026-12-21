@@ -79,8 +79,8 @@ inline void label_backend(benchmark::State &state, md::Backend backend) {
 
 struct Options {
     std::string dtype = "ps";
-    std::string backend = "all";
-    std::string accuracy = "accurate";
+    std::string backend = "auto";
+    std::string accuracy = "balanced";
     bool range_multiplier = true;
     std::size_t range_start = 1;
     std::size_t range_end = 1'000'000;
@@ -329,9 +329,8 @@ inline void register_policy(const Options &options, const Settings &settings,
     }
 }
 
-// Only instantiate multiple kernels for floating-point workloads that
-// exercise policy-dependent arithmetic. Single-policy runs keep their
-// original names and record the policy in the report context.
+// Compare alternatives only where the input exercises distinct numerical
+// kernels. Single-policy runs preserve names and record the policy in context.
 template <typename Target, typename dtype, md::Backend backend>
 [[nodiscard]] inline std::size_t
 register_one(const Options &options, const Settings &settings,
@@ -354,10 +353,11 @@ register_one(const Options &options, const Settings &settings,
                 ++count;
             }
         };
-        if constexpr (selectable) {
+        if constexpr (selectable)
             add.template operator()<md::Accuracy::FAST>("fast");
-            add.template operator()<md::Accuracy::BALANCED>("balanced");
-        }
+        // Single runs include the broader range and retry controls. Only
+        // compare all three policies when every policy supports the fixture.
+        add.template operator()<md::Accuracy::BALANCED>("balanced");
         add.template operator()<md::Accuracy::ACCURATE>("accurate");
         return count;
     }

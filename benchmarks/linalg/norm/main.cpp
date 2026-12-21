@@ -62,7 +62,6 @@ int main(int argc, char **argv) {
     // fits inherit the first kernel label even across different algorithms.
     settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
 
     settings.defaults.range_multiplier = false;
     settings.defaults.range_step = 10;

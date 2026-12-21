@@ -239,7 +239,7 @@ isclose(detail::close_operand_c auto &&in1,
     requires core::ufunc_output_c<out_t, bool>
 {
     return mdtensor::isclose(
-        exec::accurate, std::forward<decltype(in1)>(in1),
+        exec::default_policy, std::forward<decltype(in1)>(in1),
         std::forward<decltype(in2)>(in2), std::forward<rtol_t>(rtol),
         std::forward<atol_t>(atol), std::forward<out_t>(out), equal_nan);
 }

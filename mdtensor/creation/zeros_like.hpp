@@ -32,7 +32,7 @@ template <core::ufunc_dtype_c dtype = void,
 [[nodiscard]] constexpr auto zeros_like(detail::creation_source_c auto &&in,
                                         out_t &&out = out_t{std::nullopt}) {
     return mdtensor::zeros_like<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_t>(out));
 }
 

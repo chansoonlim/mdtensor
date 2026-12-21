@@ -22,11 +22,19 @@ constexpr auto other = md::exec::native.with_accuracy<A::FAST>();
 static_assert(std::is_empty_v<md::Policy<>>);
 static_assert(std::same_as<decltype(control), decltype(other)>);
 static_assert(std::same_as<decltype(control), const md::Policy<A::FAST, B::NATIVE>>);
-static_assert(md::Policy<>::accuracy == A::ACCURATE);
+static_assert(md::Policy<>::accuracy == A::BALANCED);
+static_assert(std::same_as<decltype(md::exec::default_policy),
+                           const md::Policy<A::BALANCED, B::AUTO>>);
+static_assert(std::same_as<decltype(md::exec::balanced),
+                           decltype(md::exec::default_policy)>);
+static_assert(md::exec::accurate.accuracy == A::ACCURATE);
+static_assert(md::exec::native.accuracy == A::BALANCED);
+static_assert(md::exec::native.backend == B::NATIVE);
 static_assert(md::Policy<>::backend == B::AUTO);
-static_assert(md::exec::simd.accuracy == A::ACCURATE);
+static_assert(md::exec::simd.accuracy == A::BALANCED);
 static_assert(md::exec::balanced.on<B::SIMD>().accuracy == A::BALANCED);
 #ifdef MDTENSOR_USE_OPENMP
+static_assert(md::exec::openmp.accuracy == A::BALANCED);
 static_assert(md::exec::openmp.backend == B::OPENMP);
 #endif
 
@@ -114,6 +122,21 @@ static_assert([] {
     (void)md::add(control, v, 1., md::always_copy(v));
     return data[0] == 3 && data[1] == 4;
 }());
+
+TEST(Policy, OrdinaryAndBackendOnlyCallsUseBalanced) {
+    // Use non-dyadic decimal inputs across different pairwise block sizes.
+    // Compare equivalent calls in this build, without fixing historical bits.
+    for (std::size_t n : {129u, 193u, 256u, 257u, 1025u}) {
+        auto a = md::full<float>(md::dims<1>{n}, .1f);
+        const auto expected = md::sum(md::exec::balanced, a);
+        EXPECT_EQ(md::sum(a), expected);
+        EXPECT_EQ(md::sum(md::exec::native, a), expected);
+        EXPECT_EQ(md::sum(md::exec::simd, a), expected);
+#ifdef MDTENSOR_USE_OPENMP
+        EXPECT_EQ(md::sum(md::exec::openmp, a), expected);
+#endif
+    }
+}
 
 TEST(Policy, ReuseExecutionChoiceAcrossDifferentDestinations) {
     Matrix out{};

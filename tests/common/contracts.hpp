@@ -49,12 +49,12 @@ struct binary_contract {
 };
 
 // Exercise both policy axes while keeping the contract test small enough
-// for normal CI builds. Include the unmodified default as a control.
+// for normal CI builds. Include the current default as a control.
 template <class Check> void for_each_policy(Check check) {
     namespace md = mdtensor;
     check.template operator()<md::exec::accurate>();
     check.template operator()<md::exec::fast>();
-    check.template operator()<md::exec::balanced>();
+    check.template operator()<md::exec::default_policy>();
     check.template operator()<md::exec::fast.on<md::Backend::NATIVE>()>();
     check.template operator()<md::exec::balanced.on<md::Backend::SIMD>()>();
 #ifdef MDTENSOR_USE_OPENMP

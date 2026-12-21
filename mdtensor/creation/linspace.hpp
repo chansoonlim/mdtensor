@@ -328,7 +328,7 @@ template <std::int64_t axis = 0, core::ufunc_dtype_c dtype = void,
                                       const bool endpoint = true,
                                       out_t &&out = out_t{std::nullopt}) {
     return mdtensor::linspace<axis, dtype>(
-        exec::accurate, std::forward<decltype(shape)>(shape),
+        exec::default_policy, std::forward<decltype(shape)>(shape),
         std::forward<decltype(start)>(start),
         std::forward<decltype(stop)>(stop), endpoint, std::forward<out_t>(out));
 }
@@ -341,7 +341,7 @@ template <std::size_t num, std::int64_t axis = 0,
                                       const bool endpoint = true,
                                       out_t &&out = out_t{std::nullopt}) {
     return mdtensor::linspace<num, axis, dtype>(
-        exec::accurate, std::forward<decltype(start)>(start),
+        exec::default_policy, std::forward<decltype(start)>(start),
         std::forward<decltype(stop)>(stop), endpoint, std::forward<out_t>(out));
 }
 

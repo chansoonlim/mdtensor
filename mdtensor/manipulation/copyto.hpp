@@ -168,13 +168,14 @@ constexpr void copyto(core::ufunc_destination_c auto &&dst,
                       core::arithmetic_tensor_c auto &&src,
                       where_t &&where = where_t{std::nullopt})
     requires requires {
-        mdtensor::copyto<dtype>(exec::accurate,
+        mdtensor::copyto<dtype>(exec::default_policy,
                                 std::forward<decltype(dst)>(dst),
                                 std::forward<decltype(src)>(src),
                                 std::forward<where_t>(where));
     }
 {
-    mdtensor::copyto<dtype>(exec::accurate, std::forward<decltype(dst)>(dst),
+    mdtensor::copyto<dtype>(exec::default_policy,
+                            std::forward<decltype(dst)>(dst),
                             std::forward<decltype(src)>(src),
                             std::forward<where_t>(where));
 }

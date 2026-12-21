@@ -169,12 +169,12 @@ int main(int argc, char **argv) {
                         fail(name, k, mode, id, ok);
                 };
                 check("solve", solve_system<3>);
-                // Compare all three on the shared domain. The extreme
-                // exponents intentionally exceed the bounded work range.
-                if (k == 0) {
+                // The ordinary entry point and explicit BALANCED must both
+                // recover valid solutions outside the FAST working range.
+                check("solve/balanced", solve_system<3, Variant::balanced>);
+                check("solve/accurate", solve_system<3, Variant::accurate>);
+                if (k == 0)
                     check("solve/fast", solve_system<3, Variant::fast>);
-                    check("solve/balanced", solve_system<3, Variant::balanced>);
-                }
             }
         }
         // max |Aij| <= 4, so all scaled coefficients remain finite.
@@ -191,10 +191,10 @@ int main(int argc, char **argv) {
                         fail(name, k, mode, id, ok);
                 };
                 check("inv", inverse3<>);
-                if (k == 0) {
+                check("inv/balanced", inverse3<Variant::balanced>);
+                check("inv/accurate", inverse3<Variant::accurate>);
+                if (k == 0)
                     check("inv/fast", inverse3<Variant::fast>);
-                    check("inv/balanced", inverse3<Variant::balanced>);
-                }
             }
         }
     }

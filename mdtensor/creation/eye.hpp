@@ -104,8 +104,9 @@ template <core::arithmetic value_t = std::int8_t,
           detail::eye_shape_c Shape, detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(Shape &&shape, const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::eye<value_t>(exec::accurate, std::forward<Shape>(shape),
-                                  k, std::forward<out_t>(out));
+    return mdtensor::eye<value_t>(
+        exec::default_policy, std::forward<Shape>(shape), k,
+        std::forward<out_t>(out));
 }
 
 template <std::size_t N, core::arithmetic value_t = std::int8_t,
@@ -113,7 +114,7 @@ template <std::size_t N, core::arithmetic value_t = std::int8_t,
           detail::eye_offset_c Offset = int>
 [[nodiscard]] constexpr auto eye(const Offset k = 0,
                                  out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::eye<N, value_t>(exec::accurate, k,
+    return mdtensor::eye<N, value_t>(exec::default_policy, k,
                                      std::forward<out_t>(out));
 }
 

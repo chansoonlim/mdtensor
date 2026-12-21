@@ -14,7 +14,8 @@
 namespace mdtensor::linalg {
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     const auto in1_mds =
         core::to_const_mdspan(std::forward<decltype(in1)>(in1));
@@ -27,7 +28,7 @@ constexpr void vecmat_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     using storage_t = typename decltype(out_mds)::value_type;
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
-        out_mds(i) = detail::contract<calc_t, storage_t>(
+        out_mds(i) = detail::contract<calc_t, storage_t, accuracy>(
             in1_mds.extent(0),
             [&](auto j) { return detail::product_element(in1_mds, j); },
             [&](auto j) { return detail::product_element(in2_mds, j, i); });
@@ -64,7 +65,7 @@ template <typename dtype = void, core::policy_c P,
 
     detail::product_batch<P::backend, core::alias_mode_v<out_t>>(
         [](auto &&...elems) {
-            ufunc::vecmat_ufunc_native<calc_t>(
+            ufunc::vecmat_ufunc_native<calc_t, P::accuracy>(
                 std::forward<decltype(elems)>(elems)...);
         },
         std::index_sequence<1, 2, 1>{}, in1_mds, in2_mds, out_md);
@@ -79,7 +80,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
                                       decltype(in1), decltype(in2), out_t>
 {
     return mdtensor::linalg::vecmat<dtype>(
-        exec::accurate, std::forward<decltype(in1)>(in1),
+        exec::default_policy, std::forward<decltype(in1)>(in1),
         std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 

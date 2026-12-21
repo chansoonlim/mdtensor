@@ -58,7 +58,7 @@ template <typename out_t = std::nullopt_t,
                                     const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, core::calc_type_t<void, decltype(in)>>
 {
-    return mdtensor::invert(exec::accurate, in,
+    return mdtensor::invert(exec::default_policy, in,
                             std::forward<out_t>(out), where);
 }
 

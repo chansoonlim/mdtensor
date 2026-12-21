@@ -17,7 +17,7 @@ namespace mdtensor::linalg {
 namespace ufunc {
 
 template <core::floating_c calc_t,
-          core::Accuracy accuracy = core::Accuracy::ACCURATE>
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr bool solve_ufunc(auto &&a, auto &&b, auto &&x) {
     const auto a_mds = core::to_const_mdspan(std::forward<decltype(a)>(a));
     const auto b_mds = core::to_const_mdspan(std::forward<decltype(b)>(b));
@@ -92,7 +92,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
     requires detail::solve_call_c<dtype, decltype(a), decltype(b), out_t>
 {
     return mdtensor::linalg::solve<dtype>(
-        exec::accurate, std::forward<decltype(a)>(a),
+        exec::default_policy, std::forward<decltype(a)>(a),
         std::forward<decltype(b)>(b), std::forward<out_t>(out));
 }
 

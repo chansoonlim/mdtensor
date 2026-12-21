@@ -33,7 +33,6 @@ int main(int argc, char **argv) {
     settings.benchmark_name = "empty";
     settings.complexity = benchmark::oNone;
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "auto";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target>(argc, argv, std::move(settings));

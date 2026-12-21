@@ -511,10 +511,11 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
         detail::reduce_numeric<keepdims, backend, policy>(
             [&] {
                 if constexpr (core::nullopt_t_c<initial_t>) {
-                    mdtensor::fill(exec::accurate.on<setup>(), sums, calc_t{0});
+                    mdtensor::fill(exec::default_policy.on<setup>(), sums,
+                                   calc_t{0});
                 } else {
                     static_cast<void>(mdtensor::full<calc_t>(
-                        exec::accurate.on<setup>(),
+                        exec::default_policy.on<setup>(),
                         core::to_mdspan(sums).extents(), initial,
                         mdtensor::with_alias_mode<policy>(sums)));
                 }
@@ -563,10 +564,10 @@ constexpr void sum_into(auto &result, auto dims, const view_t &values,
                                                  : setup;
             if constexpr (scalar_seed) {
                 // An empty reduction axis can leave a nonempty output.
-                mdtensor::fill(exec::accurate.on<init>(), result, seed);
+                mdtensor::fill(exec::default_policy.on<init>(), result, seed);
             } else {
                 static_cast<void>(mdtensor::full<calc_t>(
-                    exec::accurate.on<init>(), dest.extents(), seeds,
+                    exec::default_policy.on<init>(), dest.extents(), seeds,
                     mdtensor::with_alias_mode<policy>(dest)));
             }
             return;
@@ -751,7 +752,8 @@ sum(const core::arithmetic_tensor_c auto &in,
                                      out_t, where_t, initial_t>)
 {
     return mdtensor::sum<dtype, keepdims>(
-        exec::accurate, in, dims, std::forward<out_t>(out), initial, where);
+        exec::default_policy, in, dims, std::forward<out_t>(out), initial,
+        where);
 }
 
 template <typename dtype = void, typename initial_t = std::nullopt_t,
@@ -766,7 +768,7 @@ sum(const core::arithmetic_tensor_c auto &in,
                                      std::nullopt_t, where_t, initial_t>
 {
     return mdtensor::sum<dtype>(
-        exec::accurate, in, axes<>{}, std::nullopt, initial, where);
+        exec::default_policy, in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

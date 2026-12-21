@@ -165,7 +165,7 @@ template <core::floating_ufunc_dtype_c dtype = void,
     requires core::ufunc_output_c<
         out_t, core::floating_calc_type_t<dtype, decltype(in)>>
 {
-    return mdtensor::log<dtype>(exec::accurate, in,
+    return mdtensor::log<dtype>(exec::default_policy, in,
                                 std::forward<out_t>(out), where);
 }
 

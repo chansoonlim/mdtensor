@@ -256,11 +256,17 @@ TEST(ReductionContract, SumInLogicalOrderAndContiguousBlocks) {
     auto data = md::full<double>(257, 1.);
     data(0) = 1e16;
     data(256) = -1e16;
-    EXPECT_EQ(md::sum(data), 240.);
+    // NumPy's 128-term blocks yield 240. The exact sum is 255.
+    // Changing the leaf width can recover more of the cancelled terms.
+    const double reference = md::sum(md::exec::accurate, data);
+    EXPECT_EQ(reference, 240.);
+    const double balanced = md::sum(md::exec::balanced, data);
+    EXPECT_NEAR(balanced, 255., 255. - reference);
+    EXPECT_EQ(md::sum(data), balanced);
     const auto kept = md::sum<void, true>(data, last);
-    EXPECT_EQ(kept(0), 240.);
+    EXPECT_EQ(kept(0), balanced);
     static_cast<void>(md::sum(data, last, md::always_copy(data(256))));
-    EXPECT_EQ(data(256), 240.);
+    EXPECT_EQ(data(256), balanced);
 }
 
 TEST(ReductionContract, MaskedExtremaRejectBeforeWritingAnySlice) {
@@ -288,13 +294,17 @@ TEST(ReductionContract, MaskedExtremaRejectBeforeWritingAnySlice) {
     EXPECT_MD_EQ(ints, (Fixed<int, 2, 1>{{3, 4}}));
 }
 
-TEST(ReductionContract, EquivalentContiguousSumsUseTheSameBlocks) {
+TEST(ReductionContract, ContiguousBlocksRespectPolicySeedsAndMasks) {
     // NumPy 2.3.5, float64, C order. The exact real sum is 255.
     auto x = md::full<double>(md::dims<2>{1, 257}, 1.);
     x(0, 0) = 1e16;
     x(0, 256) = -1e16;
-    EXPECT_EQ(md::sum(x), 240.);
-    EXPECT_EQ(md::sum(x, last)(0), 240.);
+    const auto balanced = md::sum(md::exec::balanced, x);
+    EXPECT_NEAR(balanced, 255., 15.);
+    EXPECT_EQ(md::sum(x), balanced);
+    EXPECT_EQ(md::sum(x, last)(0), balanced);
+    EXPECT_EQ(md::sum(md::exec::accurate, x, last)(0), 240.);
+    // A seed or explicit mask retains the reference grouping.
     EXPECT_EQ(md::sum(x, 0.), 240.);
     EXPECT_EQ(md::sum(x, std::nullopt, true), 240.);
     EXPECT_EQ(md::sum(x, 7., false), 7.);

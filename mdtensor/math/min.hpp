@@ -68,7 +68,8 @@ min(const core::arithmetic_tensor_c auto &in,
                                      out_t, where_t, initial_t>)
 {
     return mdtensor::min<dtype, keepdims>(
-        exec::accurate, in, dims, std::forward<out_t>(out), initial, where);
+        exec::default_policy, in, dims, std::forward<out_t>(out), initial,
+        where);
 }
 
 template <typename dtype = void, typename initial_t = std::nullopt_t,
@@ -82,7 +83,7 @@ min(const core::arithmetic_tensor_c auto &in,
                                      std::nullopt_t, where_t, initial_t>
 {
     return mdtensor::min<dtype>(
-        exec::accurate, in, axes<>{}, std::nullopt, initial, where);
+        exec::default_policy, in, axes<>{}, std::nullopt, initial, where);
 }
 
 } // namespace mdtensor

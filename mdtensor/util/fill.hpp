@@ -49,7 +49,7 @@ constexpr void fill(P, core::ufunc_destination_c auto &&out,
 
 constexpr void fill(core::ufunc_destination_c auto &&out,
                     const core::arithmetic_c auto val) {
-    mdtensor::fill(exec::accurate, std::forward<decltype(out)>(out), val);
+    mdtensor::fill(exec::default_policy, std::forward<decltype(out)>(out), val);
 }
 
 } // namespace mdtensor

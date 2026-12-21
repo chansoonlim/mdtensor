@@ -25,3 +25,12 @@ case ${GITHUB_EVENT_NAME:-} in
 esac
 seed=$(( ${GITHUB_RUN_ID:-317} % 4294967296 ))
 bash tests/stability/run.sh "$include" "$cases" "$seed"
+
+# Use separate, matched data for accuracy, rejection and latency. Shared
+# runners enforce correctness and acceptance only. Retain JSONL in the log.
+trials=24
+if (( cases > 512 )); then
+    trials=256
+fi
+bash .github/ci/policy_comparison.sh "$include" --seed "$seed" \
+    --trials "$trials" --repetitions 3

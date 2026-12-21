@@ -116,7 +116,7 @@ template <typename dtype = detail::default_sign_dtype,
              core::ufunc_output_c<out_t,
                                   detail::sign_calc_t<dtype, decltype(in)>>
 {
-    return mdtensor::sign<dtype>(exec::accurate, in,
+    return mdtensor::sign<dtype>(exec::default_policy, in,
                                  std::forward<out_t>(out), where);
 }
 

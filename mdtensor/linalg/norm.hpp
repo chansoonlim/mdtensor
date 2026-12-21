@@ -116,7 +116,7 @@ template <core::Accuracy A>
 namespace ufunc {
 
 template <core::floating_c calc_t,
-          core::Accuracy accuracy = core::Accuracy::ACCURATE>
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr auto norm_ufunc_native(auto &&in) {
     const auto v = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto n = static_cast<std::size_t>(v.extent(0));
@@ -210,7 +210,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
              detail::norm_inputs_c<dtype, decltype(core::to_mdspan(in)), out_t>
 {
     return mdtensor::linalg::norm<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_t>(out));
 }
 

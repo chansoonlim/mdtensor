@@ -50,6 +50,14 @@ for n in 31 32 33 101 102 128; do
 done
 grep -Fq 'matmul/ps/openmp/singleton/128/' <<< "$cases"
 grep -Fq 'matmul/ps/openmp/batch_2x4/128/' <<< "$cases"
+# Each supported floating-point policy must see the same requested sizes.
+cases=$(list_cases "$matmul" --accuracy all --dtype=pd --range_start 6 --range_end 8)
+for accuracy in fast balanced accurate; do
+    for n in 6 8; do
+        grep -Fxq "matmul/pd/openmp/$accuracy/$n/real_time" <<< "$cases"
+    done
+done
+[[ $(wc -l <<< "$cases") == 6 ]]
 cases=$(list_cases "$sum" --dtype=i32)
 grep -Fq 'sum_rows/i32/openmp/1024/' <<< "$cases"
 grep -Fq 'sum_rows/i32/openmp/singleton/1024/' <<< "$cases"

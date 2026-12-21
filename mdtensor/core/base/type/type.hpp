@@ -48,7 +48,7 @@ enum class Accuracy { FAST, BALANCED, ACCURATE };
 
 // Only algorithm and dispatch choices travel with a computation. The caller
 // can promise disjoint storage for a particular output, never for a policy.
-template <Accuracy A = Accuracy::ACCURATE, Backend B = Backend::AUTO>
+template <Accuracy A = Accuracy::BALANCED, Backend B = Backend::AUTO>
 struct Policy final {
     static_assert(A == Accuracy::FAST || A == Accuracy::BALANCED ||
                   A == Accuracy::ACCURATE);
@@ -101,13 +101,14 @@ using core::Accuracy;
 using core::Policy;
 
 namespace exec {
-inline constexpr Policy<> accurate{};
+inline constexpr Policy<> default_policy{};
+inline constexpr Policy<Accuracy::ACCURATE> accurate{};
 inline constexpr Policy<Accuracy::BALANCED> balanced{};
 inline constexpr Policy<Accuracy::FAST> fast{};
-inline constexpr auto native = accurate.on<core::Backend::NATIVE>();
-inline constexpr auto simd = accurate.on<core::Backend::SIMD>();
+inline constexpr auto native = default_policy.on<core::Backend::NATIVE>();
+inline constexpr auto simd = default_policy.on<core::Backend::SIMD>();
 #ifdef MDTENSOR_USE_OPENMP
-inline constexpr auto openmp = accurate.on<core::Backend::OPENMP>();
+inline constexpr auto openmp = default_policy.on<core::Backend::OPENMP>();
 #endif
 } // namespace exec
 

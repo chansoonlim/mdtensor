@@ -103,7 +103,7 @@ template <core::floating_ufunc_dtype_c dtype = void,
     requires core::ufunc_output_c<
         out_t, core::floating_calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    return mdtensor::atan2<dtype>(exec::accurate, in1, in2,
+    return mdtensor::atan2<dtype>(exec::default_policy, in1, in2,
                                   std::forward<out_t>(out), where);
 }
 

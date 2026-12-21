@@ -37,7 +37,7 @@ template <core::ufunc_dtype_c dtype = void, core::policy_c P>
 
 template <core::ufunc_dtype_c dtype = void>
 [[nodiscard]] constexpr auto copy(detail::creation_source_c auto &&in) {
-    return mdtensor::copy<dtype>(exec::accurate,
+    return mdtensor::copy<dtype>(exec::default_policy,
                                  std::forward<decltype(in)>(in));
 }
 

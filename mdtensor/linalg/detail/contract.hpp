@@ -612,13 +612,100 @@ constexpr T contract_impl(Index n, const auto &x, const auto &y) {
     }
 }
 
-template <class T, class Out = T, class Index>
+// Four independent chains expose vector operations and reduce dependency
+// depth. FAST retains the calculation dtype. BALANCED forms exact binary32
+// products in binary64, sums them there, and tracks cancellation for
+// both types. The existing ordered kernel handles ambiguous cases on the
+// already stabilized views, without another allocation or accessor call.
+template <class T, core::Accuracy A, bool protect, class Index>
+[[nodiscard]] T lane_product(Index n, const auto &x, const auto &y) {
+    constexpr bool balanced = A == core::Accuracy::BALANCED;
+    using W = std::conditional_t<balanced, double, T>;
+    constexpr std::size_t lanes = 4;
+    W partial[lanes]{}, absolute[lanes]{};
+    bool retry = false;
+    const auto add = [&](std::size_t lane, std::size_t i) {
+        const auto read = [](auto value) {
+            if constexpr (protect)
+                return product_input<T>(value);
+            else
+                return static_cast<T>(value);
+        };
+        const auto a = read(x(i)), b = read(y(i));
+        if constexpr (protect) {
+            // If every nonzero factor exceeds this floor, every product is
+            // at least min_normal/epsilon in magnitude. Even cancellation
+            // cannot then create a subnormal partial sum.
+            constexpr auto floor = core::detail::fp_magnitude(
+                std::same_as<T, float> ? T(0x1p-51) : T(0x1p-485));
+            const auto u = core::detail::fp_magnitude(a);
+            const auto v = core::detail::fp_magnitude(b);
+            retry |= (u - 1 < floor - 1) || (v - 1 < floor - 1);
+        }
+        const W term = W(a) * W(b);
+        partial[lane] += term;
+        if constexpr (balanced)
+            absolute[lane] += std::abs(term);
+    };
+    const auto len = static_cast<std::size_t>(n);
+    std::size_t i = 0;
+    for (; len - i >= lanes; i += lanes) {
+        for (std::size_t lane = 0; lane < lanes; ++lane)
+            add(lane, i + lane);
+    }
+    for (std::size_t lane = 0; i < len; ++i, ++lane)
+        add(lane, i);
+    const auto fold = [](const auto &a) {
+        return (a[0] + a[1]) + (a[2] + a[3]);
+    };
+    const W sum = fold(partial);
+    // Magnitude keys keep this check valid with DAZ/FTZ, without creating
+    // inexact or tiny values during estimation. A zero result can hide two
+    // products which each rounded to zero, with a representable sum.
+    using core::detail::fp_magnitude;
+    const auto bits = fp_magnitude(sum);
+    constexpr auto low = fp_magnitude(W(std::numeric_limits<T>::min()));
+    constexpr auto high = fp_magnitude(W(std::numeric_limits<T>::max()));
+    if constexpr (balanced) {
+        // Trigger the checked algorithm near both range boundaries and
+        // whenever cancellation and length could amplify rounding by 2^26.
+        // A binary32 result near an ordinary midpoint may differ by one
+        // final ulp. ACCURATE also screens those midpoint ties.
+        constexpr auto margin = std::uint64_t{1} << (52 - 19);
+        const auto total = fp_magnitude(fold(absolute));
+        const auto loss = std::bit_width(len);
+        retry |= bits - (low + margin) >= high - low - 2 * margin ||
+                 total >= fp_magnitude(std::numeric_limits<W>::infinity()) ||
+                 (total >> 52) + loss >= (bits >> 52) + 26;
+    } else {
+        retry |= bits - low >= high - low;
+    }
+    if (retry)
+        return contract_impl<T, protect>(n, x, y);
+    return static_cast<T>(sum);
+}
+
+template <class T, bool protect, core::Accuracy A, class Index>
+constexpr T policy_product(Index n, const auto &x, const auto &y) {
+    if constexpr (A != core::Accuracy::ACCURATE &&
+                  core::detail::binary_float<T> && binary64_product<double> &&
+                  (std::same_as<T, float> || std::same_as<T, double>)) {
+        // A speculative operation can overflow before a retry is possible
+        // in a constant expression. Keep the checked path there.
+        if (!std::is_constant_evaluated())
+            return lane_product<T, A, protect>(n, x, y);
+    }
+    return contract_impl<T, protect>(n, x, y);
+}
+
+template <class T, class Out = T, core::Accuracy A = core::Policy<>::accuracy,
+          class Index>
 constexpr auto contract(Index n, const auto &x, const auto &y) {
     if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
         if (core::detail::protect_subnormals())
-            return product_result<Out>(contract_impl<T, true>(n, x, y));
+            return product_result<Out>(policy_product<T, true, A>(n, x, y));
     }
-    return product_result<Out>(contract_impl<T, false>(n, x, y));
+    return product_result<Out>(policy_product<T, false, A>(n, x, y));
 }
 
 } // namespace mdtensor::linalg::detail

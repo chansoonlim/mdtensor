@@ -44,7 +44,6 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "isclose";
     settings.defaults.dtype = "ps";
-    settings.defaults.backend = "all";
     settings.defaults.range_end = 10'000'000;
 
     return benchmarking::run<Target<false>, Target<true>>(

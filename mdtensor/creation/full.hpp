@@ -52,7 +52,7 @@ template <core::ufunc_dtype_c dtype = void,
 [[nodiscard]] constexpr auto full(detail::creation_shape_c auto &&shape,
                                   detail::creation_source_c auto &&val,
                                   out_t &&out = out_t{std::nullopt}) {
-    return mdtensor::full<dtype>(exec::accurate,
+    return mdtensor::full<dtype>(exec::default_policy,
                                  std::forward<decltype(shape)>(shape),
                                  std::forward<decltype(val)>(val),
                                  std::forward<out_t>(out));

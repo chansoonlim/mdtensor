@@ -56,7 +56,7 @@ greater_equal(const core::arithmetic_tensor_c auto &in1,
               const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return mdtensor::greater_equal(exec::accurate, in1, in2,
+    return mdtensor::greater_equal(exec::default_policy, in1, in2,
                                    std::forward<out_t>(out), where);
 }
 

@@ -29,7 +29,7 @@ expect() {
         args+=("$1")
         shift
     fi
-    local accuracy=accurate
+    local accuracy=balanced
     if [[ $1 == --accuracy=* ]]; then
         accuracy=${1#*=}
         args+=("$1")
@@ -39,13 +39,19 @@ expect() {
         args+=("$1")
         shift
     fi
+    if [[ $mode == default ]]; then
+        mode=auto
+    else
+        args+=("--backend=$mode")
+    fi
     if ! output=$("$exe" --strict "${args[@]}" --benchmark_color=false --benchmark_min_time=1x \
-            --backend="$mode" --range_start="$lo" --range_end="$hi" 2>&1); then
+            --range_start="$lo" --range_end="$hi" 2>&1); then
         echo "$target failed: $output" >&2
         exit 1
     fi
-    if ! grep -Fqx "mdtensor.accuracy: $accuracy" <<< "$output"; then
-        echo "$target lacks accuracy metadata for $accuracy" >&2
+    if ! grep -Fqx "mdtensor.backend: $mode" <<< "$output" ||
+       ! grep -Fqx "mdtensor.accuracy: $accuracy" <<< "$output"; then
+        echo "$target lacks metadata for $mode and $accuracy" >&2
         exit 1
     fi
     if [[ $accuracy == all ]] &&
@@ -129,6 +135,7 @@ for target in "${targets[@]}"; do
                 diagonal+=("native/$v/1 kernel=diagonal")
                 empty+=("auto/$v/0 kernel=empty")
             done
+            expect default 6 6 --benchmark_filter=/single_rhs/ "auto/single_rhs/6 kernel=lu"
             expect auto 6 6 --dtype=pd --accuracy=all --benchmark_filter=/single_rhs/ \
                 "auto/fast/single_rhs/6 kernel=lu" "auto/balanced/single_rhs/6 kernel=lu" \
                 "auto/accurate/single_rhs/6 kernel=lu"
@@ -139,6 +146,8 @@ for target in "${targets[@]}"; do
             # The inverse corners are tiny but still normal in float.
             expect auto 64 64 --benchmark_filter=/tridiagonal/ \
                 "auto/tridiagonal/64 kernel=lu"
+            expect auto 64 64 --accuracy=accurate --benchmark_filter=/scaled_center/ \
+                "auto/scaled_center/64 kernel=lu"
             # Exercise retry-prone inputs rather than depending on timings.
             for v in mixed_rhs scaled_columns independent_blocks scaled_center; do
                 expect auto 64 64 --benchmark_filter="/$v/" "auto/$v/64 kernel=lu"
@@ -159,7 +168,17 @@ for target in "${targets[@]}"; do
                 "auto/dense_control/127 kernel=lu" "auto/dense_control/128 kernel=lu" \
                 "auto/dense_control/129 kernel=lu"
             ;;
-        linalg/matvec|linalg/vecmat) kernel=contraction ;;
+        linalg/dot|linalg/matvec|linalg/vecmat|linalg/cholesky)
+            kernel=contraction
+            if [[ $target == linalg/cholesky ]]; then kernel=cholesky; fi
+            for input in ps pd; do
+                expect native 7 7 --dtype="$input" --accuracy=all \
+                    "native/fast/7 kernel=$kernel" "native/balanced/7 kernel=$kernel" \
+                    "native/accurate/7 kernel=$kernel"
+                expect auto 17 17 --dtype="$input" --accuracy=accurate \
+                    "auto/17 kernel=$kernel"
+            done
+            ;;
         linalg/lu|linalg/norm)
             label=lu
             if [[ $target == linalg/norm ]]; then label=pairwise; fi
@@ -182,6 +201,16 @@ for target in "${targets[@]}"; do
                     "openmp/fast/257 selected=openmp" \
                     "openmp/balanced/257 selected=openmp" \
                     "openmp/accurate/257 selected=openmp"
+            fi
+            if [[ $target == linalg/matmul ]]; then
+                expect auto 6 6 --dtype=pd --accuracy=all \
+                    "auto/fast/6 selected=native" "auto/balanced/6 selected=native" \
+                    "auto/accurate/6 selected=native"
+                expect openmp 33 33 --dtype=ps --accuracy=all \
+                    --benchmark_filter='/openmp/[^/]+/batch_2x4/33/' \
+                    "openmp/fast/batch_2x4/33 selected=openmp" \
+                    "openmp/balanced/batch_2x4/33 selected=openmp" \
+                    "openmp/accurate/batch_2x4/33 selected=openmp"
             fi
             variants=("" "singleton/")
             if grep -Fq batch_2x4 "$sources/$target/main.cpp"; then
@@ -242,7 +271,7 @@ for target in "${targets[@]}"; do
         linalg/inv)
             expect auto 1 2 "auto/1 kernel=diagonal" "auto/2 kernel=lu"
             expect auto 1 1 --accuracy=all "auto/fast/1 kernel=lu" \
-                "auto/balanced/1 kernel=lu" "auto/accurate/1 kernel=diagonal"
+                "auto/balanced/1 kernel=diagonal" "auto/accurate/1 kernel=diagonal"
             expect native 7 7 --accuracy=fast "native/7 kernel=lu"
             ;;
         linalg/norm)
@@ -271,8 +300,10 @@ for target in "${targets[@]}"; do
             done
             ;;
         math/add)
-            # A fixed arithmetic kernel cannot advertise a distinct policy.
-            for accuracy in fast invalid; do
+            expect default 37 37 "auto/37 selected=simd"
+            expect auto 37 37 --accuracy=accurate "auto/37 selected=simd"
+            # A fixed arithmetic kernel cannot advertise a three-way comparison.
+            for accuracy in fast all invalid; do
                 if error=$("$exe" --accuracy "$accuracy" --benchmark_list_tests 2>&1) ||
                    [[ $error != *"accuracy=$accuracy"* ]]; then
                     echo "Unexpected accuracy selection for $target" >&2

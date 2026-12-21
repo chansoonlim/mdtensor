@@ -89,7 +89,7 @@ c: [[[3, 3], [3, 3]], [[3, 3], [3, 3]], [[3, 3], [3, 3]]]
 
 ### 执行策略与输出缓冲区
 
-将策略作为第一个参数传入，即可在编译时选择精度和后端。省略策略时，默认使用 `ACCURATE` 和 `AUTO`。以下示例使用与输入分离的输出缓冲区。
+将策略作为第一个参数传入，即可在编译时选择精度和后端。省略策略时，默认使用 `BALANCED` 和 `AUTO`。以下示例使用与输入分离的输出缓冲区。
 
 ```cpp
 constexpr auto control = md::exec::fast.on<md::Backend::NATIVE>();
@@ -97,7 +97,7 @@ auto out = md::empty<double>(md::extents<std::size_t, 3, 2, 2>{});
 (void)md::add<double>(control, a, b, md::noalias(out));
 ```
 
-直接传入输出缓冲区时，库会自动检查它与输入的内存是否重叠。仅在输出与输入不重叠时使用 `md::noalias(out)`。`md::always_copy(out)` 要求预先复制输入。使用 `solve` 和 `inv` 时，请先检查有效性标志，再读取结果。`FAST` 和 `BALANCED` 会限制数值误差修正的工作量，因此即使矩阵可逆，计算也可能失败。详情请参阅 [AGENTS.md](AGENTS.md)。
+直接传入输出缓冲区时，库会自动检查它与输入的内存是否重叠。仅在输出与输入不重叠时使用 `md::noalias(out)`。`md::always_copy(out)` 要求预先复制输入。使用 `solve`、`inv` 和 `cholesky` 时，请先检查有效性标志，再读取结果。对于这些运算，`BALANCED` 可以使用 `ACCURATE` 算法重新计算数值上难以处理的输入。`FAST` 为避免重新计算的开销，可能会拒绝有效输入。若要使用原有的默认策略，请指定 `md::exec::accurate`。详情请参阅 [AGENTS.md](AGENTS.md)。
 
 ---
 

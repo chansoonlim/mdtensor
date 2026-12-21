@@ -63,7 +63,7 @@ template <typename out_t = std::nullopt_t,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<void, decltype(in1), decltype(in2)>>
 {
-    return mdtensor::bitwise_or(exec::accurate, in1, in2,
+    return mdtensor::bitwise_or(exec::default_policy, in1, in2,
                                 std::forward<out_t>(out), where);
 }
 

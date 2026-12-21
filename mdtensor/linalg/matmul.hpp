@@ -22,11 +22,11 @@
 namespace mdtensor::linalg {
 namespace detail {
 
-// Keep the existing contraction order and all its rounding checks. With
+// Use the same policy for serial rows, parallel rows and batches. With
 // ordinary strided views, cache offsets instead of invoking two mappings
 // per product. Keep indexing inside the lambdas so empty inputs need no
 // pointer arithmetic, including when their handles are null.
-template <class Calc, class A, class B, class C>
+template <class Calc, core::Accuracy accuracy, class A, class B, class C>
 constexpr void matmul_row(const A &a, const B &b, const C &out,
                           typename C::index_type i) {
     if constexpr (core::detail::direct_view<A> &&
@@ -37,13 +37,13 @@ constexpr void matmul_row(const A &a, const B &b, const C &out,
         const std::size_t sx = a.stride(1), sy = b.stride(0);
         for (typename C::index_type j = 0; j < out.extent(1); ++j) {
             const std::size_t col = std::size_t(j) * b.stride(1);
-            out(i, j) = contract<Calc, typename C::value_type>(
+            out(i, j) = contract<Calc, typename C::value_type, accuracy>(
                 a.extent(1), [&](auto k) { return x[row + k * sx]; },
                 [&](auto k) { return y[k * sy + col]; });
         }
     } else {
         for (typename C::index_type j = 0; j < out.extent(1); ++j) {
-            out(i, j) = contract<Calc, typename C::value_type>(
+            out(i, j) = contract<Calc, typename C::value_type, accuracy>(
                 a.extent(1), [&](auto k) { return product_element(a, i, k); },
                 [&](auto k) { return product_element(b, k, j); });
         }
@@ -86,7 +86,8 @@ template <core::Backend backend, class C>
 
 namespace ufunc {
 
-template <core::arithmetic_c calc_t>
+template <core::arithmetic_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     const auto in1_mds =
         core::to_const_mdspan(std::forward<decltype(in1)>(in1));
@@ -98,7 +99,7 @@ constexpr void matmul_ufunc_native(auto &&in1, auto &&in2, auto &&out) {
     using out_index_t = typename decltype(out_mds)::index_type;
 
     for (out_index_t i = 0; i < out_mds.extent(0); i++) {
-        detail::matmul_row<calc_t>(in1_mds, in2_mds, out_mds, i);
+        detail::matmul_row<calc_t, accuracy>(in1_mds, in2_mds, out_mds, i);
     }
 }
 
@@ -155,7 +156,7 @@ template <typename dtype = void, core::policy_c P,
         constexpr auto policy = core::alias_mode_v<out_t>;
         constexpr std::index_sequence<2, 2, 2> ranks{};
         const auto product = [](const auto &a, const auto &b, const auto &dst) {
-            ufunc::matmul_ufunc_native<calc_t>(a, b, dst);
+            ufunc::matmul_ufunc_native<calc_t, P::accuracy>(a, b, dst);
         };
 #ifdef MDTENSOR_USE_OPENMP
         if constexpr ((backend == core::Backend::AUTO ||
@@ -179,7 +180,8 @@ template <typename dtype = void, core::policy_c P,
                                                                 end, a, b, dst);
                         } else {
                             for (auto i = begin; i < end; ++i) {
-                                detail::matmul_row<calc_t>(a, b, dst, i);
+                                detail::matmul_row<calc_t, P::accuracy>(
+                                    a, b, dst, i);
                             }
                         }
                     };
@@ -215,7 +217,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
                                       decltype(in1), decltype(in2), out_t>
 {
     return mdtensor::linalg::matmul<dtype>(
-        exec::accurate, std::forward<decltype(in1)>(in1),
+        exec::default_policy, std::forward<decltype(in1)>(in1),
         std::forward<decltype(in2)>(in2), std::forward<out_t>(out));
 }
 

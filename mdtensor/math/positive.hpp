@@ -60,7 +60,7 @@ template <core::ufunc_dtype_c dtype = void,
              (!core::bool_c<core::calc_type_t<dtype, decltype(in)>>) &&
              core::ufunc_output_c<out_t, core::calc_type_t<dtype, decltype(in)>>
 {
-    return mdtensor::positive<dtype>(exec::accurate, in,
+    return mdtensor::positive<dtype>(exec::default_policy, in,
                                      std::forward<out_t>(out), where);
 }
 

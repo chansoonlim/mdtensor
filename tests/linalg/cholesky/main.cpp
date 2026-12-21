@@ -1463,3 +1463,100 @@ TEST(Cholesky, TinyDiagonalAndCrossTermSurviveRetry) {
         check(y);
     });
 }
+
+TEST(CholeskyPolicy, RetryAnUncertainPivotFromTheSelectedTriangle) {
+    using Matrix = md::tensor<double, md::extents<std::size_t, 2, 2>>;
+    // det(A) is exactly one ulp. FAST declines the uncertain pivot. The
+    // other policies recover the exact positive factor from the original A.
+    constexpr Matrix a{{1., 1., 1., 1. + 0x1p-52}};
+    static_assert(!md::linalg::cholesky(md::exec::fast, a).second);
+    constexpr auto ref = md::linalg::cholesky(md::exec::balanced, a);
+    static_assert(ref.second && ref.first(1, 1) == 0x1p-26);
+    constexpr Matrix regular{{4., 2., 2., 5.}};
+    constexpr auto quick = md::linalg::cholesky(md::exec::fast, regular, true);
+    static_assert(quick.second && quick.first(0, 1) == 1 &&
+                  quick.first(1, 1) == 2 && quick.first(1, 0) == 0);
+
+    for (bool upper : {false, true}) {
+        const auto check = [&](auto policy) {
+            Matrix x = a;
+            x(upper ? 1 : 0, upper ? 0 : 1) =
+                std::numeric_limits<double>::quiet_NaN();
+            const auto [factor, ok] = md::linalg::cholesky(policy, x, upper, x);
+            ASSERT_TRUE(ok);
+            EXPECT_EQ(factor.data_handle(), x.data());
+            EXPECT_EQ(x(1, 1), 0x1p-26);
+            EXPECT_EQ(x(upper ? 1 : 0, upper ? 0 : 1), 0.);
+        };
+        check(md::exec::balanced);
+        check(md::exec::accurate);
+    }
+}
+
+TEST(CholeskyPolicy, SinglePrecisionReconstructionAndBatchValidity) {
+    using Batch = md::tensor<float, md::dims<3>>;
+    // Strictly diagonally dominant ordinary input, followed by an exact
+    // singular matrix and a positive diagonal outside the direct range.
+    const Batch a{{4, 1, 2, 1, 5, -1, 2, -1, 8,
+                   4, 1, 1, 1, 1, 1, 1, 1, 1,
+                   0x1p-60f, 0, 0, 0, 1, 0, 0, 0, 1}, 3, 3, 3};
+    const auto check = [&](auto policy) {
+        Batch out(3, 3, 3);
+        const auto [l, ok] =
+            md::linalg::cholesky(policy, a, false, md::noalias(out));
+        const auto [u, valid] = md::linalg::cholesky(policy, a, true);
+        ASSERT_MD_EQ(ok, valid);
+        ASSERT_TRUE(ok(0));
+        EXPECT_FALSE(ok(1));
+        ASSERT_EQ(ok(2), policy.accuracy != md::Accuracy::FAST);
+        if (ok(2)) {
+            EXPECT_EQ(l(2, 0, 0), 0x1p-30f);
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                EXPECT_EQ(l(0, i, j), u(0, j, i));
+                if (i < j) {
+                    EXPECT_EQ(l(0, i, j), 0.f);
+                }
+                double product = 0;
+                for (int k = 0; k < 3; ++k)
+                    product += double(l(0, i, k)) * l(0, j, k);
+                EXPECT_NEAR(product, a(0, i, j), 2e-6);
+            }
+        }
+    };
+    check(md::exec::fast);
+    check(md::exec::balanced);
+    check(md::exec::accurate);
+}
+
+TEST(CholeskyPolicy, ZeroPrefixesPreserveBandedFactors) {
+    // A = L L^T where L has diagonal 2 and subdiagonal 1. The skipped
+    // region must be initialized even for an existing nonzero destination.
+    for (std::size_t n : {7, 8, 9, 16}) {
+        using Matrix = md::tensor<double, md::dims<2>>;
+        Matrix a(n, n), out(n, n);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+                a(i, j) = i == j ? (i == 0 ? 4. : 5.)
+                                 : (i + 1 == j || j + 1 == i ? 2. : 0.);
+            }
+        }
+        const auto check = [&](auto policy, bool upper) {
+            for (auto &x : out.container())
+                x = -17;
+            const auto [f, ok] = md::linalg::cholesky(policy, a, upper, out);
+            ASSERT_TRUE(ok);
+            for (std::size_t i = 0; i < n; ++i) {
+                for (std::size_t j = 0; j < n; ++j) {
+                    const double expected = i == j ? 2 : (i == j + 1 ? 1 : 0);
+                    EXPECT_EQ(upper ? f(j, i) : f(i, j), expected);
+                }
+            }
+        };
+        for (bool upper : {false, true}) {
+            check(md::exec::fast, upper);
+            check(md::exec::balanced, upper);
+        }
+    }
+}

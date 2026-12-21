@@ -17,7 +17,7 @@ namespace mdtensor::linalg {
 namespace ufunc {
 
 template <core::floating_c calc_t,
-          core::Accuracy accuracy = core::Accuracy::ACCURATE>
+          core::Accuracy accuracy = core::Policy<>::accuracy>
 [[nodiscard]] constexpr bool inv_ufunc_native(auto &&in, auto &&out) {
     const auto in_mds = core::to_const_mdspan(std::forward<decltype(in)>(in));
     const auto out_mds =
@@ -80,7 +80,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
     requires detail::square_call_c<dtype, decltype(in), out_t>
 {
     return mdtensor::linalg::inv<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_t>(out));
 }
 

@@ -72,7 +72,7 @@ template <typename out_t = std::nullopt_t,
              core::ufunc_output_c<
                  out_t, core::shift_calc_type_t<decltype(in1), decltype(in2)>>
 {
-    return mdtensor::left_shift(exec::accurate, in1, in2,
+    return mdtensor::left_shift(exec::default_policy, in1, in2,
                                 std::forward<out_t>(out), where);
 }
 

@@ -52,7 +52,7 @@ logical_not(const core::arithmetic_tensor_c auto &in,
             const where_t &where = std::nullopt)
     requires core::ufunc_output_c<out_t, bool>
 {
-    return mdtensor::logical_not(exec::accurate, in,
+    return mdtensor::logical_not(exec::default_policy, in,
                                  std::forward<out_t>(out), where);
 }
 

@@ -76,7 +76,7 @@ right_shift(const core::integral_tensor_c auto &in1,
              core::ufunc_output_c<
                  out_t, core::shift_calc_type_t<decltype(in1), decltype(in2)>>
 {
-    return mdtensor::right_shift(exec::accurate, in1, in2,
+    return mdtensor::right_shift(exec::default_policy, in1, in2,
                                  std::forward<out_t>(out), where);
 }
 

@@ -2763,10 +2763,9 @@ template <core::floating_c Calc, std::size_t RhsRows, core::mdspan_c A,
     return *result;
 }
 
-// Latency-oriented policies share a pivoted LU and the ordinary substitution
-// kernel. No complete refactorization or exact-elimination workspace is
-// instantiated. Restrict the working range to keep residual products normal
-// even with flush-to-zero enabled.
+// FAST and the common BALANCED path share a pivoted LU and substitution.
+// The working range keeps residual products normal even under FTZ. A failed
+// screen is final for FAST. BALANCED retries with the adaptive solver.
 template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
           core::mdspan_c A, core::mdspan_c X>
 [[nodiscard]] constexpr bool bounded_solve_columns(const A &a, const X &x,
@@ -2823,6 +2822,11 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
         const Work scale = 1 / std::min(divisor, Work{1} / Limits::min());
         if (least * scale < 1 / limit)
             return false;
+        if constexpr (Balanced) {
+            // Retain the original equations for highly disparate coefficients.
+            if (least <= peak * (std::numeric_limits<Calc>::epsilon() / 2))
+                return false;
+        }
         rows(i) = {i, scale, 1, 0, 0};
         Work sum{};
         for (I j = 0; j < n; ++j) {
@@ -2840,15 +2844,19 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
         if (!core::is_finite_value(d) || (d < 1 && d * d <= threshold))
             return false;
     }
+    // A small residual can hide large component error. Track growth and
+    // both triangular amplification estimates before narrowing to float.
+    constexpr bool narrow = Balanced && std::same_as<Calc, float>;
     Work growth = 1, inverse{};
-    if (excessive_growth<false>(lu, rows, Work{4}, threshold, growth) ||
-        needs_rank_check<false>(lu, rows, threshold, growth, inverse))
+    if (excessive_growth<narrow>(lu, rows, Work{4}, threshold, growth) ||
+        needs_rank_check<narrow>(lu, rows, threshold, growth, inverse))
         return false;
 
     const J count = X::rank() == 1 ? J{1} : x.extent(1);
-    const Check tolerance =
-        (Balanced ? 4 : 16) * Check(n) * std::numeric_limits<Calc>::epsilon();
+    constexpr Work roundoff = std::numeric_limits<Calc>::epsilon() / 2;
+    const Check tolerance = (Balanced ? 8 : 32) * Check(n) * roundoff;
     for (J col = 0; col < count; ++col) {
+        Work biggest{}, smallest = Limits::max();
         for (I i = 0; i < n; ++i) {
             auto &r = rows(i);
             const Work b = input(rhs(r.source, col));
@@ -2859,23 +2867,47 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
             if (magnitude(r.value) > limit ||
                 (b != 0 && magnitude(r.value) < 1 / limit))
                 return false;
+            if constexpr (Balanced) {
+                if (b != 0) {
+                    smallest = std::min(smallest, magnitude(r.value));
+                    biggest = std::max(biggest, magnitude(r.value));
+                }
+            }
         }
-        substitute(lu, rows);
+        // An RHS term smaller than roundoff in a neighbouring equation
+        // can be the entire solution after elimination. Keep these columns
+        // and cancellations in either triangular solve on the adaptive path.
+        if ((Balanced && smallest <= roundoff * biggest) ||
+            substitute<false, Balanced>(lu, rows))
+            return false;
         // Check the rounded result in the original equations. Reuse the RHS
         // workspace for at most one correction, still in pivot order.
         for (int pass = 0;; ++pass) {
+            Work low = Limits::max(), high{};
             for (I i = 0; i < n; ++i) {
                 auto &r = rows(i);
                 const Work v = pass ? r.estimate + r.value : r.value;
-                // An apparent float endpoint may mask an out-of-range
-                // component. Only ACCURATE can retry the range decision.
+                // An apparent endpoint may mask an out-of-range solution.
+                // A disappearing component can be hidden in a row residual.
+                // Leave subnormal rounding to the adaptive path.
                 constexpr Work bound = limit * limit;
                 if (!core::is_finite_value(v) ||
                     magnitude(v) >= std::numeric_limits<Calc>::max() ||
                     magnitude(v) > bound ||
                     (core::detail::truth(v) && magnitude(v) < 1 / bound))
                     return false;
+                if constexpr (narrow) {
+                    low = std::min(low, magnitude(v));
+                    high = std::max(high, magnitude(v));
+                }
                 r.estimate = input(v);
+            }
+            if constexpr (narrow) {
+                const Work cutoff = std::max(
+                    roundoff, Limits::epsilon() / roundoff * inverse * growth);
+                if (high != 0 && (low <= high * cutoff ||
+                                  low < std::numeric_limits<Calc>::min()))
+                    return false;
             }
             bool accepted = true;
             for (I i = 0; i < n; ++i) {
@@ -2931,16 +2963,26 @@ template <core::floating_c Calc, std::size_t RhsRows, bool Balanced,
 }
 
 template <core::floating_c Calc, std::size_t RhsRows,
-          core::Accuracy Accuracy = core::Accuracy::ACCURATE,
+          core::Accuracy Accuracy = core::Policy<>::accuracy,
           core::mdspan_c A, core::mdspan_c X>
 [[nodiscard]] constexpr bool solve_columns(const A &a, const X &x,
                                            const auto &rhs) {
-    if constexpr (Accuracy == core::Accuracy::ACCURATE)
+    if constexpr (Accuracy == core::Accuracy::FAST) {
+        return bounded_solve_columns<Calc, RhsRows, false>(a, x, rhs);
+    } else {
+        if constexpr (Accuracy == core::Accuracy::BALANCED &&
+                      core::detail::direct_view<X>) {
+            // Reuse the adaptive diagonal kernel for a singleton. During
+            // constant evaluation avoid paying for two factorizations.
+            // Multi-RHS retries can replace earlier columns. Alias staging
+            // has already protected all input values, and only direct,
+            // nonvolatile output permits replacing a provisional result.
+            if (!std::is_constant_evaluated() && a.extent(0) > 1 &&
+                bounded_solve_columns<Calc, RhsRows, true>(a, x, rhs))
+                return true;
+        }
         return accurate_solve_columns<Calc, RhsRows>(a, x, rhs);
-    else
-        return bounded_solve_columns<Calc, RhsRows,
-                                     Accuracy == core::Accuracy::BALANCED>(
-            a, x, rhs);
+    }
 }
 
 } // namespace mdtensor::linalg::detail

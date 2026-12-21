@@ -808,28 +808,121 @@ constexpr bool cholesky_retry(const Matrix &src, const auto &dst,
     return true;
 }
 
-} // namespace detail
+// Direct row Cholesky for ordinary binary32/64 input. FAST uses the
+// requested calculation type. BALANCED widens binary32 before factoring
+// and can restart from the stable source if a check is inconclusive.
+// Only the unselected triangle of the destination holds temporary bounds.
+template <class Calc, class Work, bool Balanced, class Out, class I>
+[[nodiscard]] constexpr bool direct_cholesky(I n, const Out &dst,
+                                             const auto &entry,
+                                             const auto &read,
+                                             const auto &work) {
+#if defined(__clang__) && __clang_major__ >= 12
+#pragma float_control(precise, on)
+#endif
+    using core::detail::fp_magnitude;
+    using mdtensor::ufunc::detail::scalar_sqrt;
+    constexpr Work eps = std::numeric_limits<Work>::epsilon();
+    constexpr Work limit = sizeof(Calc) == 4 ? 0x1p32 : 0x1p256;
+    // Retain room for products even on indefinite inputs. A factor
+    // larger than sqrt(Aii) cannot belong to a positive definite row.
+    constexpr Work cap = scalar_sqrt(limit);
+    constexpr Work rel = 32 * scalar_sqrt(eps);
+    const Work tolerance = Balanced ? scalar_sqrt(2 * n * eps) : 4 * n * eps;
+    Work peak = 0;
+    for (I i = 0; i < n; ++i) {
+        const Work aii = read(i, i);
+        if (!(aii >= 1 / limit && aii <= limit))
+            return false;
+        peak = std::max(peak, aii);
+        Work squares = 0;
+        Work influence = 0;
+        I first = 0;
+        for (I j = 0; j < i; ++j) {
+            const Work aij = read(i, j);
+            const auto bits = fp_magnitude(aij);
+            if (!bits) {
+                // Long zero prefixes cost quadratic work per row. Avoid
+                // the extra branch on small fixed-size control matrices.
+                if (n > 8 && first == j) {
+                    work(i, j) = 0;
+                    ++first;
+                    continue;
+                }
+            } else if (bits > fp_magnitude(limit) ||
+                       bits < fp_magnitude(1 / limit)) {
+                return false;
+            }
+            Work sum = 0;
+            for (I k = first; k < j; ++k) {
+                const Work product =
+                    static_cast<Work>(work(i, k)) *
+                    static_cast<Work>(work(j, k));
+#if defined(REAL_GCC) && REAL_GCC >= 12
+                // Preserve the same rounding on both triangle layouts.
+                sum += __builtin_assoc_barrier(product);
+#if defined(__ASSOCIATIVE_MATH__)
+                sum = __builtin_assoc_barrier(sum);
+#endif
+#else
+                sum += product;
+#endif
+            }
+            const Work delta = aij - sum;
+            if constexpr (Balanced) {
+                // Cauchy-Schwarz bounds the absolute update by the largest
+                // diagonal. Distinguish structural zeros from cancellation.
+                if (first < j && magnitude(delta) <= rel * peak) {
+                    if (aij != 0)
+                        return false;
+                    for (I k = first; k < j; ++k)
+                        if (work(i, k) != 0 && work(j, k) != 0)
+                            return false;
+                }
+            }
+            const Work x = delta / static_cast<Work>(work(j, j));
+            if (magnitude(x) > cap)
+                return false;
+            work(i, j) = x;
+            squares += x * x;
+            influence += magnitude(x) * static_cast<Work>(entry(dst, j, n - 1));
+        }
+        const Work pivot = aii - squares;
+        if (!(pivot > tolerance * aii))
+            return false;
+        const Work root = scalar_sqrt(pivot);
+        work(i, i) = root;
+        // A chain of individually plausible pivots may amplify early
+        // rounding enough to hide a singular last row.
+        const Work growth = 1 + influence / root;
+        if (growth * growth * tolerance >= 1)
+            return false;
+        if (i + 1 < n)
+            entry(dst, i, n - 1) = growth;
+    }
 
-namespace ufunc {
+    for (I i = 0; i < n; ++i) {
+        if constexpr (!std::same_as<Calc, Work>) {
+            for (I j = 0; j <= i; ++j)
+                entry(dst, i, j) =
+                    cholesky_value<Calc, typename Out::value_type>(work(i, j));
+        }
+        for (I j = 0; j < i; ++j)
+            entry(dst, j, i) = 0;
+    }
+    return true;
+}
 
-template <bool upper, core::floating_c calc_t>
-[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
-    const auto src = core::to_const_mdspan(std::forward<decltype(in)>(in));
-    const auto dst = core::to_output_mdspan(std::forward<decltype(out)>(out));
-
+template <class calc_t, core::Accuracy accuracy, class Src, class Dst>
+[[nodiscard]] constexpr bool adaptive_cholesky(const Src &src, const Dst &dst,
+                                                const auto &entry) {
     // Early rounding of a factor can reverse the sign of a later pivot,
     // even when that pivot is well outside its local rounding tolerance.
     constexpr bool widen = std::same_as<calc_t, float>;
     using work_t = std::conditional_t<widen, double, calc_t>;
-    using output_t = typename decltype(dst)::value_type;
-    using index_t = typename decltype(src)::index_type;
+    using output_t = typename Dst::value_type;
+    using index_t = typename Src::index_type;
     const index_t n = src.extent(0);
-
-    // Traverse either triangle as a lower factor.
-    const auto entry = [](const auto &matrix, index_t i,
-                          index_t j) -> decltype(auto) {
-        return upper ? matrix(j, i) : matrix(i, j);
-    };
 
     const auto read = [&](index_t i, index_t j) {
         return detail::cholesky_value<calc_t, work_t>(entry(src, i, j));
@@ -1166,18 +1259,61 @@ template <bool upper, core::floating_c calc_t>
         return true;
     };
 
+    const auto run = [&](const auto &work) {
+        if constexpr (accuracy == core::Accuracy::BALANCED &&
+                      core::detail::binary_float<calc_t>) {
+            if (direct_cholesky<calc_t, work_t, true>(n, dst, entry, read,
+                                                       work))
+                return true;
+        }
+        return factor(work);
+    };
+
     if constexpr (widen && std::same_as<output_t, float>) {
         // Only a narrow destination needs separate storage. Pack one
         // triangle and retain static storage for small known dimensions.
         auto tmp = detail::cholesky_storage<work_t>(
             detail::cholesky_rows<work_t>(src));
-        return factor([&](index_t i, index_t j) -> work_t & {
+        return run([&](index_t i, index_t j) -> work_t & {
             return tmp(detail::cholesky_offset(i) + j);
         });
     } else {
-        return factor([&](index_t i, index_t j) -> output_t & {
+        return run([&](index_t i, index_t j) -> output_t & {
             return entry(dst, i, j);
         });
+    }
+}
+
+} // namespace detail
+
+namespace ufunc {
+
+template <bool upper, core::floating_c calc_t,
+          core::Accuracy accuracy = core::Policy<>::accuracy>
+[[nodiscard]] constexpr bool cholesky_ufunc(auto &&in, auto &&out) {
+    const auto src = core::to_const_mdspan(std::forward<decltype(in)>(in));
+    const auto dst = core::to_output_mdspan(std::forward<decltype(out)>(out));
+
+    using index_t = typename decltype(src)::index_type;
+    // Traverse either triangle as a lower factor.
+    const auto entry = [](const auto &matrix, index_t i,
+                          index_t j) -> decltype(auto) {
+        return upper ? matrix(j, i) : matrix(i, j);
+    };
+
+    if constexpr (accuracy == core::Accuracy::FAST &&
+                  core::detail::binary_float<calc_t>) {
+        // Do not instantiate the extended precision arithmetic for FAST.
+        return detail::direct_cholesky<calc_t, calc_t, false>(
+            src.extent(0), dst, entry,
+            [&](index_t i, index_t j) {
+                return core::detail::fp_cast<calc_t>(entry(src, i, j));
+            },
+            [&](index_t i, index_t j) -> decltype(auto) {
+                return entry(dst, i, j);
+            });
+    } else {
+        return detail::adaptive_cholesky<calc_t, accuracy>(src, dst, entry);
     }
 }
 
@@ -1207,7 +1343,8 @@ template <typename dtype = void, core::policy_c P,
         const auto factor = [&](const auto &matrix) {
             core::batch<P::backend, core::AliasMode::NO_ALIAS>(
                 [](auto &&src, auto &&dst, auto &&ok) {
-                    ok = ufunc::cholesky_ufunc<upper_v, calc_t>(src, dst);
+                    ok = ufunc::cholesky_ufunc<upper_v, calc_t, P::accuracy>(
+                        src, dst);
                 },
                 std::index_sequence<2, 2, 0>{},
                 std::integer_sequence<bool, true, false, false>{}, matrix,
@@ -1268,7 +1405,7 @@ template <typename dtype = void, typename out_t = std::nullopt_t>
     requires detail::square_call_c<dtype, decltype(in), out_t>
 {
     return mdtensor::linalg::cholesky<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in), upper,
+        exec::default_policy, std::forward<decltype(in)>(in), upper,
         std::forward<out_t>(out));
 }
 

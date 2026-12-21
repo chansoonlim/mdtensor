@@ -23,8 +23,8 @@ enum class Case { single, multi, dense, tridiagonal, mixed, scaled, blocks, cent
 
 template <Case kind> struct Target {
     // Compare all policies on shared well-conditioned controls. The other
-    // cases specifically exercise ACCURATE retries and may be rejected by
-    // bounded policies. Never time a rejection as a successful solve.
+    // cases cover adaptive retries in ACCURATE and BALANCED. FAST may
+    // reject such inputs. Never time a rejection as a successful solve.
     static constexpr bool compare_accuracy =
         kind == Case::single || kind == Case::multi || kind == Case::dense;
     static constexpr auto dispatch = benchmarking::Dispatch::single;
@@ -61,7 +61,7 @@ template <Case kind> struct Target {
     static constexpr long double b_off = 0x1p-27L;
 
     template <auto policy> static constexpr auto kernel(std::size_t n) {
-        return n == 1 && policy.accuracy == md::Accuracy::ACCURATE
+        return n == 1 && policy.accuracy != md::Accuracy::FAST
                    ? "kernel=diagonal"
                    : "kernel=lu";
     }
@@ -216,10 +216,13 @@ template <Case kind> struct Target {
         validate<T, policy.accuracy>(state, a, b, x, n, k);
 
         benchmark::ClobberMemory();
+        bool valid = true;
         for (auto _ : state) {
-            static_cast<void>(solve());
+            valid &= solve().second;
             benchmark::ClobberMemory();
         }
+        if (!valid)
+            throw std::runtime_error("solve rejected a timed input");
     }
 };
 

@@ -8,7 +8,7 @@ using Vec3 = std::array<double, 3>;
 using Mat3 = std::array<Vec3, 3>;
 
 // Keep the strict reference driver independent of the library headers.
-enum class Variant { ordinary, fast, balanced };
+enum class Variant { ordinary, fast, balanced, accurate };
 
 template <std::size_t N, Variant V = Variant::ordinary>
 bool solve_system(const std::array<std::array<double, N>, N> &a,

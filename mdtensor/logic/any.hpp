@@ -88,7 +88,7 @@ any(auto &&in,
                                      out_t, where_t>)
 {
     return mdtensor::any<keepdims>(
-        exec::accurate, std::forward<decltype(in)>(in), dims,
+        exec::default_policy, std::forward<decltype(in)>(in), dims,
         std::forward<out_t>(out), std::forward<where_t>(where));
 }
 
@@ -100,7 +100,7 @@ any(core::arithmetic_tensor_c auto &&in,
                                      std::nullopt_t, where_t>
 {
     return mdtensor::any(
-        exec::accurate, std::forward<decltype(in)>(in), axes<>{},
+        exec::default_policy, std::forward<decltype(in)>(in), axes<>{},
         std::nullopt, std::forward<where_t>(where));
 }
 

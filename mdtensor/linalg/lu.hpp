@@ -440,7 +440,7 @@ lu_p_indices(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
                                out_tuple_t>
 {
     return mdtensor::linalg::lu_p_indices<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_tuple_t>(out_tuple));
 }
 
@@ -496,7 +496,7 @@ lu_full(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
                                out_tuple_t>
 {
     return mdtensor::linalg::lu_full<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_tuple_t>(out_tuple));
 }
 
@@ -551,7 +551,7 @@ lu_permute_l(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
                                out_tuple_t>
 {
     return mdtensor::linalg::lu_permute_l<dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_tuple_t>(out_tuple));
 }
 
@@ -589,7 +589,7 @@ lu(auto &&in, out_tuple_t &&out_tuple = out_tuple_t{std::nullopt})
                                out_tuple_t>
 {
     return mdtensor::linalg::lu<permute_l, p_indices, dtype>(
-        exec::accurate, std::forward<decltype(in)>(in),
+        exec::default_policy, std::forward<decltype(in)>(in),
         std::forward<out_tuple_t>(out_tuple));
 }
 

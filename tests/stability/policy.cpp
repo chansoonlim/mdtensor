@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Verify the bounded policies against the original systems and analytic
+// Verify the execution policies against the original systems and analytic
 // solutions. Neither policy uses another library solve as its reference.
 #include "tests/common/gtest.hpp"
 
+#include <bit>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -70,7 +72,13 @@ TEST(SolvePolicy, IllConditionedBatchDoesNotInvalidateItsNeighbours) {
     const Vector<double> b{{2, 0}};
     const auto check = [&](auto policy) {
         const auto [x, ok] = md::linalg::solve(policy, a, b);
-        EXPECT_FALSE(ok(0));
+        if constexpr (policy.accuracy == md::Accuracy::FAST) {
+            EXPECT_FALSE(ok(0));
+        } else {
+            ASSERT_TRUE(ok(0));
+            EXPECT_EQ(x(0, 0), 0x1p49 + 2.);
+            EXPECT_EQ(x(0, 1), -0x1p49);
+        }
         ASSERT_TRUE(ok(1));
         EXPECT_EQ(x(1, 0), 1.);
         EXPECT_EQ(x(1, 1), 1.);
@@ -109,7 +117,7 @@ TEST(SolvePolicy, EquilibrateRowsBeforeApplyingWorkingRange) {
     });
 }
 
-TEST(SolvePolicy, RejectUnrepresentableInverseTail) {
+TEST(SolvePolicy, RoundInverseTailAtTheFirstSubnormalMidpoint) {
     // A unit triangle with a small superdiagonal has a nonzero inverse
     // entry of magnitude 2^-150. Every input value fits in normal float.
     md_test::for_each_denormal_mode([] {
@@ -121,7 +129,10 @@ TEST(SolvePolicy, RejectUnrepresentableInverseTail) {
                 a(i - 1, i) = t;
         }
         EXPECT_FALSE(md::linalg::inv(md::exec::fast, a).second);
-        EXPECT_FALSE(md::linalg::inv(md::exec::balanced, a).second);
+        const auto [x, ok] = md::linalg::inv(md::exec::balanced, a);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0, 4), 0x1p-120f);
+        EXPECT_EQ(std::bit_cast<std::uint32_t>(x(0, 5)), 0x80000000u);
     });
 }
 
@@ -160,11 +171,81 @@ TEST(SolvePolicy, RangeRiskCannotPassWithLostComponent) {
         const Matrix<double> a{{1, .125, -.75, .75}};
         const Vector<double> b{{1.125 * t, -1.6875 * t}};
         EXPECT_FALSE(md::linalg::solve(md::exec::fast, a, b).second);
-        EXPECT_FALSE(md::linalg::solve(md::exec::balanced, a, b).second);
-        const auto [x, ok] = md::linalg::solve(md::exec::accurate, a, b);
-        ASSERT_TRUE(ok);
-        EXPECT_NEAR(x(0) / t, 1.25, 1e-14);
-        EXPECT_NEAR(x(1) / t, -1., 1e-14);
+        const auto check = [&](auto policy) {
+            const auto [x, ok] = md::linalg::solve(policy, a, b);
+            ASSERT_TRUE(ok);
+            EXPECT_NEAR(x(0) / t, 1.25, 1e-14);
+            EXPECT_NEAR(x(1) / t, -1., 1e-14);
+        };
+        check(md::exec::balanced);
+        check(md::exec::accurate);
     });
+}
+
+// A change in exponent alone cannot make an identity system ill-conditioned.
+constexpr bool ordinary_range() {
+    const Matrix<double> a{{1, 0, 0, 1}};
+    const Vector<double> b{{0x1p-300, 1}};
+    const auto [x, ok] = md::linalg::solve(a, b);
+    return ok && x(0) == b(0) && x(1) == b(1);
+}
+static_assert(ordinary_range());
+
+TEST(SolvePolicy, ScaleDoesNotRejectWellConditionedEquations) {
+    EXPECT_TRUE(ordinary_range());
+    const Matrix<double> a{{1, 1, -1, 1}};
+    for (double scale : {0x1p-300, 0x1p300, 0x1p-900, 0x1p900}) {
+        const Vector<double> b{{3 * scale, scale}};
+        const auto [x, ok] = md::linalg::solve(a, b);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(x(0), scale);
+        EXPECT_EQ(x(1), 2 * scale);
+    }
+}
+
+TEST(SolvePolicy, TinyProductsSurviveCancellationInBothColumnOrders) {
+    // x[0] is the negative of the small product in row zero. A row
+    // residual measured relative to the two unit terms can miss it.
+    const auto check = []<typename T> {
+        using M = md::tensor<T, md::extents<std::size_t, 3, 3>>;
+        using V = md::tensor<T, md::extents<std::size_t, 3>>;
+        for (T c : {T{1}, T{0x1p-40}}) {
+            for (int j : {1, 2}) {
+                M a{{1, 1, 1, 0, 1, 0, 0, 0, 1}};
+                V b{{1, 1, 1}};
+                a(0, j) = c;
+                b(j) = T{0x1p-80} / c;
+                const auto [x, ok] = md::linalg::solve(a, b);
+                ASSERT_TRUE(ok);
+                EXPECT_EQ(x(0), -T{0x1p-80});
+                EXPECT_EQ(x(1), b(1));
+                EXPECT_EQ(x(2), b(2));
+            }
+        }
+    };
+    check.template operator()<float>();
+    check.template operator()<double>();
+}
+
+TEST(SolvePolicy, LateRetryUsesOriginalAliasedInputs) {
+    // The first column fits the bounded pass. The second has a
+    // representable result beyond that pass's working range.
+    constexpr double t = 0x1p-300;
+    const Matrix<double> a{{2, 1, 0, 1}};
+    Matrix<double> b{{5, 3 * t, 1, t}};
+    const auto [x, ok] = md::linalg::solve(md::exec::balanced, a, b, b);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(x(0, 0), 2.);
+    EXPECT_EQ(x(1, 0), 1.);
+    EXPECT_EQ(x(0, 1), t);
+    EXPECT_EQ(x(1, 1), t);
+
+    Matrix<double> m{{2, 1, 0, 0x1p300}};
+    const auto [inv, valid] = md::linalg::inv(m, m);
+    ASSERT_TRUE(valid);
+    EXPECT_EQ(inv(0, 0), .5);
+    EXPECT_EQ(inv(1, 0), 0.);
+    EXPECT_EQ(inv(0, 1), -.5 * t);
+    EXPECT_EQ(inv(1, 1), t);
 }
 } // namespace

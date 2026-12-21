@@ -88,7 +88,7 @@ clip(const core::arithmetic_tensor_c auto &in,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<dtype, decltype(in), min_t, max_t>>
 {
-    return mdtensor::clip<dtype>(exec::accurate, in, min, max,
+    return mdtensor::clip<dtype>(exec::default_policy, in, min, max,
                                  std::forward<out_t>(out), where);
 }
 

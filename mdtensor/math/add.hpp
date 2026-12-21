@@ -80,7 +80,7 @@ template <core::ufunc_dtype_c dtype = void,
              core::ufunc_output_c<
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
-    return mdtensor::add<dtype>(exec::accurate, in1, in2,
+    return mdtensor::add<dtype>(exec::default_policy, in1, in2,
                                 std::forward<out_t>(out), where);
 }
 

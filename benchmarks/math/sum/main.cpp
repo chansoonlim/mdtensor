@@ -94,7 +94,6 @@ int main(int argc, char **argv) {
 
     settings.benchmark_name = "sum_rows";
     settings.defaults.dtype = "i32";
-    settings.defaults.backend = "all";
 
     settings.defaults.range_start = 128;
     settings.defaults.range_step = 2;

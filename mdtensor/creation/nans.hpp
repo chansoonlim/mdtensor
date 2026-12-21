@@ -29,7 +29,7 @@ template <core::floating_c value_t = double,
 [[nodiscard]] constexpr auto nans(detail::creation_shape_c auto &&shape,
                                   out_t &&out = out_t{std::nullopt}) {
     return mdtensor::nans<value_t>(
-        exec::accurate, std::forward<decltype(shape)>(shape),
+        exec::default_policy, std::forward<decltype(shape)>(shape),
         std::forward<out_t>(out));
 }
 

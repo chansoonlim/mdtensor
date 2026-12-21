@@ -7,7 +7,8 @@
 
 namespace md = mdtensor;
 
-template <Variant V> constexpr auto policy = md::exec::accurate;
+template <Variant V> constexpr auto policy = md::exec::default_policy;
+template <> constexpr auto policy<Variant::accurate> = md::exec::accurate;
 template <> constexpr auto policy<Variant::fast> = md::exec::fast;
 template <> constexpr auto policy<Variant::balanced> = md::exec::balanced;
 
@@ -38,6 +39,8 @@ template bool solve_system<3, Variant::fast>(const Mat3 &, const Vec3 &,
                                              Vec3 &);
 template bool solve_system<3, Variant::balanced>(const Mat3 &, const Vec3 &,
                                                  Vec3 &);
+template bool solve_system<3, Variant::accurate>(const Mat3 &, const Vec3 &,
+                                                 Vec3 &);
 using Vec4 = std::array<double, 4>;
 template bool solve_system<4>(const std::array<Vec4, 4> &, const Vec4 &, Vec4 &);
 
@@ -62,3 +65,4 @@ template <Variant V> bool inverse3(const Mat3 &a, Mat3 &out) {
 template bool inverse3<>(const Mat3 &, Mat3 &);
 template bool inverse3<Variant::fast>(const Mat3 &, Mat3 &);
 template bool inverse3<Variant::balanced>(const Mat3 &, Mat3 &);
+template bool inverse3<Variant::accurate>(const Mat3 &, Mat3 &);

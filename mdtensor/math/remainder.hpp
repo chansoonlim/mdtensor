@@ -180,7 +180,7 @@ remainder(const in1_t &in1, const in2_t &in2,
     requires core::ufunc_output_c<
         out_t, detail::remainder_calc_t<dtype, in1_t, in2_t>>
 {
-    return mdtensor::remainder<dtype>(exec::accurate, in1, in2,
+    return mdtensor::remainder<dtype>(exec::default_policy, in1, in2,
                                       std::forward<out_t>(out), where);
 }
 
