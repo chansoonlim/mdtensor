@@ -30,8 +30,8 @@ def timing(row):
     return wall * scale, cpu * scale
 
 
-def medians(rows):
-    """Use exactly one Google Benchmark median per measured name."""
+def medians(rows, *, allow_zero=False):
+    """Require positive medians for ratios. Diagnostic clocks can round to zero."""
     result = {}
     names = set()
     for row in rows:
@@ -48,7 +48,7 @@ def medians(rows):
         if kind != "median":
             continue
         wall, cpu = timing(row)
-        if not wall or not cpu:
+        if not allow_zero and (not wall or not cpu):
             raise ValueError(f"invalid timing for {name}")
         if name in result or not row.get("label"):
             raise ValueError(f"duplicate name or missing backend label for {name}")

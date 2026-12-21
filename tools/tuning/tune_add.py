@@ -55,7 +55,8 @@ def environment(context):
     return fingerprint, workers
 
 
-def normalize(doc, reference, n, request, seed, scope, expected=None, expect="none"):
+def normalize(doc, reference, n, request, seed, scope, expected=None, expect="none", *,
+              burst=False):
     """Validate one process before comparing costs across different requests."""
     context, rows = doc["context"], doc["benchmarks"]
     fields = dict(backend=request, dtype="ps", accuracy="balanced", shape="n",
@@ -73,7 +74,9 @@ def normalize(doc, reference, n, request, seed, scope, expected=None, expect="no
                              {"context": context, "benchmarks": []}, strict=True)
     operation = "add_static" if scope == STATIC else "add"
     name = f"{operation}/ps/{request}/{n}/real_time"
-    summaries = compare.medians(rows)
+    # The 1x harness timer can round short operations to zero. In burst
+    # mode only the separately timed group contributes to cost and gates.
+    summaries = compare.medians(rows, allow_zero=burst)
     if set(summaries) != {name}:
         raise ValueError(f"expected just {name}")
     label, reported_ns, _ = summaries[name]
@@ -95,8 +98,11 @@ def normalize(doc, reference, n, request, seed, scope, expected=None, expect="no
             raise ValueError(f"inconsistent measurement for {name}")
         if row["run_type"] == "iteration":
             wall_ns, _ = compare.timing(row)
-            if wall_ns <= 0 or row["iterations"] <= 0:
-                raise ValueError(f"empty iteration for {name}")
+            count = row["iterations"]
+            if type(count) is not int or count <= 0 or (burst and count != 1):
+                raise ValueError(f"invalid iteration count {count!r} for {name}")
+            if not burst and wall_ns == 0:
+                raise ValueError(f"zero wall time for {name}")
             if row["repetition_index"] in samples:
                 raise ValueError(f"duplicate repetition for {name}")
             samples[row["repetition_index"]] = wall_ns
@@ -203,11 +209,11 @@ class Session:
             raise ValueError("build flags do not match the requested configuration")
         if not self.args.static and context.get("mdtensor.tuning_idle_us") != str(self.args.idle_us):
             raise ValueError("missing or inconsistent latency probe setting, rebuild add benchmark")
-        selected, values = normalize(doc, self.context or context, n, request, seed,
-                                     scope, expected, expect)
-        nested = request == "auto" and environment(context)[1] > 1
         if not self.args.static and context.get("mdtensor.tuning_burst_calls") != str(self.burst):
             raise ValueError("missing or inconsistent burst length, rebuild add benchmark")
+        selected, values = normalize(doc, self.context or context, n, request, seed,
+                                     scope, expected, expect, burst=bool(self.burst))
+        nested = request == "auto" and environment(context)[1] > 1
         if self.burst:
             probes = read_burst(doc["benchmarks"], scope == "prepared_execute")
         else:

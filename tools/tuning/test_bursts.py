@@ -73,6 +73,9 @@ class Bursts(unittest.TestCase):
             for row in doc["benchmarks"]:
                 row["iterations"] = 1
                 row["burst_ns"] = calls * ns[selected]
+                # The extra n=1 audit miss can be shorter than a timer tick.
+                if n == 1 and getattr(self, "zero_diagnostics", False):
+                    row["real_time"] = row["cpu_time"] = 0
                 if scope == "prepared_execute":
                     row["burst_prepare_ns"] = 90 if gap else 45  # ordinary warm preparation is 25
         Path(flags["--benchmark_out"]).write_text(json.dumps(doc))
@@ -138,6 +141,20 @@ class Bursts(unittest.TestCase):
             ((0, 0), []), ((0, 1), [(32, 32, 1, 1)]),
             ((0, 4), [(32, 32, 1, 1), (32, 32, 2, 1)]),
             ((1000, 1), []), ((1000, 4), [(32, 32, 1, 3)])])
+
+    def test_zero_diagnostic_times_on_extra_miss_and_replay(self):
+        self.zero_diagnostics = True
+        out = self.root / "burst"
+        options = ("--gaps-us", "0", "--calls", "1")
+        self.run_cli(tune_bursts, out, *options)
+        original = (out / "schedule.bin").read_bytes()
+        samples = [json.loads(line) for line in (out / "samples.jsonl").read_text().splitlines()]
+        miss = next(x for x in samples if x["file"] == "g0-k1-1-1000-auto-plain.json")
+        self.assertEqual(miss["wall_ns"], [0] * 7)
+        self.assertEqual(miss["costs"], {"burst": 70})
+        self.run_cli(tune_bursts, out, *options, "--resume")
+        self.assertEqual((out / "schedule.bin").read_bytes(), original)
+        self.assertEqual(len(samples), json.loads((out / "progress.json").read_text())["replayed"])
 
     def test_measured_bursts_without_first_or_steady_probes(self):
         out = self.root / "burst"

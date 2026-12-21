@@ -59,6 +59,33 @@ class Reports(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.check(doc)
 
+    def test_only_burst_diagnostics_can_round_to_zero(self):
+        doc = fixture()
+        rows = doc["benchmarks"]
+        for row in rows[:-1]:
+            row["iterations"] = 1
+        rows[0]["real_time"] = 0
+        self.assertEqual(self.check(doc, burst=True)[1], [0] + [100] * 6)
+        with self.assertRaisesRegex(ValueError, "zero wall time"):
+            self.check(doc)
+        for value in (0, -1, 2, True, 1.0):
+            rows[0]["iterations"] = value
+            with self.subTest(count=value), self.assertRaisesRegex(ValueError, "iteration count"):
+                self.check(doc, burst=True)
+        rows[0]["iterations"] = 1
+        for value in (-1, float("nan"), float("inf"), False):
+            rows[0]["real_time"] = value
+            with self.subTest(time=value), self.assertRaises(ValueError):
+                self.check(doc, burst=True)
+        for row in rows:
+            row["real_time"] = row["cpu_time"] = 0
+        with self.assertRaises(ValueError):
+            tune.compare.medians(rows)
+        self.assertEqual(self.check(doc, burst=True)[1], [0] * 7)
+        rows[-1]["real_time"] = 0.1
+        with self.assertRaisesRegex(ValueError, "inconsistent median"):
+            self.check(doc, burst=True)
+
     def test_openmp_probe(self):
         doc = fixture()
         ctx = doc["context"]

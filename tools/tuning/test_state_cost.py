@@ -62,6 +62,16 @@ class States(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.assess(samples, samples, None, "idle")
 
+    def test_zero_is_allowed_only_for_auxiliary_times(self):
+        self.assertEqual(sc.costs([0] * 7, dict(burst_ns=8, burst_prepare_ns=2)), {"burst": 10})
+        for counters in ({}, dict(burst_ns=0, burst_prepare_ns=2),
+                         dict(burst_ns=8, burst_prepare_ns=0)):
+            with self.assertRaises(ValueError):
+                sc.costs([0] + [1] * 6, counters)
+        for t in (-1, None, float("inf"), float("nan"), False):
+            with self.assertRaises(ValueError):
+                sc.costs([t] + [1] * 6, dict(burst_ns=8))
+
     def test_matched_controls_decide_each_state_independently(self):
         plain = [dict(initial=100, steady=100, nested=100)] * 5
         candidate = [dict(initial=85, steady=60, nested=50)] * 5

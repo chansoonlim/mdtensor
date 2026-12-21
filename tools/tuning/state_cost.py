@@ -43,7 +43,8 @@ def read_burst(rows, prepared):
     if len(iterations) != 7:
         raise ValueError("missing burst rows")
     for row in iterations:
-        if row.get("iterations") != 1 or _PROBES.intersection(row) != expected:
+        if (type(row.get("iterations")) is not int or row["iterations"] != 1
+                or _PROBES.intersection(row) != expected):
             raise ValueError("missing or unexpected burst counters")
         for name in expected:
             if not _positive(row[name]) or row[name] != iterations[0][name]:
@@ -53,15 +54,20 @@ def read_burst(rows, prepared):
 
 def costs(wall_ns, counters):
     """Keep batch means and single operations separate even for the first run."""
-    if len(wall_ns) != 7 or not all(map(_positive, wall_ns)):
-        raise ValueError("expected seven positive finite iteration means")
+    if len(wall_ns) != 7 or not all(type(t) in (int, float) and 0 <= t < math.inf
+                                    for t in wall_ns):
+        raise ValueError("expected seven finite nonnegative iteration means")
     if "burst_ns" in counters:
         # A prepared group pays for one actual plan construction. Do not
         # reuse the steady-state amortization estimate or count it twice.
+        if not all(_positive(counters[k]) for k in _BURST if k in counters):
+            raise ValueError("expected positive burst and preparation times")
         total = counters["burst_ns"] + counters.get("burst_prepare_ns", 0)
         if not _positive(total):
             raise ValueError("invalid burst total")
         return {"burst": total}
+    if 0 in wall_ns:
+        raise ValueError("expected positive iteration means")
     result = dict(steady=median(wall_ns[3:]), initial=wall_ns[0], full=median(wall_ns))
     result.update((state, counters[key]) for key, state in _TIMES.items() if key in counters)
     if not all(map(_positive, result.values())):
