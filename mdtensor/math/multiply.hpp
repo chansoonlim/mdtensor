@@ -63,7 +63,9 @@ multiply(P, const core::arithmetic_tensor_c auto &in1,
                  out_t, core::calc_type_t<dtype, decltype(in1), decltype(in2)>>
 {
     using calc_t = core::calc_type_t<dtype, decltype(in1), decltype(in2)>;
-    return core::detail::apply_elementwise<calc_t, P::backend>(
+    return core::detail::apply_elementwise<calc_t, P::backend,
+                                           core::AliasMode::AUTO,
+                                           core::detail::arithmetic_threshold>(
         core::detail::arithmetic_kernel<calc_t>([]<bool protect>(auto &&...xs) {
             ufunc::multiply_ufunc<calc_t, protect>(xs...);
         }),

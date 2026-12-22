@@ -70,7 +70,8 @@ template <bool Defer>
 // Only built-in kernels that read their inputs before writing the result
 // may use elementwise_batch's same-mapping alias optimization.
 template <typename Result, Backend backend, AliasMode mode = AliasMode::AUTO,
-          typename Kernel, typename Out, typename Where, typename... In>
+          ParallelThreshold threshold = general_threshold, typename Kernel,
+          typename Out, typename Where, typename... In>
 [[nodiscard]] constexpr auto apply_elementwise(Kernel kernel, Out &&out,
                                                const Where &where,
                                                const In &...in) {
@@ -105,7 +106,10 @@ template <typename Result, Backend backend, AliasMode mode = AliasMode::AUTO,
 
         using roles = std::integer_sequence<
             bool, (static_cast<void>(sizeof(In)), true)..., false, true>;
-        builtin_elementwise_batch<backend, policy>(
+        constexpr auto limit = std::same_as<Result, float> && nullopt_t_c<Where>
+                                   ? threshold
+                                   : general_threshold;
+        builtin_elementwise_batch<backend, policy, limit>(
             kernel, roles{}, snapshot(xs)..., result, use);
         return result;
     };

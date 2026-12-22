@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../base/type/type.hpp"
+#include "thresholds.hpp"
 
 #ifdef MDTENSOR_USE_OPENMP
 #include <omp.h>
@@ -141,7 +142,7 @@ inline std::uint64_t worker_key() noexcept {
         build_id.find_first_not_of(" \t\r\n") == std::string_view::npos)
         return {};
     detail::Fingerprint key;
-    key.add("mdtensor/add/ps/v5");
+    key.add("mdtensor/add/ps/v6");
     key.add(build_id);
     key.add(__VERSION__);
     key.add(std::to_string(__cplusplus));
@@ -304,8 +305,6 @@ class AddWire {
         constexpr auto max_length =
             std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
         // Keep ranges within one AUTO regime of the contiguous add kernel.
-        const auto parallel = std::max<std::uint64_t>(
-            131072, std::uint64_t{machine.workers} * 32768);
         Record prev{};
         for (std::size_t i = 0; i < count; ++i) {
             const auto r = record(i);
@@ -318,8 +317,8 @@ class AddWire {
             if (r.scope == 3 && r.first != r.last)
                 return;
             if ((r.first < 32 && r.last >= 32) ||
-                (machine.workers > 1 && r.first < parallel &&
-                 r.last >= parallel))
+                core::detail::arithmetic_threshold.crosses(r.first, r.last,
+                                                           machine.workers))
                 return;
 #ifdef MDTENSOR_USE_OPENMP
             if (r.backend == core::Backend::OPENMP &&

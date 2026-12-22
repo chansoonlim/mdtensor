@@ -32,8 +32,8 @@ REPETITIONS = 7
 DISCOVERY = 3
 HOLDOUT = 5
 MAX_N = sys.maxsize // 4
-SIZES = [7, 16, 31, 32, 33, 64, 256, 1024, 4096, 16384, 32768, 65536,
-         131071, 131072, 131073, 262144, 1048576]
+SIZES = [7, 16, 31, 32, 33, 64, 256, 1024, 4096, 16384, 32768, 49151, 49152,
+         49153, 65535, 65536, 65537, 131071, 131072, 131073, 262144, 1048576]
 
 
 def environment(context):
@@ -119,7 +119,7 @@ def encode(fingerprint, workers, records):
     if not 0 < fingerprint < 2**64 or not 0 < workers < 2**32 or len(records) > ranges.MAX_RECORDS:
         raise ValueError("invalid profile header")
     data = bytearray(struct.pack("<8sQII", FORMAT.encode(), fingerprint, workers, len(records)))
-    parallel = max(131072, workers * 32768)
+    parallel = ranges.arithmetic_threshold(workers)
     last = {}
     for lo, hi, scope, backend in sorted(records, key=lambda r: (SCOPES[r[2]], r[0])):
         if (not last.get(scope, 0) < lo <= hi <= MAX_N or

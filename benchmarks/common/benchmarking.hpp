@@ -269,10 +269,17 @@ inline void measure(benchmark::State &state) {
         Target::template run<dtype, policy>(state);
         if constexpr (path == Dispatch::elementwise) {
             // Packed 1-D built-ins follow run_builtin with these extents.
+            constexpr auto threshold = [] {
+                if constexpr (std::same_as<dtype, float> &&
+                              requires { Target::threshold; })
+                    return Target::threshold;
+                else
+                    return md::core::detail::general_threshold;
+            }();
             if (n)
                 label_backend(state,
                               md::core::detail::select_elementwise_backend(
-                                  policy.backend, n, n, n));
+                                  policy.backend, n, n, n, threshold));
         } else {
             static_assert(path == Dispatch::batch);
             // Generic batch_impl uses its ordered loop unless explicitly

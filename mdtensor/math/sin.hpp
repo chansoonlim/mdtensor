@@ -45,7 +45,9 @@ template <core::floating_ufunc_dtype_c dtype = void, core::policy_c P,
         out_t, core::floating_calc_type_t<dtype, decltype(in)>>
 {
     using calc_t = core::floating_calc_type_t<dtype, decltype(in)>;
-    return core::detail::apply_elementwise<calc_t, P::backend>(
+    return core::detail::apply_elementwise<calc_t, P::backend,
+                                           core::AliasMode::AUTO,
+                                           core::detail::sine_threshold>(
         [](auto &&...elems) { ufunc::sin_ufunc<calc_t>(elems...); },
         std::forward<out_t>(out), where, in);
 }

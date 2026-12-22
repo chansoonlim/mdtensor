@@ -10,6 +10,15 @@ verified probes as exact candidates. Every changed table needs a fresh audit.
 MAX_RECORDS = 65536
 
 
+# Match the packed float32 AUTO selector. A single worker stays serial.
+def arithmetic_threshold(workers):
+    return max(49152, 8192 * workers)
+
+
+def sine_threshold(workers):
+    return max(4096, 1024 * workers)
+
+
 def cache_sizes(context):
     """Data and unified cache capacities reported by Google Benchmark, in bytes."""
     return sorted({c["size"] for c in context.get("caches", [])
@@ -53,7 +62,7 @@ def _boundaries(a, b, workers, cache_bytes):
     # Match select_elementwise_backend, including its per-worker minimum.
     limits = {32}
     if workers > 1:
-        limits.add(max(131072, workers * 32768))
+        limits.add(arithmetic_threshold(workers))
     # Treat cache capacities as conservative boundaries, not fitted latencies.
     # The two inputs and one output occupy 12 bytes per element. Also consider
     # a partition per worker if OpenMP is in use on either side.

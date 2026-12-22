@@ -10,10 +10,14 @@ import subprocess
 import tempfile
 
 from expression_cost import AUTO
+from expression_ranges import SINE_KEYS
+from ranges import arithmetic_threshold, sine_threshold
 from progress import atomic_json, digest
 import tune_add as add
 
 DEPLOYED = ("deployed", "auto", 0)
+MISS = ("miss", "auto", 0)
+SHORT_LIMIT = 128
 ROUTES = ("auto", "direct", "prepared", "fused")
 BACKENDS = ("auto", "native", "simd", "openmp")
 
@@ -45,7 +49,7 @@ def _json(path):
 
 
 def _allowed(teams):
-    return {AUTO, DEPLOYED} | {
+    return {AUTO, DEPLOYED, MISS} | {
         (route, backend, team) for route in ROUTES[1:] for team in teams
         for backend in (("native", "simd") if team == 1 else ("openmp",))
     }
@@ -61,6 +65,8 @@ def _patterns(cases, allowed):
             raise ValueError("invalid expression or length")
         paths = []
         for choice in choices:
+            if choice == MISS and (n > SHORT_LIMIT or DEPLOYED not in choices):
+                raise ValueError("short miss requires a matching deployment trial")
             if (not isinstance(choice, tuple) or choice not in allowed or
                     type(choice[2]) is not int):
                 raise ValueError("invalid expression candidate")
@@ -85,7 +91,19 @@ def _counter(row, key):
     return int(v)
 
 
-def _rows(rows, expected, allowed):
+def _auto_backend(case, cap, deployed):
+    key, n = case
+    if deployed and n <= SHORT_LIMIT:
+        return "short"
+    if cap > 1:
+        if n >= arithmetic_threshold(cap):
+            return "openmp"
+        if key in SINE_KEYS and n >= sine_threshold(cap):
+            return "mixed"
+    return "simd" if n >= 32 else "native"
+
+
+def _rows(rows, expected, allowed, cap):
     results, observed = {}, {}
     pending = expected.copy()
     for row in rows:
@@ -104,12 +122,13 @@ def _rows(rows, expected, allowed):
             raise ValueError(f"invalid expression counters for {name}")
         actual = ROUTES[r], BACKENDS[b], _counter(row, "actual_workers")
         _, operations, additions = TREES[case[0]]
+        label = _auto_backend(case, cap, requested != AUTO) if actual == AUTO else actual[1]
+        expected_path = AUTO if requested == MISS else requested
         if (not wall or actual not in allowed or
                 _counter(row, "operations") != operations or
                 _counter(row, "add_calls") != additions or
-                (requested != DEPLOYED and requested != actual) or
-                row["label"] not in {"selected=" + k for k in
-                                     (BACKENDS[1:] if actual == AUTO else (actual[1],))}):
+                (requested != DEPLOYED and expected_path != actual) or
+                row["label"] != "selected=" + label):
             raise ValueError(f"inconsistent time or actual expression route for {name}")
         results.setdefault(case, {})[requested] = wall
         if requested == DEPLOYED:
@@ -179,7 +198,7 @@ class Runner:
                 raise ValueError("unexpected expression environment or seed")
             add.compare.check_conditions({"context": self.context or ctx, "benchmarks": []},
                                          {"context": ctx, "benchmarks": []}, strict=True)
-            values, observed = _rows(doc["benchmarks"], names, self.allowed)
+            values, observed = _rows(doc["benchmarks"], names, self.allowed, self.cap)
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise ValueError(f"invalid {path.name}: {error}") from error
         if self.context is None:

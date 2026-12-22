@@ -132,14 +132,29 @@ TEST(ExpressionModel, GapsRequireMatchingAdjacentAnchorsAndExplicitOptIn) {
     EXPECT_EQ(table.costs(56, 1025).fused_ps, 0u);
     EXPECT_EQ(table.costs(56, 1024).fused_ps, 90u);
     EXPECT_EQ(table.costs(56, 1032).fused_ps, 90u);
-#ifdef MDTENSOR_USE_OPENMP
-    const md::tuning::Environment parallel{env.fingerprint, 2};
-    EXPECT_FALSE(
-        Model::decode(
-            pack({{56, 131070, 3, 2, 1, 131071}, {56, 131072}}, 2, true),
-            parallel)
-            .valid());
-#endif
+}
+
+TEST(ExpressionModel, GapsCannotCrossAnyOperationTransition) {
+    const auto valid = [](unsigned key, unsigned n, unsigned workers) {
+        const md::tuning::Environment machine{env.fingerprint, workers};
+        return Model::decode(pack({{key, n - 2, 3, 2, 1, n - 1}, {key, n}},
+                                  workers, true),
+                             machine)
+            .valid();
+    };
+    for (auto key : {56u, 76801u, 6359041u}) {
+        EXPECT_TRUE(valid(key, 4096, 2));
+        EXPECT_FALSE(valid(key, 49152, 2));
+        EXPECT_TRUE(valid(key, 49152, 8));
+        EXPECT_FALSE(valid(key, 65536, 8));
+    }
+    for (auto key : {13441u, 631169u}) {
+        EXPECT_TRUE(valid(key, 4096, 1));
+        EXPECT_FALSE(valid(key, 4096, 2));
+        EXPECT_FALSE(valid(key, 8192, 8));
+        EXPECT_FALSE(valid(key, 65536, 8));
+        EXPECT_TRUE(valid(key, 65538, 8));
+    }
 }
 
 struct OptimizedAdd : testing::Test {

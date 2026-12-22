@@ -11,6 +11,7 @@
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
+    static constexpr auto threshold = md::core::detail::arithmetic_threshold;
 
     template <typename dtype, auto policy>
     static inline void run(benchmark::State &state) {

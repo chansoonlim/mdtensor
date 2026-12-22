@@ -104,8 +104,10 @@ constexpr Decision run(P, const A &a, const B &b, Out &&out,
     auto kernel = core::detail::routed_kernel{
         core::detail::add_kernel<T>(), Backend::AUTO, result.backend};
     // Dispatch inside the same shape, alias, mask and FP machinery as add.
-    static_cast<void>(core::detail::apply_elementwise<T, P::backend>(
-        kernel, std::forward<Out>(out), where, a, b));
+    static_cast<void>(
+        core::detail::apply_elementwise<T, P::backend, core::AliasMode::AUTO,
+                                        core::detail::arithmetic_threshold>(
+            kernel, std::forward<Out>(out), where, a, b));
     return result;
 }
 

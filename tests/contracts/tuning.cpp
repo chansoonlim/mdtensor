@@ -300,7 +300,7 @@ TEST_F(AddTuning, PackedMissReportsTheCurrentLoopAcrossBothCrossovers) {
 #endif
     // Rebind one unselected plan. The table contains other lengths and
     // neither the original size nor the preparation team selects the loop.
-    for (const auto n : {0u, 1u, 31u, 33u, 131071u, 131072u}) {
+    for (const auto n : {0u, 1u, 31u, 32u, 33u, 49151u, 49152u}) {
         const auto a = md::ones<float>(n);
         const auto b = md::full<float>(n, 2.f);
         auto out = md::zeros<float>(n);
@@ -456,7 +456,7 @@ TEST_F(AddTuning, PreservesGradualUnderflowAcrossModes) {
 #ifdef MDTENSOR_USE_OPENMP
 TEST_F(AddTuning, PublicAutoAndObserverRespectOpenMpCrossover) {
     omp_set_num_threads(2);
-    for (std::size_t n : {131071u, 131072u, 131073u}) {
+    for (std::size_t n : {49151u, 49152u, 49153u}) {
         const auto a = md::ones<float>(n);
         const auto b = md::full<float>(n, 2.f);
         auto out = md::zeros<float>(n);
@@ -464,7 +464,7 @@ TEST_F(AddTuning, PublicAutoAndObserverRespectOpenMpCrossover) {
         EXPECT_EQ(out(n - 1), 3.f);
         out(n - 1) = -1.f;
         const auto baseline = tuning::baseline_add(policy, a, b, out);
-        EXPECT_EQ(baseline.backend, n < 131072 ? B::SIMD : B::OPENMP);
+        EXPECT_EQ(baseline.backend, n < 49152 ? B::SIMD : B::OPENMP);
         EXPECT_EQ(out(n - 1), 3.f);
     }
 }

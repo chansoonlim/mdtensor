@@ -2,6 +2,18 @@
 """Propose and independently verify gaps between exact expression hits."""
 
 from expression_cost import AUTO, validate_candidate
+from ranges import arithmetic_threshold, sine_threshold
+
+SINE_KEYS = {13441, 631169}
+
+
+def thresholds(cap, keys):
+    # Every current tree contains arithmetic. The two sine trees may change
+    # their AUTO baseline at either operation's parallel transition.
+    if cap > 1:
+        yield arithmetic_threshold(cap)
+        if not SINE_KEYS.isdisjoint(keys):
+            yield sine_threshold(cap)
 
 
 def _probes(left, right):
@@ -23,13 +35,12 @@ def propose(records, cap):
     """
     plans = []
     anchors = sorted(records)
-    parallel = max(131072, cap * 32768)
     for a, b in zip(anchors, anchors[1:]):
         key, left = a
         other, right = b
         if (key != other or not records[a] or not records[b] or
                 left < 1024 or right <= left + 1 or right > 2 * left or
-                (cap > 1 and left < parallel <= right)):
+                any(left < n <= right for n in thresholds(cap, (key,)))):
             continue
         # Match the stable tie break of tune_expression.best.
         first, last = (min(records[c], key=lambda row: row[1]) for c in (a, b))

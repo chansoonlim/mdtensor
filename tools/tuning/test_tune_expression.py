@@ -10,10 +10,11 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
-from tune_expression import (AUTO, DEPLOYED, best, discovery, encode, holdout,
-                             paths, shortlist, tune)
+from tune_expression import (AUTO, DEPLOYED, MISS, best, discovery, encode, holdout,
+                             main, paths, shortlist, tune)
 
 DIRECT = ("direct", "simd", 1)
 PREPARED = ("prepared", "simd", 1)
@@ -50,6 +51,8 @@ class Simulated:
                 for c in cases}
 
         def cost(case, path):
+            if path == MISS:
+                return 30 if case[1] == 128 else 90
             if path == DEPLOYED:
                 if self.observed[case] == AUTO:
                     return 103 if stage.startswith("audit1-") else 102
@@ -66,6 +69,31 @@ class Simulated:
 
 
 class Calibration(unittest.TestCase):
+    def arguments(self, *options, flags=""):
+        argv = ["tune_expression", "full", "--output", "unused", *options]
+        with patch.dict("os.environ", MDTENSOR_BENCHMARK_FLAGS=flags), patch("sys.argv", argv):
+            with patch("tune_expression.subprocess.check_output", return_value="abc"), \
+                    patch("tune_expression.calibrate") as run, contextlib.redirect_stdout(io.StringIO()):
+                main()
+                return run.call_args.args[0]
+
+    def test_full_grid_samples_each_transition(self):
+        for workers, thresholds in ((4, (4096, 49152)), (8, (8192, 65536))):
+            args = self.arguments("--threads", "1", str(workers))
+            self.assertEqual(args.sizes, sorted(set(args.sizes)))
+            for n in thresholds:
+                self.assertTrue({n - 1, n, n + 1}.issubset(args.sizes))
+        self.assertEqual(self.arguments("--sizes", "32").sizes, [32])
+
+    def test_build_identity_and_stale_overrides(self):
+        self.assertIn("expr-v8", self.arguments().flags.split())
+        for flags in ("custom -O3", "rev=abc expr-v8 -O3"):
+            self.assertEqual(self.arguments("--resume", flags=flags).flags, flags)
+        for stale in ("expr-v6", "rev=abc expr-v7 -O3"):
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(self.arguments(flags=stale).flags, stale)
+            self.assertIn("MDTENSOR_BENCHMARK_FLAGS", error.getvalue())
+
     def test_joint_grid(self):
         options = paths([1, 2, 4, 8])
         self.assertEqual(len(set(options)), 16)
@@ -154,6 +182,19 @@ class Calibration(unittest.TestCase):
                 self.assertEqual(len(checks), 2 + len(report["interior"]))
                 for row in checks:
                     self.assertEqual(row["choice"], FUSED if kept or row["n"] in sizes else AUTO)
+
+    def test_short_hit_must_beat_both_public_auto_and_the_miss(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+            args = Namespace(mode="smoke", threads=[1, 2], sizes=[127, 128, 129],
+                             keys=[56], seeds=3, flags="test", min_time=.002, min_gain=.03)
+            result = tune(Simulated(), args, Path(temp))
+        first, final = result["audits"]
+        self.assertTrue(first["rows"][1]["audit"]["passed"])
+        self.assertFalse(first["rows"][1]["vs_miss"]["passed"])
+        self.assertEqual(first["rejected"], [(56, 128)])
+        self.assertEqual(final["rows"][1]["choice"], AUTO)
+        self.assertTrue(final["rows"][0]["vs_miss"]["passed"])
+        self.assertNotIn("vs_miss", final["rows"][2])
 
     def test_consumer_must_execute_selected_path(self):
         with self.assertRaisesRegex(ValueError, "deployed path"):

@@ -77,6 +77,26 @@ class ExpressionModel {
     };
     std::vector<Row> rows_;
 
+    // The ordered key was validated during decoding. Legacy trees contain
+    // only additions. Mixed keys store a trailing marker and 3-bit opcodes.
+    static bool crosses_auto(std::uint64_t key, std::uint64_t left,
+                             std::uint64_t right, std::uint32_t workers) {
+        const bool arithmetic =
+            core::detail::arithmetic_threshold.crosses(left, right, workers);
+        if (!(key & 1))
+            return arithmetic;
+        const bool sine =
+            core::detail::sine_threshold.crosses(left, right, workers);
+        for (key >>= 1; key > 1; key >>= 3) {
+            const auto op = key & 7;
+            if (op && (op == static_cast<unsigned>(lazy::detail::Operation::sin)
+                           ? sine
+                           : arithmetic))
+                return true;
+        }
+        return false;
+    }
+
     const Row *lookup(std::uint64_t shape, std::size_t n) const noexcept {
         const Key key{shape, n};
         const auto it = std::upper_bound(
@@ -145,8 +165,6 @@ class ExpressionModel {
         }
         // A gap always ends immediately before the next exact hit. Both
         // anchors must choose the same route, backend and worker count.
-        const auto parallel =
-            std::max<std::uint64_t>(131072, std::uint64_t{env.workers} * 32768);
         for (std::size_t i = 0; i < result.rows_.size(); ++i) {
             const auto &a = result.rows_[i];
             if (!a.through)
@@ -158,7 +176,7 @@ class ExpressionModel {
             if (a.key.first != b.key.first || left < 1024 ||
                 left >= a.through || right != std::uint64_t{a.through} + 1 ||
                 right > 2 * left ||
-                (env.workers > 1 && left < parallel && parallel <= right) ||
+                crosses_auto(a.key.first, left, right, env.workers) ||
                 a.best() != b.best())
                 return {};
         }

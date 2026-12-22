@@ -21,7 +21,7 @@ from statistics import median
 
 import expression_ranges as gaps
 from expression_cost import AUTO, select_candidate, validate_candidate
-from measure_expression import BACKENDS, DEPLOYED, ROUTES, TREES, Runner
+from measure_expression import BACKENDS, DEPLOYED, MISS, ROUTES, SHORT_LIMIT, TREES, Runner
 from progress import atomic_json, digest, identity
 
 SHAPES = {key: tree[0] for key, tree in TREES.items()}
@@ -31,6 +31,15 @@ FULL = [7, 24, 31, 32, 33, 64, 128, 512, 1024, 4096, 8192, 10922, 12288,
         131072, 131073, 196608, 229376, 245760, 262143, 262144, 524288, 1048576]
 FORMAT = "MDTEXP01"
 RANGE_FORMAT = "MDTEXP02"
+EXPR_VERSION = 8
+
+
+def full_sizes(cap, keys):
+    sizes = set(FULL)
+    for n in gaps.thresholds(cap, keys):
+        if FULL[0] < n < FULL[-1]:
+            sizes.update((n - 1, n, n + 1))
+    return sorted(sizes)
 
 
 def paths(teams):
@@ -195,15 +204,24 @@ def tune(runner, args, work):
         # Repeat hits and misses together so every reported comparison
         # refers to the same frozen model and the same set of seeds.
         tested = {c: [AUTO, DEPLOYED] for c in deployed}
+        for c, choice in deployed.items():
+            if c[1] <= SHORT_LIMIT and choice != AUTO:
+                tested[c].append(MISS)
         results = gather(runner, f"audit{attempt}", 2001+attempt*seeds, seeds, tested,
                          candidate, deployed)
         rejected, report = [], []
         for c in sorted(results):
             sample = results[c]
             passed, info = validate_candidate(sample[AUTO], sample[DEPLOYED], min_gain=gain)
+            row = dict(key=c[0], n=c[1], choice=deployed[c], audit=info)
+            if MISS in sample:
+                # A small hit must also beat the optimized plan fallback.
+                better, row["vs_miss"] = validate_candidate(
+                    sample[MISS], sample[DEPLOYED], min_gain=gain)
+                passed &= better
             if deployed[c] != AUTO and not passed:
                 rejected.append(c)
-            report.append(dict(key=c[0], n=c[1], choice=deployed[c], audit=info))
+            report.append(row)
         audits.append(dict(sha256=digest(candidate), rows=report, rejected=rejected))
         if not rejected:
             break
@@ -317,8 +335,8 @@ def main():
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
     smoke = a.mode == "smoke"
-    a.sizes = a.sizes or (SMOKE if smoke else FULL)
     a.threads = sorted(a.threads or ([1, 2, 4] if smoke else [1, 2, 4, 8]))
+    a.sizes = a.sizes or (SMOKE if smoke else full_sizes(a.threads[-1], a.keys))
     a.seeds, a.min_time = (3, 0.002) if smoke else (5, 0.02)
     if (not 0 <= a.min_gain < 1 or min(a.sizes) < 1 or max(a.sizes) >= 2**31 or
             a.threads[0] != 1 or max(a.threads) >= 2**31 or
@@ -328,7 +346,12 @@ def main():
     a.flags = os.getenv("MDTENSOR_BENCHMARK_FLAGS")
     if not a.flags:
         rev = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        a.flags = f"rev={rev} expr-v7 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+        a.flags = (f"rev={rev} expr-v{EXPR_VERSION} -std=c++20 -O3 -DNDEBUG "
+                   "-funroll-loops -march=native -fopenmp")
+    elif set(a.flags.split()).intersection(f"expr-v{i}" for i in range(EXPR_VERSION)):
+        print(f"Warning: MDTENSOR_BENCHMARK_FLAGS contains a pre-v{EXPR_VERSION} label. "
+              "Keeping the explicit build identity. Unset it for new calibrations "
+              "with the default build.", file=sys.stderr)
     if smoke:
         print("Integration check only. Use full for deployment.")
     if not a.resume:

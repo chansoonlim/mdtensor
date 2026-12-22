@@ -43,6 +43,11 @@ template <class Expr> bool independent(const Expr &expr, Output out) {
     return true;
 }
 
+// This bound is below both AUTO parallel thresholds, even for sine.
+inline constexpr std::size_t short_auto_limit = 128;
+static_assert(short_auto_limit < core::detail::arithmetic_threshold.minimum &&
+              short_auto_limit < core::detail::sine_threshold.minimum);
+
 template <class Expr, destination Out> class OptimizedAdd {
     using Route = tuning::ExpressionRoute;
     Expr expr_;
@@ -53,6 +58,35 @@ template <class Expr, destination Out> class OptimizedAdd {
     std::vector<float> scratch_;
 
     [[nodiscard]] Output output() const { return Output{view(out_), n_}; }
+
+    // Postorder materialization consumes nested leaves before the first
+    // user write. Only direct leaf operands of the root can still alias it.
+    bool root_disjoint(Output out) const {
+        auto safe = [&]<class Node>(const Node &node) {
+            if constexpr (Node::operations)
+                return true;
+            else
+                return core::detail::span_relation(Input{view(node.source), n_},
+                                                   out) ==
+                       core::detail::overlap_status::disjoint;
+        };
+        if constexpr (Expr::op == Operation::sin)
+            return safe(expr_.left);
+        else
+            return safe(expr_.left) && safe(expr_.right);
+    }
+
+    // Inspect the caller's FP controls once, then materialize each node into
+    // the private scratch spans without re-entering broadcast dispatch.
+    template <bool Protect> void short_auto() {
+        auto *next = scratch_.data();
+        auto pass = []<Operation Op>(Tag<Op>, Output dst, auto... args) {
+            auto *p = dst.data_handle();
+            for (std::size_t i = 0; i < dst.size(); ++i)
+                p[i] = scalar<Op, Protect>(args.data_handle()[i]...);
+        };
+        visit(expr_, output(), next, pass, true);
+    }
 
     // Keep this path alias-safe even after a previously disjoint binding
     // changes. A fused plan needs scratch only on this exceptional path.
@@ -101,6 +135,14 @@ template <class Expr, destination Out> class OptimizedAdd {
         if (!n_)
             return 0;
         const auto [route, backend, workers] = choice_;
+        if (route == Route::automatic && n_ <= short_auto_limit &&
+            root_disjoint(output())) {
+            if (core::detail::protect_subnormals())
+                short_auto<true>();
+            else
+                short_auto<false>();
+            return 0;
+        }
         if (route == Route::automatic || !guard_.matches() ||
             !independent(expr_, output()))
             return ordinary();

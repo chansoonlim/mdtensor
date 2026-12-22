@@ -159,12 +159,6 @@ template <Tree Key> void measure(benchmark::State &state, Trial trial) {
         }
     };
     const auto timed = [&](Choice choice, auto &&execute) {
-        // Every AUTO operation here runs the same packed 1-D selector.
-        // This also covers a deployed lookup miss without timing a probe.
-        const auto backend = choice.route == Route::automatic
-                                 ? md::core::detail::select_elementwise_backend(
-                                       Backend::AUTO, n, n, n)
-                                 : choice.backend;
         const auto reset = [&] {
             for (std::size_t i = 0; i < n; ++i)
                 out(i) = -9.0f;
@@ -190,7 +184,23 @@ template <Tree Key> void measure(benchmark::State &state, Trial trial) {
         state.counters["route"] = static_cast<unsigned>(choice.route);
         state.counters["operations"] = Expr::operations;
         state.counters["add_calls"] = Expr::add_only ? Expr::operations : 1;
-        benchmarking::label_backend(state, backend);
+        // AUTO (including a lookup miss) can use different loops in one
+        // tree. Explicit plans use a single backend for every operation.
+        if (choice.route != Route::automatic)
+            return benchmarking::label_backend(state, choice.backend);
+        // Benchmark buffers are disjoint. An automatic plan therefore
+        // takes the short materialized loop whenever it fits.
+        if (trial.deployed && n <= md::lazy::detail::short_auto_limit)
+            return state.SetLabel("selected=short");
+        const auto selected = [n](auto threshold) {
+            return md::core::detail::select_elementwise_backend(
+                Backend::AUTO, n, n, n, threshold);
+        };
+        const auto basic = selected(md::core::detail::arithmetic_threshold);
+        if (has_sine && basic != selected(md::core::detail::sine_threshold))
+            state.SetLabel("selected=mixed");
+        else
+            benchmarking::label_backend(state, basic);
     };
 
     if (!trial.deployed && trial.force.route == Route::automatic) {
@@ -260,8 +270,14 @@ void register_tree(Environment env, std::uint64_t seed, std::size_t n,
             ->Unit(benchmark::kNanosecond);
     };
     add("auto/auto/0", {});
-    if (model)
+    if (model) {
         add("deployed/auto/0", {}, model);
+        if (n <= md::lazy::detail::short_auto_limit) {
+            // Compare the deployed hit with the same plan API on a miss.
+            static const Model empty;
+            add("miss/auto/0", {}, &empty);
+        }
+    }
     const auto family = [&](const std::string &name, Route route) {
         add(name + "/native/1", {route, Backend::NATIVE, 1});
         add(name + "/simd/1", {route, Backend::SIMD, 1});

@@ -43,7 +43,7 @@ if result.returncode:
     raise SystemExit(result.stderr)
 rows = {row["run_name"]: row for row in csv.DictReader(io.StringIO(result.stdout))}
 for mode in ("auto", "native", "simd", "openmp"):
-    for size in (131071, 131072):
+    for size in (49151, 49152):
         name = f"add/ps/{mode}/{size}/real_time"
         row = rows.pop(name)
         if row["conditions"] != "mismatch":
@@ -51,7 +51,7 @@ for mode in ("auto", "native", "simd", "openmp"):
         for side in ("before", "after"):
             expected = mode
             if mode == "auto":
-                expected = "openmp" if side == "after" and size == 131072 else "simd"
+                expected = "openmp" if side == "after" and size == 49152 else "simd"
             if (row[f"{side}_label"] != f"selected={expected}" or
                     row[f"{side}_repetitions"] != "7" or
                     row[f"{side}_wall_stddev_ns"] == "unknown"):

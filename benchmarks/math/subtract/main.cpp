@@ -13,6 +13,7 @@
 
 struct Target {
     static constexpr auto dispatch = benchmarking::Dispatch::elementwise;
+    static constexpr auto threshold = md::core::detail::arithmetic_threshold;
 
     template <typename dtype, md::Backend> static consteval bool supports() {
         return !std::is_same_v<dtype, bool>;

@@ -107,8 +107,8 @@ class Proposals(unittest.TestCase):
         for workers, models in (
                 (1, [point(8), point(20)]),
                 (1, [point(30), point(34)]),
-                (4, [point(131070), point(131073)]),
-                (8, [point(262140), point(262150)]),
+                (4, [point(49150), point(49153)]),
+                (8, [point(65532), point(65542)]),
                 (1, [point(10), point(20, simd=2)]),
                 (1, [point(10), point(12, native=100)]),
                 (1, [point(10), point(12, native=9)]),
@@ -118,6 +118,12 @@ class Proposals(unittest.TestCase):
                 actual = ranges.propose(models, accepted(models, API), workers)
                 self.assertEqual(actual, [(m["n"], m["n"], API, m["candidate"])
                                           for m in models])
+
+    def test_openmp_probes_follow_team_size(self):
+        for workers, n in ((2, 49152), (6, 49152), (7, 57344), (8, 65536)):
+            models = [point(n - 2), point(n + 2)]
+            self.assertEqual(ranges.next_probes(models, workers, 2), [n - 1, n])
+            self.assertEqual(ranges.next_probes(models, 1, 2), [])
 
     def test_known_working_set_boundary(self):
         sizes = ranges.cache_sizes({"caches": [

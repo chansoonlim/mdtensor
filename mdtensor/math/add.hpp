@@ -112,7 +112,8 @@ inline auto run_packed_add(auto &kernel, const auto &a, const auto &b,
     const auto y = core::to_mdspan(b);
     const auto z = core::to_output_mdspan(std::forward<decltype(out)>(out));
     constexpr std::integer_sequence<bool, true, true, false> inputs{};
-    run_builtin<Choice>(kernel, x.extents(), inputs, x, y, z);
+    run_builtin<Choice, arithmetic_threshold>(kernel, x.extents(), inputs, x, y,
+                                              z);
     return z;
 }
 
@@ -140,7 +141,9 @@ template <core::ufunc_dtype_c dtype = void, core::policy_c P,
                 kernel, in1, in2, std::forward<out_t>(out));
         }
     }
-    return core::detail::apply_elementwise<calc_t, P::backend>(
+    return core::detail::apply_elementwise<calc_t, P::backend,
+                                           core::AliasMode::AUTO,
+                                           core::detail::arithmetic_threshold>(
         core::detail::add_kernel<calc_t>(), std::forward<out_t>(out), where,
         in1, in2);
 }

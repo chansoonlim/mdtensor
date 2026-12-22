@@ -125,7 +125,7 @@ check_repetitions() (
     mkdir -p "$directory"
     for n in 1 4; do
         if ! OMP_NUM_THREADS=$n OMP_THREAD_LIMIT=$n "$exe" --strict --probe-team \
-            --dtype=ps --backend=all --range_start=131071 --range_end=131072 \
+            --dtype=ps --backend=all --range_start=49151 --range_end=49152 \
             --benchmark_min_time=0.001s --benchmark_repetitions=7 \
             --benchmark_out="$directory/$n.json" --benchmark_out_format=json \
             >"$tmp/$n.log" 2>&1; then
@@ -323,6 +323,13 @@ for target in "${targets[@]}"; do
                 "auto/fast/65 kernel=pairwise" "auto/balanced/65 kernel=pairwise" \
                 "auto/accurate/65 kernel=pairwise"
             ;;
+        math/sin)
+            expect auto 4095 4096 "auto/4095 selected=simd" "auto/4096 selected=openmp"
+            expect auto 4096 4096 --dtype=pd "auto/4096 selected=simd"
+            ;;
+        math/multiply|math/subtract|math/divide)
+            expect auto 49151 49152 "auto/49151 selected=simd" "auto/49152 selected=openmp"
+            ;;
         math/sign)
             # Exercise the benchmark's default-sign value check on inputs that
             # can change sign if narrowed to int8 before comparison.
@@ -385,7 +392,7 @@ for target in "${targets[@]}"; do
             expect auto 1 100 "auto/1 selected=native" "auto/10 selected=native" \
                 "auto/100 selected=simd"
             expect auto 31 32 "auto/31 selected=native" "auto/32 selected=simd"
-            expect auto 131071 131072 "auto/131071 selected=simd" "auto/131072 selected=openmp"
+            expect auto 49151 49152 "auto/49151 selected=simd" "auto/49152 selected=openmp"
             expect native 0 1 "native/0 kernel=empty" "native/1 selected=native"
             ;;
         math/sum|linalg/matmul|linalg/solve|linalg/lu|random/rand)

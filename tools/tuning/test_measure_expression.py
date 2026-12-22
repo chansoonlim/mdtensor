@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from measure_expression import AUTO, DEPLOYED, Runner, ROUTES, BACKENDS, _json
+from measure_expression import AUTO, DEPLOYED, MISS, Runner, ROUTES, BACKENDS, _json
 from test_tune_add import fixture
 from tune_add import compare
 
@@ -64,12 +64,17 @@ class ExpressionMeasurement(unittest.TestCase):
         rows = []
         for key in env["MDTENSOR_EXPRESSION_KEYS"].split(","):
             for size in env["MDTENSOR_EXPRESSION_SIZES"].split(","):
-                for choice in [AUTO, FUSED, SIMD] + ([DEPLOYED] if model else []):
+                for choice in [AUTO, FUSED, SIMD] + ([DEPLOYED, MISS] if model else []):
                     path = "/".join(map(str, choice))
                     name = f"expr/{key}/{size}/{path}/real_time"
                     if not re.search(args["--benchmark_filter"], name):
                         continue
-                    route, backend, workers = self.decision if choice == DEPLOYED else choice
+                    route, backend, workers = {DEPLOYED: self.decision, MISS: AUTO}.get(choice, choice)
+                    label = backend
+                    if not workers:
+                        label = "native" if int(size) < 32 else "simd"
+                        if choice in (DEPLOYED, MISS) and int(size) <= 128:
+                            label = "short"
                     rows.append(dict(name=name, run_name=name, run_type="iteration",
                                      repetitions=1, repetition_index=0, threads=1,
                                      iterations=10, real_time=12.5, cpu_time=0, time_unit="ns",
@@ -77,7 +82,7 @@ class ExpressionMeasurement(unittest.TestCase):
                                      backend=BACKENDS.index(backend),
                                      operations=3 if key in ("228", "631169", "6359041") else 2,
                                      add_calls={"52": 2, "56": 2, "228": 3}.get(key, 1),
-                                     label="selected=" + (backend if workers else "native")))
+                                     label="selected=" + label))
         data = dict(context=ctx, benchmarks=rows)
         self.edit(data)
         Path(args["--benchmark_out"]).write_text(json.dumps(data))
@@ -94,6 +99,17 @@ class ExpressionMeasurement(unittest.TestCase):
             self.decision = answer
             runner.measure("deployed", seed, {(52, 9): [DEPLOYED, AUTO]}, self.model)
             self.assertEqual(runner.observed, {(52, 9): answer})
+
+    def test_short_control_does_not_replace_the_observed_hit(self):
+        runner = self.runner()
+        cases = {(56, 128): [AUTO, DEPLOYED, MISS]}
+        costs = runner.measure("short", 1, cases, self.model)
+        self.assertEqual(set(costs[56, 128]), set(cases[56, 128]))
+        self.assertEqual(runner.observed, {(56, 128): SIMD})
+        with self.assertRaises(ValueError):
+            runner.measure("long", 1, {(56, 129): [DEPLOYED, MISS]}, self.model)
+        with self.assertRaises(ValueError):
+            runner.measure("lone", 1, {(56, 128): [MISS]})
 
     def test_missing_duplicate_or_wrong_route(self):
         runner = self.runner()
@@ -123,6 +139,28 @@ class ExpressionMeasurement(unittest.TestCase):
             self.edit = lambda d: d["benchmarks"][0].update({field: value})
             with self.subTest(field=field), self.assertRaises(ValueError):
                 runner.measure("bad", 4, {(6359041, 7): [AUTO]})
+
+    def test_auto_labels_match_each_operation_including_deployed_misses(self):
+        runner = self.runner()
+        self.decision = AUTO
+        cases = {(56, 128): "simd", (56, 129): "simd",
+                 (13441, 4095): "simd", (13441, 4096): "mixed",
+                 (631169, 49151): "mixed", (631169, 49152): "openmp",
+                 (56, 4096): "simd", (6359041, 49152): "openmp"}
+
+        def label(data):
+            for row in data["benchmarks"]:
+                key, n = map(int, row["name"].split("/")[1:3])
+                expected = "short" if n == 128 and "/deployed/" in row["name"] else cases[key, n]
+                row["label"] = "selected=" + expected
+
+        self.edit = label
+        runner.measure("boundary", 4, {c: [AUTO, DEPLOYED] for c in cases}, self.model)
+        for case, wrong in [((13441, 4096), "simd"), ((56, 4096), "mixed"),
+                            ((631169, 49152), "mixed")]:
+            self.edit = lambda d: d["benchmarks"][0].update(label="selected=" + wrong)
+            with self.assertRaises(ValueError):
+                runner.measure("wrong", 5, {case: [AUTO]})
 
     def test_resume_reprobes_and_rejects_drift(self):
         run = self.runner()

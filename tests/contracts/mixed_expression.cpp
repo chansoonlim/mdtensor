@@ -107,6 +107,13 @@ struct MixedExpression : testing::Test {
 #endif
 
     void check(auto expr, auto verify) {
+        auto miss = lazy::optimize(Model{}, expr, out);
+        ASSERT_EQ(miss.choice().route, Route::automatic);
+        dst.fill(-123.f);
+        ASSERT_EQ(miss.execute(), 0u);
+        EXPECT_EQ(dst.back(), -123.f);
+        for (std::size_t i = 0; i < n; ++i)
+            verify(i, dst[i]);
         auto run = [&](md::Backend backend, unsigned team) {
             SCOPED_TRACE(static_cast<int>(backend));
             for (auto route : {Route::direct, Route::prepared, Route::fused}) {
@@ -152,6 +159,42 @@ struct MixedExpression : testing::Test {
         return Model::decode(bytes, env);
     }
 };
+
+TEST(MixedAuto, RechecksLengthsAndRootAliasesAcrossSerialBoundaries) {
+    for (unsigned n : {7, 31, 32, 33, 127, 128, 129}) {
+        SCOPED_TRACE(n);
+        std::vector<float> x(n + 1), y(n, 2.f), z(n, -1.f);
+        View a{x.data(), n}, b{y.data(), n}, out{z.data(), n};
+        // The repeated input is fully consumed before the root writes y.
+        // A shifted overlap with a direct root operand still needs staging.
+        auto sum = lazy::add(b, b);
+        auto left = lazy::optimize(Model{}, lazy::subtract(a, sum), out);
+        auto right = lazy::optimize(Model{}, lazy::subtract(sum, a), out);
+        auto moved = std::move(left);
+        ASSERT_EQ(moved.scratch_size(), n);
+        for (int shift : {0, 1, -1}) {
+            SCOPED_TRACE(shift);
+            for (bool reverse : {false, true}) {
+                std::fill(y.begin(), y.end(), 2.f);
+                for (unsigned i = 0; i <= n; ++i)
+                    x[i] = float(i);
+                a = View{x.data() + (shift < 0), n};
+                out = View{shift ? x.data() + (shift > 0) : y.data(), n};
+                ASSERT_EQ(reverse ? right.execute() : moved.execute(), 0u);
+                for (unsigned i = 0; i < n; ++i) {
+                    const float value = float(i + (shift < 0)) - 4.f;
+                    EXPECT_EQ(out(i), reverse ? -value : value);
+                }
+            }
+        }
+        out = View{z.data(), n};
+        std::fill(z.begin(), z.end(), -1.f);
+        b = View{y.data(), n - 1};
+        EXPECT_THROW(moved.execute(), std::invalid_argument);
+        for (auto value : z)
+            EXPECT_EQ(value, -1.f);
+    }
+}
 
 TEST_F(MixedExpression, KeepsRoundingBetweenMultiplyAndAdd) {
     // An FMA gives -2^-46 here. Two float operations give zero.

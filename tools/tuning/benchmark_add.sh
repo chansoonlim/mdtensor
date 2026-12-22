@@ -38,13 +38,14 @@ export OMP_THREAD_LIMIT=${OMP_THREAD_LIMIT:-$OMP_NUM_THREADS}
 export OMP_DYNAMIC=FALSE
 if [[ -z ${MDTENSOR_BENCHMARK_FLAGS:-} ]]; then
     rev=$(git rev-parse HEAD)
-    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v5 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+    export MDTENSOR_BENCHMARK_FLAGS="rev=$rev add-v6 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
 fi
 
 if [[ $mode == full ]]; then
     sizes=(1 2 3 4 5 6 7 8 9 12 15 16 17 20 24 25 28 30 31 32 33 36 48 49 64
            96 128 192 256 384 512 768 1024 1536 2048 3072 4096 6144 8192
-           12288 16384 24576 32768 49152 65536 98304 131071 131072 131073
+           12288 16384 24576 32768 49151 49152 49153 65535 65536 65537
+           98304 131071 131072 131073
            196608 262144 524288 1048576 2097152 4194304 8388608)
     fixed=(3 6 7 16 24 28 31 32 36 49 64)
     budget=8

@@ -161,13 +161,13 @@ TEST(TuningProfile, RangesMustStayWithinOneAutoRegime) {
     };
     EXPECT_TRUE(valid(1, 31, 4));
     EXPECT_FALSE(valid(31, 32, 1));
-    EXPECT_TRUE(valid(32, 131071, 4));
-    EXPECT_FALSE(valid(131071, 131072, 2));
-    EXPECT_FALSE(valid(131071, 131072, 4));
-    EXPECT_TRUE(valid(131071, 131072, 1));
-    EXPECT_TRUE(valid(131071, 131072, 8));
-    EXPECT_FALSE(valid(262143, 262144, 8));
-    EXPECT_TRUE(valid(262144, 262145, 8));
+    EXPECT_TRUE(valid(32, 49151, 4));
+    EXPECT_FALSE(valid(49151, 49152, 2));
+    EXPECT_FALSE(valid(49151, 49152, 4));
+    EXPECT_TRUE(valid(49151, 49152, 1));
+    EXPECT_TRUE(valid(49151, 49152, 8));
+    EXPECT_FALSE(valid(65535, 65536, 8));
+    EXPECT_TRUE(valid(65536, 262144, 8));
 }
 
 TEST(TuningProfile, ExactSizeAndScope) {

@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Count OpenMP entries per numeric reduction, including empty batches.
+ * @brief Count OpenMP entries for elementwise operations and reductions.
  *
  * @copyright
  * SPDX-License-Identifier: Apache-2.0
@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -26,10 +27,15 @@
 #include "mdtensor/creation/ones.hpp"
 #include "mdtensor/linalg/norm.hpp"
 #include "mdtensor/logic/less.hpp"
+#include "mdtensor/math/add.hpp"
+#include "mdtensor/math/divide.hpp"
 #include "mdtensor/math/max.hpp"
 #include "mdtensor/math/min.hpp"
+#include "mdtensor/math/multiply.hpp"
 #include "mdtensor/math/nanmax.hpp"
 #include "mdtensor/math/nanmin.hpp"
+#include "mdtensor/math/sin.hpp"
+#include "mdtensor/math/subtract.hpp"
 #include "mdtensor/math/sum.hpp"
 #endif
 
@@ -85,6 +91,99 @@ extern "C" void __wrap_GOMP_parallel(void (*fn)(void *), void *arg,
     }
 #endif
     __real_GOMP_parallel(fn, arg, workers, flags);
+}
+
+namespace {
+struct ElementwiseDispatch : testing::Test {
+    int count = omp_get_max_threads();
+    int dynamic = omp_get_dynamic();
+    void SetUp() override { omp_set_dynamic(0); }
+    void TearDown() override {
+        omp_set_num_threads(count);
+        omp_set_dynamic(dynamic);
+    }
+};
+} // namespace
+
+TEST_F(ElementwiseDispatch, PackedFloatAutoBoundaries) {
+    // Count region entries independently of the team granted by the runtime.
+    for (int workers : {4, 8}) {
+        SCOPED_TRACE(workers);
+        omp_set_num_threads(workers);
+        const std::size_t arithmetic = workers == 4 ? 49152 : 65536;
+        const std::size_t sine = workers == 4 ? 4096 : 8192;
+        for (auto n : {sine - 1, sine, arithmetic - 1, arithmetic}) {
+            SCOPED_TRACE(n);
+            const auto a = md::ones<float>(md::dims<1>{n});
+            const auto b = md::ones<float>(md::dims<1>{n});
+            auto out = md::ones<float>(md::dims<1>{n});
+            const unsigned expected = n >= arithmetic;
+            regions = 0;
+            static_cast<void>(md::add(a, b, out));
+            EXPECT_EQ(regions.exchange(0), expected);
+            EXPECT_EQ(out(n - 1), 2.f);
+            static_cast<void>(md::subtract(a, b, out));
+            EXPECT_EQ(regions.exchange(0), expected);
+            EXPECT_EQ(out(n - 1), 0.f);
+            static_cast<void>(md::multiply(a, b, out));
+            EXPECT_EQ(regions.exchange(0), expected);
+            EXPECT_EQ(out(n - 1), 1.f);
+            static_cast<void>(md::divide(a, b, out));
+            EXPECT_EQ(regions.exchange(0), expected);
+            EXPECT_EQ(out(n - 1), 1.f);
+            static_cast<void>(md::sin(a, out));
+            EXPECT_EQ(regions.load(), n >= sine ? 1u : 0u);
+            EXPECT_FLOAT_EQ(out(n - 1), std::sin(1.f));
+        }
+    }
+}
+
+TEST_F(ElementwiseDispatch, GeneralAndExplicitBackends) {
+    omp_set_num_threads(4);
+    constexpr std::size_t n = 65536;
+    const auto a = md::ones<float>(md::dims<1>{n});
+    const auto b = md::ones<float>(md::dims<1>{n});
+    const auto mask = md::ones<bool>(md::dims<1>{n});
+    const auto wide = md::ones<double>(md::dims<1>{n});
+    const auto short_input = md::ones<float>(md::dims<1>{7});
+    auto out = md::ones<float>(md::dims<1>{n});
+    regions = 0;
+    static_cast<void>(md::add(a, b, out, mask));
+    static_cast<void>(md::multiply(a, 2.f, out));
+    static_cast<void>(md::sin(wide));
+    static_cast<void>(md::add(md::exec::simd, a, b, out));
+    static_cast<void>(md::sin(md::exec::native, a, out));
+    EXPECT_EQ(regions.load(), 0u);
+    static_cast<void>(md::sin(policy, short_input));
+    EXPECT_EQ(regions.load(), 1u);
+
+    omp_set_num_threads(1);
+    regions = 0;
+    static_cast<void>(md::add(a, b, out));
+    static_cast<void>(md::sin(a, out));
+    EXPECT_EQ(regions.load(), 0u);
+}
+
+TEST_F(ElementwiseDispatch, AutoAvoidsNestedRegions) {
+    omp_set_num_threads(4);
+    const auto a = md::ones<float>(md::dims<1>{65536});
+    const auto b = md::ones<float>(md::dims<1>{65536});
+    auto out = md::ones<float>(md::dims<1>{65536});
+    bool active = false;
+    regions = 0;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            active = omp_in_parallel();
+            static_cast<void>(md::add(a, b, out));
+            static_cast<void>(md::sin(a, out));
+        }
+    }
+    if (!active)
+        GTEST_SKIP() << "Runtime did not grant an active outer team";
+    EXPECT_EQ(regions.load(), 1u);
+    EXPECT_FLOAT_EQ(out(0), std::sin(1.f));
 }
 
 #if defined(__x86_64__)

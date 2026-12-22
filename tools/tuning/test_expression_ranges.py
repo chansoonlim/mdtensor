@@ -38,14 +38,27 @@ class ExpressionRanges(unittest.TestCase):
 
     def test_short_lengths_width_and_auto_transitions(self):
         for cap, low, high in [(4, 1023, 1025), (4, 1024, 2049),
-                               (4, 131070, 131072), (8, 262143, 262149)]:
+                               (4, 49150, 49152), (8, 65535, 65541)]:
             with self.subTest(cap=cap, low=low, high=high):
                 self.assertFalse(gaps.propose({(56, low): anchor(), (56, high): anchor()}, cap))
         # The AUTO transition depends on the *cap*, not the chosen team.
-        records = {(56, n): anchor() for n in (131070, 131072)}
+        records = {(56, n): anchor() for n in (49150, 49152)}
         self.assertTrue(gaps.propose(records, 8))
-        records = {(56, n): anchor(SERIAL) for n in (131070, 131072)}
+        records = {(56, n): anchor(SERIAL) for n in (49150, 49152)}
         self.assertTrue(gaps.propose(records, 1))
+
+    def test_mixed_trees_respect_both_auto_transitions(self):
+        for cap, sine, arithmetic in ((2, 4096, 49152), (8, 8192, 65536)):
+            def crosses(key, boundary):
+                return {(key, n): anchor(SERIAL) for n in (boundary - 1, boundary + 1)}
+
+            for key in (13441, 631169):
+                self.assertFalse(gaps.propose(crosses(key, sine), cap))
+                self.assertFalse(gaps.propose(crosses(key, arithmetic), cap))
+                self.assertTrue(gaps.propose(crosses(key, sine), 1))
+            for key in (56, 76801, 6359041):
+                self.assertTrue(gaps.propose(crosses(key, sine), cap))
+                self.assertFalse(gaps.propose(crosses(key, arithmetic), cap))
 
     def test_excessive_change_in_either_score_or_baseline(self):
         for score, baseline in ((30, 100), (90, 100), (50, 60), (50, 200)):

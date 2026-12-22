@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../broadcast/broadcast.hpp"
+#include "../dispatch/thresholds.hpp"
 #include "overlap.hpp"
 
 #ifdef MDTENSOR_USE_OPENMP
@@ -144,22 +145,24 @@ template <Backend backend, std::size_t brank, bool has_escape = false,
 // For built-in kernels with independent output elements or rows. Callers
 // handle aliasing before dispatch and preserve the order within each reduction.
 // Do not parallelize stateful callbacks or random engines with this selector.
-[[nodiscard]] inline Backend select_elementwise_backend(Backend requested,
-                                                        std::size_t outer,
-                                                        std::size_t inner,
-                                                        std::size_t count) {
+[[nodiscard]] inline Backend
+select_elementwise_backend(Backend requested, std::size_t outer,
+                           std::size_t inner, std::size_t count,
+                           ParallelThreshold threshold = general_threshold) {
     if (requested != Backend::AUTO) {
         return requested;
     }
 #ifdef MDTENSOR_USE_OPENMP
     // Avoid forming a team for small batches or inside an existing team.
-    if (count >= 131072 && !omp_in_parallel()) {
-        const auto workers = static_cast<std::size_t>(omp_get_max_threads());
-        if (workers > 1 && outer >= workers && count / workers >= 32768) {
+    if (count >= threshold.minimum && !omp_in_parallel()) {
+        const auto workers = static_cast<unsigned>(omp_get_max_threads());
+        if (workers > 1 && outer >= workers &&
+            count >= threshold.cutoff(workers)) {
             return Backend::OPENMP;
         }
     }
 #else
+    static_cast<void>(threshold);
     static_cast<void>(outer);
     static_cast<void>(count);
 #endif
@@ -263,7 +266,8 @@ template <class Kernel> struct routed_kernel {
 template <class T> inline constexpr bool is_routed = false;
 template <class K> inline constexpr bool is_routed<routed_kernel<K>> = true;
 
-template <Backend backend, typename Shape, bool... input, typename... Views>
+template <Backend backend, ParallelThreshold threshold = general_threshold,
+          typename Shape, bool... input, typename... Views>
 constexpr void run_builtin(auto &call, const Shape &shape,
                            std::integer_sequence<bool, input...>,
                            const Views &...views) {
@@ -282,9 +286,25 @@ constexpr void run_builtin(auto &call, const Shape &shape,
             auto requested = backend;
             if constexpr (routed && backend == Backend::AUTO)
                 requested = call.preferred;
+            auto limit = general_threshold;
+#ifdef MDTENSOR_USE_OPENMP
+            // Ignore the nullopt mask. Broadcast operands have zero stride
+            // here, even when their original storage was contiguous.
+            if constexpr (backend == Backend::AUTO && rank == 1 &&
+                          threshold != general_threshold &&
+                          ((std::same_as<typename Views::value_type, float> ||
+                            nullopt_t_c<typename Views::value_type>) &&
+                           ...)) {
+                if (shape.extent(0) >= threshold.minimum &&
+                    ((nullopt_t_c<typename Views::value_type> ||
+                      views.stride(0) == 1) &&
+                     ...))
+                    limit = threshold;
+            }
+#endif
             const auto selected = select_elementwise_backend(
                 requested, shape.extent(0), shape.extent(rank - 1),
-                extents_size(shape));
+                extents_size(shape), limit);
             if constexpr (routed)
                 call.actual = selected;
 #ifdef MDTENSOR_USE_OPENMP
@@ -719,8 +739,9 @@ constexpr void with_safe_ios(std::integer_sequence<bool, input...>, auto &run,
 // User callbacks may read an input after writing the corresponding output.
 // Only library kernels with a read-before-write contract can omit that copy.
 template <Backend backend, AliasMode mode, bool Escape, bool Elementwise,
-          bool Masked, bool Builtin = false, std::size_t... uranks,
-          bool... input>
+          bool Masked, bool Builtin = false,
+          ParallelThreshold threshold = general_threshold,
+          std::size_t... uranks, bool... input>
 constexpr auto
 dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
                std::integer_sequence<bool, input...> flags, auto &&...ios) {
@@ -739,7 +760,8 @@ dispatch_batch(auto &&ufunc, std::index_sequence<uranks...> ranks,
         const auto apply = [&](const auto &...items) {
             if constexpr (Builtin) {
                 static_assert(Elementwise && !Escape);
-                return run_builtin<backend>(ufunc, bexts, flags, items...);
+                return run_builtin<backend, threshold>(ufunc, bexts, flags,
+                                                       items...);
             } else {
                 constexpr bool custom =
                     !(direct_view<std::remove_cvref_t<decltype(items)>> && ...);
@@ -772,10 +794,11 @@ template <bool... input>
 using scalar_ranks = std::index_sequence<(static_cast<void>(input), 0)...>;
 
 // Keep user-supplied elementwise_batch callbacks on the ordered path.
-template <Backend backend, AliasMode mode, bool... input>
+template <Backend backend, AliasMode mode, ParallelThreshold threshold,
+          bool... input>
 constexpr void builtin_elementwise_batch(
     auto &kernel, std::integer_sequence<bool, input...> flags, auto &&...ios) {
-    dispatch_batch<backend, mode, false, true, true, true>(
+    dispatch_batch<backend, mode, false, true, true, true, threshold>(
         kernel, scalar_ranks<input...>{}, flags,
         std::forward<decltype(ios)>(ios)...);
 }

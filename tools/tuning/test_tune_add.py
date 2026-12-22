@@ -138,9 +138,11 @@ class Model(unittest.TestCase):
         self.assertEqual(struct.unpack("<I", blob[-4:])[0], zlib.crc32(blob[:-4]))
         self.assertEqual(len(tune.encode(123, 1, [])), 28)
         for lo, hi, workers in ((0, 4, 4), (32, 32, 1), (3, 4, 4), (5, 4, 4),
-                                (31, 32, 2), (131071, 131072, 4), (262143, 262144, 8)):
+                                (31, 32, 2), (49151, 49152, 4), (65535, 65536, 8)):
             with self.assertRaises(ValueError):
                 tune.encode(123, workers, [(lo, hi, "api_out", "openmp")])
+        for workers in (1, 8):
+            tune.encode(123, workers, [(49151, 49152, "api_out", "simd")])
         for invalid in ((48, 64, "prepared_execute", "native"), (16, 19, tune.STATIC, "simd")):
             with self.assertRaises(ValueError):
                 tune.encode(123, 4, records + [invalid])

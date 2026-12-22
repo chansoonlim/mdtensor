@@ -199,7 +199,7 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         out=$(mktemp -d)
         trap 'rm -rf "$out"' EXIT
         python3 -B tools/tuning/tune_expression.py smoke --output "$out" \
-            --threads 1 2 --sizes 7 40960 57344 --probe-gaps
+            --threads 1 2 --sizes 7 32768 40960 57344 --probe-gaps
     )
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
