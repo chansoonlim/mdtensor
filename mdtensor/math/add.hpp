@@ -76,8 +76,7 @@ concept packed_add_vector =
 template <class P, class A, class B, class Out, class Where>
 inline constexpr bool packed_add_call =
     P::backend == Backend::AUTO && P::accuracy == Accuracy::BALANCED &&
-    core::nullopt_t_c<Where> &&
-    packed_add_vector<std::remove_cvref_t<A>> &&
+    core::nullopt_t_c<Where> && packed_add_vector<std::remove_cvref_t<A>> &&
     packed_add_vector<std::remove_cvref_t<B>> &&
     packed_add_vector<std::remove_cvref_t<Out>>;
 
