@@ -261,6 +261,126 @@ Route counters 0, 1 and 2 denote automatic, direct and prepared. The wrapper
 runs this steady diagnostic even when only finite workload keys exist, in
 which case it measures fallback. Check individual rows and medians.
 
+## Joint expression calibration
+
+Use `md::lazy::add`, `subtract`, `multiply`, `divide` and `sin` to build
+ordered expressions on equal-length, contiguous rank-one float32 vectors.
+All leaves are lvalue owners or direct views, with the same lifetime rules
+as the add planner. Each arithmetic node produces a float32 intermediate.
+In particular `add(multiply(a,b),c)` rounds the product before adding `c`.
+
+For a single evaluation use `md::lazy::eval(expr, out)`. A fixed output
+with 1 through 64 elements uses a single bounded result snapshot, including
+for shifted overlap. Larger or dynamic outputs use ordinary operations with
+scratch storage. Fixed operands never use a dynamic tuning profile.
+`lazy::prepare(AddPlanner, ...)` still accepts only dynamic addition trees.
+
+For repeated dynamic work, use the whole-expression tuner. It compares
+preallocated public AUTO calls with direct, prepared and fused loops.
+A fused loop reads all its operands per lane, uses no intermediate vector,
+and enters at most one parallel region. The table holds the complete
+expression's choice of backend and worker count. It leaves ordinary
+elementwise AUTO and the caller's OpenMP settings unchanged.
+
+| Key | Expression |
+|---:|---|
+| 56 | `(a+b)+c` |
+| 52 | `a+(b+c)` |
+| 228 | `(a+b)+(c+d)` |
+| 76801 | `(a*b)+c` |
+| 6359041 | `(a+(b-c))/d` |
+| 13441 | `sin(a+b)` |
+| 631169 | `sin(a)+(b*c)` |
+
+Build on the deployment machine and use the same flags and worker cap
+in your application. With GCC and OpenMP, the following commands use a
+maximum of eight workers. Choose fresh output directories. Use
+`--threads 1` for a build without mdtensor OpenMP support.
+
+```bash
+bazelisk build -c opt //benchmarks/math/add:expression
+export OMP_NUM_THREADS=8 OMP_THREAD_LIMIT=8 OMP_DYNAMIC=FALSE
+export MDTENSOR_BENCHMARK_FLAGS="rev=$(git rev-parse HEAD) expr-v7 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+python3 -B tools/tuning/tune_expression.py smoke --output /tmp/expr-smoke \
+    --threads 1 2 4 8 --sizes 7 40960 57344 --probe-gaps
+python3 -B tools/tuning/tune_expression.py full --output /tmp/expr-full \
+    --threads 1 2 4 8 --probe-gaps
+```
+
+Smoke checks integration. Deploy only after a full run on representative
+lengths. Use `--keys 56 52 228` for the original three trees or `--sizes`
+to include your actual lengths. Add `--resume` to the original command
+to revalidate and reuse compatible measurements. Start a fresh run after
+a source, executable, environment or option change. The result archive
+includes the raw trials, checkpoint, candidates, selection and profile.
+
+```cpp
+#include <string_view>
+#include "mdtensor/mdtensor.hpp"
+
+namespace md = mdtensor;
+using Vector = md::tensor<float, md::dims<1>>;
+
+auto configure(std::string_view build_id, const Vector &a, const Vector &b,
+               const Vector &c, Vector &out) {
+    const auto env = md::tuning::probe_environment(build_id);
+    const auto model = md::tuning::ExpressionModel::load(
+        "/tmp/expr-full/expression.bin", env);
+    auto expr = md::lazy::add(md::lazy::multiply(a, b), c);
+    return md::lazy::optimize(model, expr, out);
+}
+```
+
+Pass the complete build identity as `build_id`. Keep the four vector
+objects alive and call `plan.execute()` repeatedly on the returned plan.
+The return value is the selected team size or zero for ordinary execution
+or an undersized team. A changed length throws before writing. Aliasing,
+a missing choice, a changed execution environment or an invalid model
+falls back to ordinary evaluation. Fallback may allocate. Inspect
+`model.valid()` at initialization if an application requires a loaded table.
+The measurements cover warm execution only and exclude setup.
+
+By default only exact lengths qualify. With `--probe-gaps` two neighboring
+measured lengths must select the same route, backend and team. The lower
+length must be at least 1024, the larger at most twice the smaller, and
+both must be on the same side of the AUTO parallel threshold. Abrupt cost
+changes block a proposal. Fresh seeds check the midpoint, both near-end
+lengths for gaps of at least 8 and both quartiles for gaps of at least 4096.
+Every probe must pass. A failing deployed anchor removes its adjacent
+intervals. A failing interior removes the whole interval. Each audit
+rechecks every original length and all probes with the same model.
+Probing cannot guarantee improvement at every interior length.
+
+`selection.csv` reports the original grid. See `profile.json` for
+`intervals`, `interior` and `audits`. The paired speedup uses the median of
+within-seed time ratios. A hit needs at least 80% wins, no regression over
+10% and the requested gain after a dispersion penalty. Scores for one
+length never become measured costs for a different length.
+
+`MDTEXP01` remains readable. Pure addition keys retain their preorder bits.
+Mixed keys start with a one, encode each preorder token in three bits
+(leaf 0, add 1, subtract 2, multiply 3, divide 4, sin 5), and end with a one.
+A mixed tree fits up to 20 tokens, including leaves. Oversized trees use
+ordinary evaluation. Only a table with approved intervals uses `MDTEXP02`.
+In each 48-byte record its word at offset 28 is zero or the last covered
+interior length before the next anchor. Both alternatives at an anchor
+must agree on the bound. Recalibrate when the build changes.
+
+### Independent branch benchmark
+
+```bash
+OMP_NUM_THREADS=2 OMP_DYNAMIC=FALSE bazelisk run -c opt \
+    //benchmarks/math/add:branches -- --strict --benchmark_min_time=0.02s \
+    --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true
+```
+
+This diagnostic compares sequential execution, a thread created and joined
+on every call, a persistent worker, and a two-thread OpenMP team for
+`sum(a+b) * sum(c+d)`. Each branch uses the same native kernels and its own
+scratch buffer. The caller runs one branch. Startup of the persistent
+worker is outside the timed loop. These timings do not select library
+backends or start background workers in application code.
+
 ## Single-profile objectives
 
 `MDTENSOR_TUNING_OBJECTIVE` selects a single dynamic objective per run.

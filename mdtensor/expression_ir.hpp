@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Compile-time equality saturation for ordered vector additions.
+ * @brief Compile-time equality saturation for ordered vector expressions.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -25,8 +26,8 @@ struct ExpressionIR {
     bool saturated{}, fusable{};
     std::size_t nodes{}, classes{};
 
-    [[nodiscard]] constexpr bool
-    prefer_fused(std::uint64_t materialized_ps, std::uint64_t fused_ps) const {
+    [[nodiscard]] constexpr bool prefer_fused(std::uint64_t materialized_ps,
+                                              std::uint64_t fused_ps) const {
         return fusable && fused_ps &&
                (!materialized_ps || fused_ps < materialized_ps);
     }
@@ -34,14 +35,19 @@ struct ExpressionIR {
 
 namespace detail::ir {
 
-// Vector nodes are input(slot), add(x,y) and map(body). The scalar nodes
-// at(vector) and plus(x,y) refer to the same implicit lane throughout.
-enum class Op { input, add, map, at, plus };
+// Both the vector call and its scalar body carry the original operation.
+// Their operands always refer to the same implicit lane.
+enum class Op { input, apply, map, at, scalar, add = apply, plus = scalar };
 using Id = std::size_t;
 
 struct Node {
     Op op;
     Id left, right{};
+    Operation fn = Operation::add;
+
+    constexpr bool binary() const {
+        return (op == Op::apply || op == Op::scalar) && fn != Operation::sin;
+    }
     constexpr bool operator==(const Node &) const = default;
 };
 
@@ -58,7 +64,7 @@ template <std::size_t Capacity> class Graph {
     constexpr Node canonical(Node node) const {
         if (node.op != Op::input)
             node.left = find(node.left);
-        if (node.op == Op::add || node.op == Op::plus)
+        if (node.binary())
             node.right = find(node.right);
         return node;
     }
@@ -118,8 +124,7 @@ template <std::size_t Capacity> class Graph {
 
     constexpr Id intern(Node node) {
         if (failed_ || node.left >= (node.op == Op::input ? Capacity : size_) ||
-            ((node.op == Op::add || node.op == Op::plus) &&
-             node.right >= size_)) {
+            (node.binary() && node.right >= size_)) {
             failed_ = true;
             return 0;
         }
@@ -146,14 +151,13 @@ template <std::size_t Capacity> class Graph {
                 return false;
             const Id limit = size_;
             bool changed = false;
-            // Each vector addition matches this unconditional rule once.
-            // add(x,y) = map(plus(at(x),at(y))). Keep operand order.
+            // Apply F(x,...) = map(f(at(x),...)) once per vector call.
             for (Id i = pending; i < limit; ++i) {
                 const auto n = nodes_[i];
-                if (n.op == Op::add) {
+                if (n.op == Op::apply) {
                     const auto x = intern({Op::at, n.left});
-                    const auto y = intern({Op::at, n.right});
-                    const auto body = intern({Op::plus, x, y});
+                    const auto y = n.binary() ? intern({Op::at, n.right}) : 0;
+                    const auto body = intern({Op::scalar, x, y, n.fn});
                     const auto map = intern({Op::map, body});
                     if (failed_)
                         return false;
@@ -181,7 +185,7 @@ template <std::size_t Capacity> class Graph {
     }
 
     // A map is fully fused only when its body can be built from leaf
-    // reads and scalar additions. A read of an intermediate is not a leaf.
+    // reads and scalar operations. A read of an intermediate is not a leaf.
     constexpr bool has_scalar_map(Id root) const {
         if (failed_)
             return false;
@@ -195,7 +199,8 @@ template <std::size_t Capacity> class Graph {
                 if (ok)
                     continue;
                 if ((n.op == Op::at && nodes_[n.left].op == Op::input) ||
-                    (n.op == Op::plus && scalar[n.left] && scalar[n.right])) {
+                    (n.op == Op::scalar && scalar[n.left] &&
+                     (!n.binary() || scalar[n.right]))) {
                     ok = true;
                     changed = true;
                 }
@@ -208,43 +213,83 @@ template <std::size_t Capacity> class Graph {
 };
 
 // Assign one positional slot per leaf, even if references or types repeat.
-// The sentinel and ordered preorder tags uniquely encode the binary tree.
-template <class E, std::size_t N>
+// Pure sums keep their one-bit tags. Mixed trees use three bits per token
+// throughout, including subtrees containing only additions.
+template <class E, bool AddOnly, std::size_t N>
 constexpr Id lower(Graph<N> &graph, std::uint64_t &key, Id &slot) {
-    key <<= 1;
+    key <<= AddOnly ? 1 : 3;
     if constexpr (E::operations == 0) {
         return graph.intern({Op::input, slot++});
     } else {
-        key |= 1;
-        const auto x = lower<decltype(E::left)>(graph, key, slot);
-        const auto y = lower<decltype(E::right)>(graph, key, slot);
-        return graph.intern({Op::add, x, y});
+        key |= static_cast<unsigned>(E::op);
+        const auto x = lower<decltype(E::left), AddOnly>(graph, key, slot);
+        Id y = 0;
+        if constexpr (E::op != Operation::sin)
+            y = lower<decltype(E::right), AddOnly>(graph, key, slot);
+        return graph.intern({Op::apply, x, y, E::op});
     }
 }
 
-template <class E> inline constexpr bool supported = false;
-template <class L, class R> inline constexpr bool supported<Sum<L, R>> = true;
+// Accept only canonical profile keys for complete, multi-operation trees.
+// A leaf consumes one pending operand, a unary call replaces it and a
+// binary call replaces it with two. No tokens may follow the final leaf.
+constexpr bool valid_key(std::uint64_t key) {
+    if (key < 32)
+        return false;
+    const bool mixed = key & 1;
+    if (mixed)
+        key >>= 1;
+    const unsigned width = mixed ? 3 : 1;
+    const unsigned mask = (1u << width) - 1;
+    unsigned bits = static_cast<unsigned>(std::bit_width(key)) - 1;
+    if (bits % width)
+        return false;
+    unsigned pending = 1, calls = 0;
+    bool non_add = false;
+    while (bits) {
+        if (!pending)
+            return false;
+        bits -= width;
+        const auto tag = (key >> bits) & mask;
+        if (!tag) {
+            --pending;
+        } else {
+            if (tag > static_cast<unsigned>(Operation::sin))
+                return false;
+            const auto fn = static_cast<Operation>(tag);
+            ++calls;
+            non_add |= fn != Operation::add;
+            if (fn != Operation::sin)
+                ++pending;
+        }
+    }
+    return !pending && calls > 1 && non_add == mixed;
+}
 
 } // namespace detail::ir
 
 template <class Expr>
-    requires detail::ir::supported<std::remove_cvref_t<Expr>>
+    requires detail::expression<std::remove_cvref_t<Expr>>
 [[nodiscard]] consteval ExpressionIR expression_ir() {
     using E = std::remove_cvref_t<Expr>;
     constexpr auto count = E::operations;
-    if constexpr (count > 31) {
+    // Every key starts with a sentinel. Pure sums end in a leaf (0).
+    // A second sentinel (1) at the end identifies mixed trees uniquely.
+    constexpr auto tokens = count + E::leaves;
+    if constexpr (tokens > (E::add_only ? 63u : 20u)) {
         return {0, count};
     } else {
-        // A tree has 2n+1 syntax nodes and each add introduces at most four
-        // nodes. 2n+2 bits including the sentinel must fit in a uint64_t.
-        detail::ir::Graph<6 * count + 1> graph;
+        // Each call adds at most two reads, a scalar body and a map.
+        detail::ir::Graph<tokens + 4 * count> graph;
         std::uint64_t key = 1;
         std::size_t slot = 0;
-        const auto root = detail::ir::lower<E>(graph, key, slot);
+        const auto root = detail::ir::lower<E, E::add_only>(graph, key, slot);
+        if constexpr (!E::add_only)
+            key = (key << 1) | 1;
         const bool done = graph.saturate();
-        return {done ? key : 0, count, done,
-                done && count > 1 && graph.has_scalar_map(root),
-                graph.size(), graph.classes()};
+        return {done ? key : 0, count,
+                done,           done && count > 1 && graph.has_scalar_map(root),
+                graph.size(),   graph.classes()};
     }
 }
 

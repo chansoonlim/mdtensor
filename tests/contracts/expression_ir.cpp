@@ -49,6 +49,64 @@ static_assert(max_tree.key == 0xffffffff00000000ULL && max_tree.fusable);
 static_assert(!too_big.key && !too_big.saturated && !too_big.fusable);
 static_assert(too_big.operations == 32 && !too_big.prefer_fused(0, 1));
 
+using Product =
+    decltype(lazy::multiply(std::declval<View &>(), std::declval<View &>()));
+using Difference =
+    decltype(lazy::subtract(std::declval<View &>(), std::declval<View &>()));
+using Ratio = decltype(lazy::divide(std::declval<Plus<View, Difference>>(),
+                                    std::declval<View &>()));
+template <class T> using Sine = decltype(lazy::sin(std::declval<T &>()));
+
+constexpr auto axpy = lazy::expression_ir<Plus<Product, View>>();
+constexpr auto quotient = lazy::expression_ir<Ratio>();
+constexpr auto sine = lazy::expression_ir<const Sine<Pair> &>();
+constexpr auto mixed = lazy::expression_ir<Plus<Sine<View>, Product>>();
+static_assert(axpy.key == 76801 && axpy.operations == 2 && axpy.fusable);
+static_assert(quotient.key == 6359041 && quotient.operations == 3 &&
+              quotient.fusable);
+static_assert(sine.key == 13441 && sine.operations == 2 && sine.fusable);
+static_assert(mixed.key == 631169 && mixed.operations == 3 && mixed.fusable);
+static_assert(axpy.key != lazy::expression_ir<Plus<View, Product>>().key);
+static_assert(axpy.key != lazy::expression_ir<Plus<Difference, View>>().key);
+static_assert(!lazy::expression_ir<Sine<View>>().fusable);
+
+template <unsigned N> struct SineChain {
+    using type = Sine<typename SineChain<N - 1>::type>;
+};
+template <> struct SineChain<0> {
+    using type = View;
+};
+
+// The two sentinel bits leave space for twenty three-bit tokens.
+constexpr auto max_mixed = lazy::expression_ir<SineChain<19>::type>();
+constexpr auto too_long = lazy::expression_ir<SineChain<20>::type>();
+static_assert(max_mixed.key == 0x36db6db6db6db6d1ULL && max_mixed.fusable);
+static_assert(!too_long.key && !too_long.saturated && !too_long.fusable);
+static_assert(too_long.operations == 20 && !too_long.prefer_fused(0, 1));
+
+using lazy::detail::ir::valid_key;
+static_assert(valid_key(max_tree.key) && valid_key(max_mixed.key));
+static_assert(valid_key(mixed.key) && valid_key(quotient.key));
+static_assert(!valid_key(0) && !valid_key(1) && !valid_key(one.key));
+static_assert(!valid_key(0b1'001'001'000'000'000'1)); // Noncanonical sum.
+static_assert(!valid_key(0b1'101'110'000'1));         // Unknown operation.
+static_assert(!valid_key(0b1'101'101'000'000'1));     // Trailing leaf.
+static_assert(!valid_key(0b1'011'101'000'1));         // Missing operand.
+
+TEST(ExpressionIR, DistinguishesOperatorsOnIdenticalOperands) {
+    using namespace lazy::detail;
+    using namespace lazy::detail::ir;
+    Graph<32> g;
+    const auto x = g.intern({Op::input, 0});
+    const auto y = g.intern({Op::input, 1});
+    const auto a = g.intern({Op::apply, x, y, Operation::multiply});
+    const auto b = g.intern({Op::apply, x, y, Operation::divide});
+    const auto s = g.intern({Op::apply, a, 0, Operation::sin});
+    ASSERT_TRUE(g.saturate());
+    EXPECT_NE(g.find(a), g.find(b));
+    EXPECT_TRUE(g.has_scalar_map(s));
+}
+
 TEST(ExpressionIR, RestoresCongruenceWithoutCommutingChildren) {
     using namespace lazy::detail::ir;
     Graph<16> g;

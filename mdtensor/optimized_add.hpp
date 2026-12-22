@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Bind one ordered addition tree to an audited steady-state schedule.
+ * @brief Bind one ordered expression tree to an audited steady-state schedule.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -11,9 +11,9 @@
 #include <stdexcept>
 #include <vector>
 
-#include "expression_model.hpp"
 #include "expression_ir.hpp"
 #include "expression_kernels.hpp"
+#include "expression_model.hpp"
 
 namespace mdtensor::lazy {
 namespace detail {
@@ -24,14 +24,14 @@ void collect_inputs(const Node &node, Input *&next, std::size_t n) {
         *next++ = Input{view(node.source), n};
     } else {
         collect_inputs(node.left, next, n);
-        collect_inputs(node.right, next, n);
+        if constexpr (Node::op != Operation::sin)
+            collect_inputs(node.right, next, n);
     }
 }
 
 // Storage can be rebound between executions. Never cache even a leaf pointer.
-template <class Expr>
-bool independent(const Expr &expr, Output out) {
-    std::array<Input, Expr::operations + 2> spans{};
+template <class Expr> bool independent(const Expr &expr, Output out) {
+    std::array<Input, Expr::leaves + 1> spans{};
     auto *next = spans.data();
     *next++ = Input{out.data_handle(), out.size()};
     collect_inputs(expr, next, out.size());
@@ -61,10 +61,7 @@ template <class Expr, destination Out> class OptimizedAdd {
             lazy::eval(expr_, out_);
         } else {
             auto *next = scratch_.data();
-            auto invoke = [](const auto &a, const auto &b, auto &z) {
-                static_cast<void>(mdtensor::add(a, b, z));
-            };
-            visit(expr_, output(), next, invoke, true);
+            visit(expr_, output(), next, detail::ordinary, true);
         }
         return 0;
     }
@@ -73,7 +70,8 @@ template <class Expr, destination Out> class OptimizedAdd {
     OptimizedAdd(tuning::Environment env, tuning::ExpressionChoice choice,
                  Expr expr, Out &out)
         : expr_(expr), out_(out), n_(out.size()),
-          guard_{env.workers, env.caller_fp.value_or(tuning::detail::fp_mode())},
+          guard_{env.workers,
+                 env.caller_fp.value_or(tuning::detail::fp_mode())},
           choice_(choice) {
         expr_.check(n_);
         if (!env.valid() || !n_ || !choice.supported(env.workers) ||
@@ -100,6 +98,8 @@ template <class Expr, destination Out> class OptimizedAdd {
              scratch_.size() != n_ * (Expr::operations - 1)))
             throw std::invalid_argument("expression plan length mismatch");
         expr_.check(n_);
+        if (!n_)
+            return 0;
         const auto [route, backend, workers] = choice_;
         if (route == Route::automatic || !guard_.matches() ||
             !independent(expr_, output()))
@@ -119,8 +119,8 @@ template <class Expr, destination Out>
                               tuning::ExpressionChoice choice, Expr expr,
                               Out &out) {
     constexpr auto ir = expression_ir<Expr>();
-    if (!ir.key || (choice.route == tuning::ExpressionRoute::fused &&
-                    !ir.fusable))
+    if (!ir.key ||
+        (choice.route == tuning::ExpressionRoute::fused && !ir.fusable))
         throw std::invalid_argument("unsupported expression candidate");
     return OptimizedAdd{env, choice, expr, out};
 }
@@ -129,14 +129,12 @@ template <class Expr, destination Out>
 
 // Warm repeated execution only. Existing prepare(planner, workload, ...)
 // remains the interface for finite groups and externally paced workloads.
-template <class L, class R, detail::destination Out>
-[[nodiscard]] auto optimize(const tuning::ExpressionModel &model,
-                            detail::Sum<L, R> expr, Out &out) {
+template <detail::expression Expr, detail::destination Out>
+    requires(Expr::dynamic && Out::rank_dynamic() == 1)
+[[nodiscard]] auto optimize(const tuning::ExpressionModel &model, Expr expr,
+                            Out &out) {
     constexpr auto ir = expression_ir<decltype(expr)>();
-    const auto costs = model.costs(ir.key, out.size());
-    const auto choice = ir.prefer_fused(costs.materialized_ps, costs.fused_ps)
-                            ? costs.fused
-                            : costs.materialized;
+    const auto choice = model.select(ir, out.size());
     return detail::OptimizedAdd{model.environment(), choice, expr, out};
 }
 

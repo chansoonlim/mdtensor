@@ -38,3 +38,8 @@ mdtensor_benchmark(
     name = "expression",
     srcs = ["expression.cpp"],
 )
+
+mdtensor_benchmark(
+    name = "branches",
+    srcs = ["branches.cpp"],
+)

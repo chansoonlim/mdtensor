@@ -54,3 +54,8 @@ mdtensor_cc_test(
     name = "optimized_add",
     srcs = ["optimized_add.cpp"],
 )
+
+mdtensor_cc_test(
+    name = "mixed_expression",
+    srcs = ["mixed_expression.cpp"],
+)

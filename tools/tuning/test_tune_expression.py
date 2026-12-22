@@ -45,13 +45,14 @@ class Simulated:
             rows = list(struct.iter_unpack("<QQIIIIQQ", data[24:-4]))
             self.observed = {
                 c: FUSED if not self.wrong and any(
-                    r[:2] == c and r[2] == 3 for r in rows) else AUTO
+                    r[0] == c[0] and (r[1] == c[1] or r[1] < c[1] <= r[5]) and
+                    r[2] == 3 for r in rows) else AUTO
                 for c in cases}
 
         def cost(case, path):
             if path == DEPLOYED:
                 if self.observed[case] == AUTO:
-                    return 103
+                    return 103 if stage.startswith("audit1-") else 102
                 return 130 if case == (56, 40960) else 32
             if path == AUTO:
                 return 100
@@ -103,6 +104,12 @@ class Calibration(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode(1, 1, {(56, 1): [entry]})
 
+    def test_mixed_keys_round_trip_alongside_add(self):
+        keys = [56, 13441, 76801, 631169, 6359041]
+        data = encode(1, 2, {(k, 31): [(FUSED, 10, 20)] for k in keys})
+        rows = struct.iter_unpack("<QQIIIIQQ", data[24:-4])
+        self.assertEqual([r[0] for r in rows], keys)
+
     def run_grid(self, wrong=False):
         with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
             args = Namespace(mode="smoke", threads=[1, 2], sizes=[7, 40960],
@@ -122,11 +129,31 @@ class Calibration(unittest.TestCase):
         self.assertEqual(stored["records"], 2)
         self.assertEqual(stored["audits"][0]["rejected"], [[56, 40960]])
         self.assertEqual(stored["audits"][-1]["sha256"], stored["sha256"])
+        for audit in stored["audits"]:
+            self.assertEqual(len(audit["rows"]), len(rows))
         self.assertEqual([r["decision"] for r in rows],
                          ["discovery", "holdout", "discovery", "audit", "discovery", "accepted"])
-        self.assertEqual(float(rows[3]["audit_path_ns"]), 103)
+        for row in rows[:-1]:
+            self.assertEqual(float(row["audit_path_ns"]), 103)
         self.assertEqual(rows[5]["route"], "fused")
         self.assertEqual(rows[5]["workers"], "2")
+
+    def test_gap_probes_and_serialized_rejection_do_not_remove_anchors(self):
+        for sizes, kept in [([1024, 1032], True), ([40958, 40962], False)]:
+            with self.subTest(sizes=sizes), tempfile.TemporaryDirectory() as temp:
+                args = Namespace(mode="smoke", threads=[1, 2], sizes=sizes,
+                                 keys=[56], seeds=3, flags="test", min_time=.002,
+                                 min_gain=.03, probe_gaps=True)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    report = tune(Simulated(), args, Path(temp))
+                self.assertEqual(report["accepted"], 2)
+                self.assertEqual(bool(report["intervals"]), kept)
+                self.assertEqual(report["format"], "MDTEXP02" if kept else "MDTEXP01")
+                self.assertEqual(len(report["audits"]), 1 if kept else 2)
+                checks = report["audits"][-1]["rows"]
+                self.assertEqual(len(checks), 2 + len(report["interior"]))
+                for row in checks:
+                    self.assertEqual(row["choice"], FUSED if kept or row["n"] in sizes else AUTO)
 
     def test_consumer_must_execute_selected_path(self):
         with self.assertRaisesRegex(ValueError, "deployed path"):

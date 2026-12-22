@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Compare complete, ordered lazy add expressions at a fixed team cap.
+ * @brief Compare complete, ordered float32 expressions at a fixed team cap.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,6 +8,7 @@
 #include "benchmarks/common/benchmarking.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -36,8 +37,8 @@ std::vector<unsigned> numbers(const char *name, const char *fallback,
     std::vector<unsigned> values;
     while (true) {
         const auto comma = text.find(',');
-        const auto n = benchmarking::detail::parse_integer(
-            text.substr(0, comma), name);
+        const auto n =
+            benchmarking::detail::parse_integer(text.substr(0, comma), name);
         if (!n || n > limit)
             throw std::invalid_argument(std::string(name) + " out of range");
         values.push_back(static_cast<unsigned>(n));
@@ -59,50 +60,111 @@ struct Trial {
     const Model *deployed;
 };
 
-// Keep the independent scalar reference grouped even with fast-math enabled.
-// This rounding barrier is only used outside the timed loop.
-float ordered_sum(float x, float y) {
-    const volatile float result = x + y;
+enum Tree : unsigned {
+    left_sum = 56,
+    right_sum = 52,
+    balanced_sum = 228,
+    product_sum = 76801,
+    scaled_difference = 6359041,
+    sine_sum = 13441,
+    sine_product = 631169,
+};
+
+// Force float rounding between operations in the independent reference,
+// even when contraction is enabled. Only used outside the timed loop.
+float rounded(float x) {
+    const volatile float result = x;
     return result;
 }
 
-// A cancellation lane makes changes in grouping visible.
-template <unsigned Key>
-void measure(benchmark::State &state, Trial trial) {
-    constexpr bool balanced = Key == 228;
+template <Tree Key> void measure(benchmark::State &state, Trial trial) {
+    constexpr bool four_inputs =
+        Key == balanced_sum || Key == scaled_difference;
+    constexpr bool has_sine = Key == sine_sum || Key == sine_product;
     const auto n = trial.n;
     const auto seed = trial.seed * 4;
     auto a = benchmarking::input<float>(n, seed + 1);
     auto b = benchmarking::input<float>(n, seed + 2);
-    auto c = benchmarking::input<float>(n, seed + 3);
-    const auto d = benchmarking::input<float>(balanced ? n : 1, seed + 4);
-    a(0) = 0x1p24f;
-    b(0) = 1.0f;
-    c(0) = -0x1p24f;
+    auto c = benchmarking::input<float>(Key == sine_sum ? 1 : n, seed + 3);
+    auto d = benchmarking::input<float>(four_inputs ? n : 1, seed + 4);
+    if constexpr (Key == product_sum) {
+        // Rounded product minus one is zero, a contracted FMA is nonzero.
+        a(0) = 0x1.000002p0f;
+        b(0) = 0x1.fffffcp-1f;
+        c(0) = -1.f;
+    } else if constexpr (!has_sine) {
+        // A cancellation lane makes changes in grouping visible.
+        a(0) = 0x1p24f;
+        b(0) = 1.0f;
+        c(0) = Key == scaled_difference ? 0x1p24f : -0x1p24f;
+        if constexpr (Key == scaled_difference) {
+            for (std::size_t i = 0; i < n; ++i)
+                d(i) += 1.f; // Divisors in [1, 2].
+            d(0) = 2.f;
+        }
+    }
+
+    const auto expr = [&] {
+        namespace lazy = md::lazy;
+        if constexpr (Key == left_sum)
+            return lazy::add(lazy::add(a, b), c);
+        else if constexpr (Key == right_sum)
+            return lazy::add(a, lazy::add(b, c));
+        else if constexpr (Key == balanced_sum)
+            return lazy::add(lazy::add(a, b), lazy::add(c, d));
+        else if constexpr (Key == product_sum)
+            return lazy::add(lazy::multiply(a, b), c);
+        else if constexpr (Key == scaled_difference)
+            return lazy::divide(lazy::add(a, lazy::subtract(b, c)), d);
+        else if constexpr (Key == sine_sum)
+            return lazy::sin(lazy::add(a, b));
+        else
+            return lazy::add(lazy::sin(a), lazy::multiply(b, c));
+    }();
+    using Expr = decltype(expr);
+    constexpr auto ir = md::lazy::expression_ir<Expr>();
+    static_assert(ir.key == Key && ir.fusable);
     auto out = md::zeros<float>(n);
     const auto check = [&] {
         for (std::size_t i = 0; i < n; ++i) {
             const auto expected = [&] {
-                if constexpr (balanced)
-                    return ordered_sum(ordered_sum(a(i), b(i)),
-                                       ordered_sum(c(i), d(i)));
-                else if constexpr (Key == 56)
-                    return ordered_sum(ordered_sum(a(i), b(i)), c(i));
+                if constexpr (Key == left_sum)
+                    return rounded(rounded(a(i) + b(i)) + c(i));
+                else if constexpr (Key == right_sum)
+                    return rounded(a(i) + rounded(b(i) + c(i)));
+                else if constexpr (Key == balanced_sum)
+                    return rounded(rounded(a(i) + b(i)) + rounded(c(i) + d(i)));
+                else if constexpr (Key == product_sum)
+                    return rounded(rounded(a(i) * b(i)) + c(i));
+                else if constexpr (Key == scaled_difference)
+                    return rounded(rounded(a(i) + rounded(b(i) - c(i))) / d(i));
+                else if constexpr (Key == sine_sum)
+                    return std::sin(double(rounded(a(i) + b(i))));
                 else
-                    return ordered_sum(a(i), ordered_sum(b(i), c(i)));
+                    return std::sin(double(a(i))) + rounded(b(i) * c(i));
             }();
-            if (out(i) != expected)
-                throw std::runtime_error("Incorrect ordered add result");
+            // Only vector sin and division can differ from the reference.
+            // Check cancellation and contraction probes exactly.
+            constexpr float eps = std::numeric_limits<float>::epsilon();
+            float tolerance = 0.f;
+            if constexpr (has_sine)
+                tolerance = 4 * eps;
+            else if constexpr (Key == scaled_difference)
+                tolerance = i ? 2 * eps * std::abs(expected) : 0.f;
+            if (!(std::abs(out(i) - expected) <= tolerance))
+                throw std::runtime_error("Incorrect result for expression " +
+                                         std::to_string(Key) + ", length " +
+                                         std::to_string(n) + ", index " +
+                                         std::to_string(i));
         }
     };
     const auto timed = [&](Choice choice, auto &&execute) {
-        // AUTO has no explicit team. Report its baseline kernel separately
-        // from the selected plan, including a deployed lookup miss.
-        const auto backend =
-            choice.route == Route::automatic
-                ? md::tuning::baseline_add(md::exec::balanced, a, b, out)
-                      .backend
-                : choice.backend;
+        // Every AUTO operation here runs the same packed 1-D selector.
+        // This also covers a deployed lookup miss without timing a probe.
+        const auto backend = choice.route == Route::automatic
+                                 ? md::core::detail::select_elementwise_backend(
+                                       Backend::AUTO, n, n, n)
+                                 : choice.backend;
         const auto reset = [&] {
             for (std::size_t i = 0; i < n; ++i)
                 out(i) = -9.0f;
@@ -126,25 +188,41 @@ void measure(benchmark::State &state, Trial trial) {
         state.counters["actual_workers"] = choice.workers;
         state.counters["backend"] = static_cast<unsigned>(choice.backend);
         state.counters["route"] = static_cast<unsigned>(choice.route);
-        state.counters["add_calls"] = balanced ? 3 : 2;
+        state.counters["operations"] = Expr::operations;
+        state.counters["add_calls"] = Expr::add_only ? Expr::operations : 1;
         benchmarking::label_backend(state, backend);
     };
 
     if (!trial.deployed && trial.force.route == Route::automatic) {
         auto tmp = md::zeros<float>(n);
-        auto second = md::zeros<float>(balanced ? n : 1);
+        auto second = md::zeros<float>(ir.operations == 3 ? n : 1);
         timed({}, [&] {
             const auto invoke = [](const auto &x, const auto &y, auto &z) {
                 static_cast<void>(md::add(md::exec::balanced, x, y, z));
             };
-            if constexpr (Key == 52) {
+            if constexpr (Key == right_sum) {
                 invoke(b, c, tmp);
                 invoke(a, tmp, out);
+            } else if constexpr (Key == product_sum) {
+                static_cast<void>(md::multiply(md::exec::balanced, a, b, tmp));
+                invoke(tmp, c, out);
+            } else if constexpr (Key == scaled_difference) {
+                static_cast<void>(md::subtract(md::exec::balanced, b, c, tmp));
+                invoke(a, tmp, second);
+                static_cast<void>(
+                    md::divide(md::exec::balanced, second, d, out));
+            } else if constexpr (Key == sine_product) {
+                static_cast<void>(md::sin(md::exec::balanced, a, tmp));
+                static_cast<void>(
+                    md::multiply(md::exec::balanced, b, c, second));
+                invoke(tmp, second, out);
             } else {
                 invoke(a, b, tmp);
-                if constexpr (balanced) {
+                if constexpr (Key == balanced_sum) {
                     invoke(c, d, second);
                     invoke(tmp, second, out);
+                } else if constexpr (Key == sine_sum) {
+                    static_cast<void>(md::sin(md::exec::balanced, tmp, out));
                 } else {
                     invoke(tmp, c, out);
                 }
@@ -154,20 +232,10 @@ void measure(benchmark::State &state, Trial trial) {
         return;
     }
 
-    const auto expr = [&] {
-        using md::lazy::add;
-        if constexpr (balanced)
-            return add(add(a, b), add(c, d));
-        else if constexpr (Key == 56)
-            return add(add(a, b), c);
-        else
-            return add(a, add(b, c));
-    }();
-    static_assert(md::lazy::expression_ir<decltype(expr)>().key == Key);
-    auto plan = trial.deployed
-                    ? md::lazy::optimize(*trial.deployed, expr, out)
-                    : md::lazy::detail::trial_plan(trial.env, trial.force, expr,
-                                                   out);
+    auto plan =
+        trial.deployed
+            ? md::lazy::optimize(*trial.deployed, expr, out)
+            : md::lazy::detail::trial_plan(trial.env, trial.force, expr, out);
     benchmark::DoNotOptimize(plan);
     const auto choice = plan.choice();
     if (!trial.deployed && (choice.route != trial.force.route ||
@@ -177,17 +245,17 @@ void measure(benchmark::State &state, Trial trial) {
     timed(choice, [&] { return plan.execute(); });
 }
 
-template <unsigned Key>
+template <Tree Key>
 void register_tree(Environment env, std::uint64_t seed, std::size_t n,
                    const std::vector<unsigned> &teams, const Model *model) {
-    const auto prefix = "expr/" + std::to_string(Key) + "/" +
-                        std::to_string(n) + "/";
+    const auto prefix =
+        "expr/" + std::to_string(Key) + "/" + std::to_string(n) + "/";
     const auto add = [&](const std::string &path, Choice force,
                          const Model *loaded = nullptr) {
         const Trial trial{env, seed, n, force, loaded};
-        benchmark::RegisterBenchmark(prefix + path, [trial](benchmark::State &s) {
-            measure<Key>(s, trial);
-        })
+        benchmark::RegisterBenchmark(
+            prefix + path,
+            [trial](benchmark::State &s) { measure<Key>(s, trial); })
             ->UseRealTime()
             ->Unit(benchmark::kNanosecond);
     };
@@ -211,9 +279,30 @@ void register_tree(Environment env, std::uint64_t seed, std::size_t n,
     family("fused", Route::fused);
 }
 
+auto lookup(unsigned key) {
+    switch (key) {
+    case left_sum:
+        return register_tree<left_sum>;
+    case right_sum:
+        return register_tree<right_sum>;
+    case balanced_sum:
+        return register_tree<balanced_sum>;
+    case product_sum:
+        return register_tree<product_sum>;
+    case scaled_difference:
+        return register_tree<scaled_difference>;
+    case sine_sum:
+        return register_tree<sine_sum>;
+    case sine_product:
+        return register_tree<sine_product>;
+    default:
+        throw std::invalid_argument("Unsupported expression tree key");
+    }
+}
+
 void configure(Model &model) {
-    const auto env = md::tuning::probe_environment(
-        setting("MDTENSOR_BENCHMARK_FLAGS", ""));
+    const auto env =
+        md::tuning::probe_environment(setting("MDTENSOR_BENCHMARK_FLAGS", ""));
     if (!env.valid())
         throw std::runtime_error("Check build identity and OpenMP settings");
     const auto seed = benchmarking::detail::parse_integer(
@@ -225,7 +314,8 @@ void configure(Model &model) {
         throw std::invalid_argument("Expression teams must include 1");
     const auto sizes = numbers("MDTENSOR_EXPRESSION_SIZES", "7",
                                std::numeric_limits<int>::max());
-    const auto keys = numbers("MDTENSOR_EXPRESSION_KEYS", "56", 228);
+    const auto keys = numbers("MDTENSOR_EXPRESSION_KEYS", "56",
+                              std::numeric_limits<unsigned>::max());
     const auto *path = std::getenv("MDTENSOR_EXPRESSION_MODEL");
     if (path) {
         model = Model::load(path, env);
@@ -234,7 +324,7 @@ void configure(Model &model) {
     }
 
     benchmarking::Settings settings;
-    settings.shape = "ordered add tree, length n";
+    settings.shape = "ordered expression tree, length n";
     settings.defaults.probe_team = true;
     benchmarking::detail::add_context(settings.defaults, settings);
     benchmark::AddCustomContext("mdtensor.expression_seed",
@@ -250,12 +340,7 @@ void configure(Model &model) {
     benchmark::AddCustomContext("mdtensor.tuning_openmp", "no");
 #endif
     for (const auto key : keys) {
-        const auto tree = key == 56    ? register_tree<56>
-                          : key == 52  ? register_tree<52>
-                          : key == 228 ? register_tree<228>
-                                       : nullptr;
-        if (!tree)
-            throw std::invalid_argument("Unsupported expression tree key");
+        const auto tree = lookup(key);
         for (const auto n : sizes)
             tree(env, seed, n, teams, path ? &model : nullptr);
     }
@@ -265,10 +350,12 @@ void configure(Model &model) {
 int main(int argc, char **argv) {
     // The specialized registration always probes the team and treats an
     // empty filter as an error. Accept the common runner's matching flags.
-    argc = static_cast<int>(
-        std::remove_if(argv + 1, argv + argc, [](std::string_view arg) {
-            return arg == "--probe-team" || arg == "--strict";
-        }) - argv);
+    argc = static_cast<int>(std::remove_if(argv + 1, argv + argc,
+                                           [](std::string_view arg) {
+                                               return arg == "--probe-team" ||
+                                                      arg == "--strict";
+                                           }) -
+                            argv);
     argv[argc] = nullptr;
     benchmark::Initialize(&argc, argv);
     int result = EXIT_FAILURE;

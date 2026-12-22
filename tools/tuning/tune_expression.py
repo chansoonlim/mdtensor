@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Tune and independently audit complete warm float32 add expressions."""
+"""Tune and independently audit complete warm float32 expressions."""
 
 import argparse
 import csv
@@ -19,18 +19,18 @@ import time
 import zlib
 from statistics import median
 
+import expression_ranges as gaps
 from expression_cost import AUTO, select_candidate, validate_candidate
-from measure_expression import BACKENDS, DEPLOYED, ROUTES, Runner
+from measure_expression import BACKENDS, DEPLOYED, ROUTES, TREES, Runner
 from progress import atomic_json, digest, identity
 
-# Preorder binary trees, including their leading bit. The C++ driver verifies
-# these against expression_ir() at compile time.
-SHAPES = {56: "(a+b)+c", 52: "a+(b+c)", 228: "(a+b)+(c+d)"}
+SHAPES = {key: tree[0] for key, tree in TREES.items()}
 SMOKE = [7, 10922, 40960, 131073]
 FULL = [7, 24, 31, 32, 33, 64, 128, 512, 1024, 4096, 8192, 10922, 12288,
         16384, 24576, 32768, 40960, 57344, 65536, 81920, 98304, 131071,
         131072, 131073, 196608, 229376, 245760, 262143, 262144, 524288, 1048576]
 FORMAT = "MDTEXP01"
+RANGE_FORMAT = "MDTEXP02"
 
 
 def paths(teams):
@@ -104,11 +104,18 @@ def holdout(trials, costs, gain):
     return approved, diagnostics
 
 
-def encode(fingerprint, cap, records):
+def encode(fingerprint, cap, records, intervals=()):
     count = sum(map(len, records.values()))
     if count > 65536 or not 0 < fingerprint < 2**64 or not 0 < cap < 2**31:
         raise ValueError("invalid expression profile")
-    data = bytearray(struct.pack("<8sQII", FORMAT.encode(), fingerprint, cap, count))
+    # Version 2 reuses the reserved word on each lowering of the left
+    # anchor. The consumer only admits that anchor's common winning path.
+    bounds = {(key, lo - 1): hi for key, lo, hi, _, _ in intervals}
+    if intervals and (len(bounds) != len(intervals) or
+                      not set(intervals).issubset(gaps.propose(records, cap))):
+        raise ValueError("invalid expression intervals")
+    magic = RANGE_FORMAT if intervals else FORMAT
+    data = bytearray(struct.pack("<8sQII", magic.encode(), fingerprint, cap, count))
     for (key, n), entries in sorted(records.items()):
         previous = -1
         for (route, backend, team), score, baseline in entries:
@@ -120,7 +127,8 @@ def encode(fingerprint, cap, records):
                 raise ValueError("invalid expression record")
             previous = order
             data.extend(struct.pack("<QQIIIIQQ", key, n, ROUTES.index(route),
-                                    BACKENDS.index(backend), team, 0, score, baseline))
+                                    BACKENDS.index(backend), team, bounds.get((key, n), 0),
+                                    score, baseline))
     data.extend(struct.pack("<I", zlib.crc32(data)))
     return bytes(data)
 
@@ -166,36 +174,43 @@ def tune(runner, args, work):
     for c, t in trials.items():
         records[c], diagnostics[c] = holdout(t, validation.get(c, {}), gain)
 
+    proposed = (gaps.propose(records, max(args.threads))
+                if getattr(args, "probe_gaps", False) else [])
+    probes = {(key, n): gaps.controls(choice) for key, _, _, choice, points in proposed
+              for n in points}
+    interior = gather(runner, "interior", 1501, seeds, probes)
+    intervals = gaps.validate(proposed, interior, gain)
     candidate = work / "expression.bin"
     audits = []
     while True:
         # Validate the serialized plan via the public C++ consumer. A failed
         # key cannot silently fall through to another unaudited choice.
         attempt = len(audits)
-        blob = encode(runner.fingerprint, max(args.threads), records)
+        blob = encode(runner.fingerprint, max(args.threads), records, intervals)
         candidate.write_bytes(blob)
         deployed = {c: best(entries) for c, entries in records.items()}
-        # Audit every hit and miss, then re-check all survivors and newly
-        # pruned fallbacks on fresh seeds. An unchanged miss has no loop
-        # choice, and lookup is outside the timed region.
-        audit_keys = set(cases) if not attempt else {c for c in cases if records[c]}
-        if attempt:
-            audit_keys.update(audits[-1]["rejected"])
-        tested = {c: [AUTO, DEPLOYED] for c in audit_keys}
+        deployed.update(dict.fromkeys(probes, AUTO))
+        for key, _, _, choice, points in intervals:
+            deployed.update({(key, n): choice for n in points})
+        # Repeat hits and misses together so every reported comparison
+        # refers to the same frozen model and the same set of seeds.
+        tested = {c: [AUTO, DEPLOYED] for c in deployed}
         results = gather(runner, f"audit{attempt}", 2001+attempt*seeds, seeds, tested,
                          candidate, deployed)
         rejected, report = [], []
         for c in sorted(results):
             sample = results[c]
             passed, info = validate_candidate(sample[AUTO], sample[DEPLOYED], min_gain=gain)
-            if records[c] and not passed:
+            if deployed[c] != AUTO and not passed:
                 rejected.append(c)
             report.append(dict(key=c[0], n=c[1], choice=deployed[c], audit=info))
         audits.append(dict(sha256=digest(candidate), rows=report, rejected=rejected))
         if not rejected:
             break
+        intervals = gaps.audit_prune(intervals, rejected)
         for c in rejected:
-            records[c] = []
+            if c in records:
+                records[c] = []
 
     with (work / "candidates.csv").open("w", newline="") as f:
         out = csv.writer(f)
@@ -205,7 +220,7 @@ def tune(runner, args, work):
             for choice, v in samples.items():
                 out.writerow([k, n, *choice, median(v),
                               1 / median(x/y for x, y in zip(v, samples[AUTO])), *v])
-    verified = {(r["key"], r["n"]): r for a in audits for r in a["rows"]}
+    verified = {(r["key"], r["n"]): r for r in audits[-1]["rows"]}
     details = []
     with (work / "selection.csv").open("w", newline="") as f:
         out = csv.writer(f)
@@ -228,7 +243,20 @@ def tune(runner, args, work):
             out.writerow([k, SHAPES[k], n, *selected, score, *timing, decision])
             details.append(dict(key=k, n=n, discovery=trials[c], holdout=diagnostics[c],
                                 deployed=selected, records=records[c], decision=decision))
-    table = dict(format=FORMAT, mode=args.mode, objective="steady", teams=args.threads,
+    controls = []
+    for (key, n), trials_at_n in sorted(probes.items()):
+        choice = trials_at_n[1]
+        sample = interior[key, n]
+        info = dict(key=key, n=n, choice=choice, vs_auto=validate_candidate(
+            sample[AUTO], sample[choice], min_gain=gain)[1])
+        if choice[0] == "prepared":
+            info["vs_direct"] = validate_candidate(
+                sample[trials_at_n[2]], sample[choice], min_gain=gain)[1]
+        controls.append(info)
+    table = dict(format=blob[:8].decode(), mode=args.mode, objective="steady", teams=args.threads,
+                 intervals=[dict(key=k, first=lo, last=hi, choice=choice, probes=points)
+                            for k, lo, hi, choice, points in intervals],
+                 interior=controls,
                  fingerprint=runner.fingerprint, flags=args.flags, seeds=seeds, min_gain=gain,
                  min_time=args.min_time, records=sum(map(len, records.values())),
                  accepted=sum(map(bool, records.values())), sha256=digest(candidate),
@@ -269,7 +297,7 @@ def calibrate(args):
             for name in [*files, "results.tar.gz"]:
                 (work / name).replace(root / name)
         print(f"[complete] {table['accepted']}/{len(table['cases'])} selected, "
-              f"{table['records']} records, {runner.replayed} replayed\n{root / 'results.tar.gz'}")
+              f"{table['records']} records, {len(table['intervals'])} intervals, {runner.replayed} replayed\n{root / 'results.tar.gz'}")
     finally:
         os.close(fd)
 
@@ -284,6 +312,8 @@ def main():
     p.add_argument("--keys", nargs="+", type=int, choices=tuple(SHAPES), default=list(SHAPES))
     p.add_argument("--sizes", nargs="+", type=int)
     p.add_argument("--min-gain", type=float, default=0.03)
+    p.add_argument("--probe-gaps", action="store_true",
+                   help="Validate interior lengths between matching winners before reusing a path")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
     smoke = a.mode == "smoke"
@@ -298,7 +328,7 @@ def main():
     a.flags = os.getenv("MDTENSOR_BENCHMARK_FLAGS")
     if not a.flags:
         rev = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        a.flags = f"rev={rev} expr-v6 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
+        a.flags = f"rev={rev} expr-v7 -std=c++20 -O3 -DNDEBUG -funroll-loops -march=native -fopenmp"
     if smoke:
         print("Integration check only. Use full for deployment.")
     if not a.resume:

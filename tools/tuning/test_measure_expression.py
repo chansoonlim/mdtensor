@@ -54,7 +54,7 @@ class ExpressionMeasurement(unittest.TestCase):
             self.assertEqual(Path(model).read_bytes(), self.model.read_bytes())
         ctx = fixture()["context"]
         ctx.update(dict.fromkeys(compare.OPENMP, "unset"))
-        ctx.update({"mdtensor.shape": "ordered add tree, length n",
+        ctx.update({"mdtensor.shape": "ordered expression tree, length n",
                     "mdtensor.tuning_loaded": "yes" if model else "no",
                     "mdtensor.tuning_openmp": "yes", "mdtensor.openmp": "201511",
                     "mdtensor.omp_dynamic": "false", "mdtensor.omp_probe_team": "2",
@@ -75,7 +75,8 @@ class ExpressionMeasurement(unittest.TestCase):
                                      iterations=10, real_time=12.5, cpu_time=0, time_unit="ns",
                                      actual_workers=workers, route=ROUTES.index(route),
                                      backend=BACKENDS.index(backend),
-                                     add_calls=3 if key == "228" else 2,
+                                     operations=3 if key in ("228", "631169", "6359041") else 2,
+                                     add_calls={"52": 2, "56": 2, "228": 3}.get(key, 1),
                                      label="selected=" + (backend if workers else "native")))
         data = dict(context=ctx, benchmarks=rows)
         self.edit(data)
@@ -111,6 +112,17 @@ class ExpressionMeasurement(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 runner.measure("bad", 4, {(56, 5): [("direct", "simd", 1)]})
         self.assertFalse(list(runner.raw.glob("*.meta.json")))
+
+    def test_mixed_operations_match_the_tree_on_collection_and_replay(self):
+        cases = {(key, 7): [AUTO, SIMD] for key in (76801, 6359041, 13441, 631169)}
+        runner = self.runner()
+        values = runner.measure("mixed", 3, cases)
+        self.assertEqual(set(values), set(cases))
+        self.assertEqual(values, self.runner(True).measure("mixed", 3, cases))
+        for field, value in (("operations", 2), ("add_calls", 2)):
+            self.edit = lambda d: d["benchmarks"][0].update({field: value})
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                runner.measure("bad", 4, {(6359041, 7): [AUTO]})
 
     def test_resume_reprobes_and_rejects_drift(self):
         run = self.runner()

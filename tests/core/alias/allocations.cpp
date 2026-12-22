@@ -83,6 +83,21 @@ TEST(AliasCost, LazyAddReusesScratchAndDefersWork) {
     EXPECT_EQ(cost.calls, 0u);
 }
 
+TEST(AliasCost, SmallFixedExpressionsUseNoHeapEvenWithOverlap) {
+    using Vector = md::tensor<float, md::extents<std::size_t, 7>>;
+    Vector a{}, b{}, c{};
+    for (std::size_t i = 0; i < 7; ++i) {
+        a(i) = float(i);
+        b(i) = 2;
+        c(i) = 3;
+    }
+    const auto cost = measure([&] {
+        md::lazy::eval(md::lazy::add(md::lazy::multiply(a, b), c), a);
+    });
+    EXPECT_EQ(cost.calls, 0u);
+    EXPECT_EQ(a(6), 15.f);
+}
+
 TEST(AliasCost, ExpressionExecutesWithoutAdditionalStorage) {
     using Route = md::tuning::ExpressionRoute;
     md::tensor<float, md::dims<1>> a(127), b(127), c(127), out(127);

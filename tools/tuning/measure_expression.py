@@ -17,6 +17,18 @@ DEPLOYED = ("deployed", "auto", 0)
 ROUTES = ("auto", "direct", "prepared", "fused")
 BACKENDS = ("auto", "native", "simd", "openmp")
 
+# Key, ordered expression, operation count and number of additions. The
+# C++ benchmark checks each key against expression_ir() at compile time.
+TREES = {
+    56: ("(a+b)+c", 2, 2),
+    52: ("a+(b+c)", 2, 2),
+    228: ("(a+b)+(c+d)", 3, 3),
+    76801: ("(a*b)+c", 2, 1),
+    6359041: ("(a+(b-c))/d", 3, 1),
+    13441: ("sin(a+b)", 2, 1),
+    631169: ("sin(a)+(b*c)", 3, 1),
+}
+
 
 def _json(path):
     # A duplicate counter or context field must never silently shadow a value.
@@ -44,7 +56,7 @@ def _patterns(cases, allowed):
     # product of keys and sizes would measure unrequested holdout candidates.
     groups, names = {}, {}
     for (key, n), choices in cases.items():
-        if (type(key) is not int or key not in (56, 52, 228) or
+        if (type(key) is not int or key not in TREES or
                 type(n) is not int or not 0 < n < 2**31 or not choices):
             raise ValueError("invalid expression or length")
         paths = []
@@ -91,8 +103,10 @@ def _rows(rows, expected, allowed):
         if r >= len(ROUTES) or b >= len(BACKENDS):
             raise ValueError(f"invalid expression counters for {name}")
         actual = ROUTES[r], BACKENDS[b], _counter(row, "actual_workers")
+        _, operations, additions = TREES[case[0]]
         if (not wall or actual not in allowed or
-                _counter(row, "add_calls") != (3 if case[0] == 228 else 2) or
+                _counter(row, "operations") != operations or
+                _counter(row, "add_calls") != additions or
                 (requested != DEPLOYED and requested != actual) or
                 row["label"] not in {"selected=" + k for k in
                                      (BACKENDS[1:] if actual == AUTO else (actual[1],))}):
@@ -155,7 +169,7 @@ class Runner:
             fields = dict(tuning_loaded="yes" if model is not None else "no",
                           flags=self.flags, expression_seed=str(seed),
                           dtype="ps", accuracy="balanced", backend="auto",
-                          shape="ordered add tree, length n", layout="contiguous row-major")
+                          shape="ordered expression tree, length n", layout="contiguous row-major")
             fp, workers = add.environment(ctx)
             if ctx["mdtensor.openmp"] != "disabled":
                 fields.update(omp_thread_limit=str(self.cap), omp_num_threads=str(self.cap))

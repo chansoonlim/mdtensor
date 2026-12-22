@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Measured loops for ordered float vector additions.
+ * @brief Measured loops for ordered float vector expressions.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,40 +15,15 @@
 
 namespace mdtensor::lazy::detail {
 
-// Bind the current data handles once per execution. Preserve the two operands
-// of each addition even when the expression is lowered to a single SIMD loop.
-template <class Expr> auto bind_lanes(const Expr &expr) {
-    if constexpr (!Expr::operations) {
-        return [data = view(expr.source)](std::size_t i, auto) {
-            return data[i];
-        };
-    } else {
-        return [lhs = bind_lanes(expr.left), rhs = bind_lanes(expr.right)](
-                   std::size_t i, auto protect) {
-#if defined(__clang__)
-#pragma clang fp reassociate(off)
-#endif
-            const float x = lhs(i, protect), y = rhs(i, protect);
-            const float sum = decltype(protect)::value
-                                  ? core::detail::fp_sum(x, y)
-                                  : x + y;
-#if defined(REAL_GCC) && REAL_GCC >= 12 && defined(__ASSOCIATIVE_MATH__)
-            return __builtin_assoc_barrier(sum);
-#elif (defined(__ASSOCIATIVE_MATH__) && !defined(__clang__)) ||               \
-    defined(_M_FP_FAST)
-            const volatile float rounded = sum;
-            return rounded;
-#else
-            return sum;
-#endif
-        };
-    }
-}
-
 template <Backend B>
 void evaluate_slice(const auto &lane, float *dst, std::size_t first,
                     std::size_t last) {
-    auto run = [&](auto protect) {
+    // GCC can contract through a scalar barrier after vectorization.
+    auto run = [&](auto protect)
+#ifdef REAL_GCC
+                   __attribute__((optimize("fp-contract=off")))
+#endif
+    {
         if constexpr (B == Backend::NATIVE) {
             for (auto i = first; i < last; ++i)
                 dst[i] = lane(i, protect);
@@ -96,17 +71,18 @@ unsigned expression_loop(const auto &lane, Output out, unsigned workers) {
     return 1;
 }
 
-template <Backend B>
-unsigned binary_pass(Input a, Input b, Output dst, unsigned workers) {
-#ifdef MDTENSOR_USE_OPENMP
-    if constexpr (B == Backend::OPENMP)
-        return expression_loop<B>(bind_lanes(lazy::add(a, b)), dst, workers);
-#else
-    static_cast<void>(workers);
-#endif
-    auto kernel = core::detail::packed_add_kernel();
-    core::detail::run_packed_add<B>(kernel, a, b, dst);
-    return 1;
+template <Backend B, Operation Op>
+unsigned operation_pass(Tag<Op> tag, Output dst, unsigned workers,
+                        const auto &...args) {
+    if constexpr (Op == Operation::add &&
+                  (B == Backend::NATIVE || B == Backend::SIMD)) {
+        auto kernel = core::detail::packed_add_kernel();
+        core::detail::run_packed_add<B>(kernel, args..., dst);
+        return 1;
+    } else {
+        auto lane = bind_operation(tag, read_lane(args.data_handle())...);
+        return expression_loop<B>(lane, dst, workers);
+    }
 }
 
 inline unsigned dispatch_expression(Backend backend, auto invoke) {
@@ -133,25 +109,34 @@ unsigned run_fused(const Expr &expr, Output out, Backend backend,
     });
 }
 
-// A materialized tree needs one disjoint scratch slice per non-root sum.
+// A materialized tree needs one disjoint scratch slice per non-root operation.
 // Direct validates each call and dispatches it at the operation boundary.
 template <class Expr>
 unsigned run_direct(const Expr &expr, Output out, float *scratch,
                     Backend backend, unsigned workers) {
     unsigned actual = 1;
-    auto add = [&](Input a, Input b, Output dst) {
-        if (!core::detail::packed_add_length(a, b, dst)) {
-            static_cast<void>(mdtensor::add(a, b, dst));
+    auto direct = [&](auto tag, Output dst, const auto &...args) {
+        const bool valid = [&] {
+            if constexpr (sizeof...(args) == 2)
+                return core::detail::packed_add_length(args..., dst) != 0;
+            else
+                return ((args.size() == dst.size() &&
+                         core::detail::span_relation(args, dst) ==
+                             core::detail::overlap_status::disjoint) &&
+                        ...);
+        }();
+        if (!valid) {
+            ordinary(tag, dst, args...);
             actual = 0;
             return;
         }
         const auto used = dispatch_expression(backend, [&]<Backend B>() {
-            return binary_pass<B>(a, b, dst, workers);
+            return operation_pass<B>(tag, dst, workers, args...);
         });
         if (actual)
             actual = used;
     };
-    visit(expr, out, scratch, add, true);
+    visit(expr, out, scratch, direct, true);
     return actual;
 }
 
@@ -161,12 +146,12 @@ unsigned run_prepared(const Expr &expr, Output out, float *scratch,
                       Backend backend, unsigned workers) {
     return dispatch_expression(backend, [&]<Backend B>() {
         unsigned actual = 1;
-        auto add = [&](Input a, Input b, Output dst) {
-            const auto used = binary_pass<B>(a, b, dst, workers);
+        auto apply = [&](auto tag, Output dst, const auto &...args) {
+            const auto used = operation_pass<B>(tag, dst, workers, args...);
             if (actual)
                 actual = used;
         };
-        visit(expr, out, scratch, add, true);
+        visit(expr, out, scratch, apply, true);
         return actual;
     });
 }

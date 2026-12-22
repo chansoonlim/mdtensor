@@ -1,13 +1,12 @@
 /**
  * @file
- * @brief Exact, warm, whole-expression costs for contiguous float vectors.
+ * @brief Audited whole-expression decisions for contiguous float vectors.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -17,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "expression_ir.hpp"
 #include "tuning.hpp"
 
 namespace mdtensor::tuning {
@@ -62,32 +62,42 @@ class ExpressionModel {
     static constexpr std::size_t stride = 48;
     static constexpr auto limit = Wire::overhead + Wire::limit * stride;
     Environment env_{};
-    std::vector<std::pair<Key, ExpressionCosts>> rows_;
+    struct Row {
+        Key key;
+        ExpressionCosts costs;
+        // Last interior length before the next measured anchor, or zero.
+        std::uint32_t through;
 
-    // A leading sentinel followed by a preorder full binary tree. A leaf
-    // consumes a slot, an ordered sum replaces one slot with two.
-    static constexpr bool shape(std::uint64_t key) {
-        if (key < 32)
-            return false;
-        unsigned pending = 1;
-        for (auto bit = std::bit_floor(key) >> 1; bit; bit >>= 1) {
-            if (!pending)
-                return false;
-            if (bit & key)
-                ++pending;
-            else
-                --pending;
+        ExpressionChoice best() const noexcept {
+            return costs.fused_ps && (!costs.materialized_ps ||
+                                      costs.fused_ps < costs.materialized_ps)
+                       ? costs.fused
+                       : costs.materialized;
         }
-        return !pending;
+    };
+    std::vector<Row> rows_;
+
+    const Row *lookup(std::uint64_t shape, std::size_t n) const noexcept {
+        const Key key{shape, n};
+        const auto it = std::upper_bound(
+            rows_.begin(), rows_.end(), key,
+            [](const Key &k, const Row &row) { return k < row.key; });
+        if (it == rows_.begin())
+            return nullptr;
+        const auto &row = *(it - 1);
+        return row.key == key || (row.key.first == shape && n <= row.through)
+                   ? &row
+                   : nullptr;
     }
 
   public:
     [[nodiscard]] static ExpressionModel
     decode(std::span<const unsigned char> bytes, Environment env) {
-        constexpr std::string_view magic = "MDTEXP01";
+        constexpr std::string_view magic = "MDTEXP0";
         if (!env.valid() || bytes.size() < Wire::overhead ||
             bytes.size() > limit ||
             !std::equal(magic.begin(), magic.end(), bytes.begin()) ||
+            (bytes[7] != '1' && bytes[7] != '2') ||
             Wire::u64(bytes.data() + 8) != env.fingerprint ||
             Wire::u32(bytes.data() + 16) != env.workers ||
             Wire::crc32(bytes.first(bytes.size() - 4)) !=
@@ -104,11 +114,13 @@ class ExpressionModel {
             const Key k{Wire::u64(p), Wire::u64(p + 8)};
             const auto r = Wire::u32(p + 16);
             const auto b = Wire::u32(p + 20);
+            const auto through = Wire::u32(p + 28);
             const auto score = Wire::u64(p + 32);
             const auto baseline = Wire::u64(p + 40);
-            if (!shape(k.first) || !k.second ||
-                k.second > std::numeric_limits<std::size_t>::max() / sizeof(float) ||
-                !r || r > 3 || !b || b > 3 || Wire::u32(p + 28) ||
+            if (!lazy::detail::ir::valid_key(k.first) || !k.second ||
+                k.second >
+                    std::numeric_limits<std::size_t>::max() / sizeof(float) ||
+                !r || r > 3 || !b || b > 3 || (bytes[7] == '1' && through) ||
                 !score || score >= baseline)
                 return {};
             const ExpressionChoice choice{static_cast<ExpressionRoute>(r),
@@ -116,10 +128,10 @@ class ExpressionModel {
                                           Wire::u32(p + 24)};
             if (!choice.supported(env.workers))
                 return {};
-            if (!i || result.rows_.back().first < k)
-                result.rows_.emplace_back(k, ExpressionCosts{});
-            auto &[last, costs] = result.rows_.back();
-            if (last != k || costs.fused_ps)
+            if (!i || result.rows_.back().key < k)
+                result.rows_.push_back({k, {}, through});
+            auto &[last, costs, bound] = result.rows_.back();
+            if (last != k || costs.fused_ps || through != bound)
                 return {};
             if (choice.route == ExpressionRoute::fused) {
                 costs.fused = choice;
@@ -131,6 +143,25 @@ class ExpressionModel {
                 costs.materialized_ps = score;
             }
         }
+        // A gap always ends immediately before the next exact hit. Both
+        // anchors must choose the same route, backend and worker count.
+        const auto parallel =
+            std::max<std::uint64_t>(131072, std::uint64_t{env.workers} * 32768);
+        for (std::size_t i = 0; i < result.rows_.size(); ++i) {
+            const auto &a = result.rows_[i];
+            if (!a.through)
+                continue;
+            if (i + 1 == result.rows_.size())
+                return {};
+            const auto &b = result.rows_[i + 1];
+            const auto left = a.key.second, right = b.key.second;
+            if (a.key.first != b.key.first || left < 1024 ||
+                left >= a.through || right != std::uint64_t{a.through} + 1 ||
+                right > 2 * left ||
+                (env.workers > 1 && left < parallel && parallel <= right) ||
+                a.best() != b.best())
+                return {};
+        }
         result.env_ = env;
         if (!env.caller_fp)
             result.env_.caller_fp = detail::fp_mode();
@@ -138,7 +169,7 @@ class ExpressionModel {
     }
 
     [[nodiscard]] static ExpressionModel load(const std::string &path,
-                                               Environment env) {
+                                              Environment env) {
         if (!env.valid())
             return {};
         return decode(detail::read_profile(path, limit), env);
@@ -148,13 +179,28 @@ class ExpressionModel {
     [[nodiscard]] Environment environment() const noexcept { return env_; }
 
     [[nodiscard]] ExpressionCosts costs(std::uint64_t shape_key,
-                                         std::size_t n) const noexcept {
-        const Key key{shape_key, n};
-        const auto it = std::lower_bound(
-            rows_.begin(), rows_.end(), key,
-            [](const auto &row, const Key &k) { return row.first < k; });
-        return it != rows_.end() && it->first == key ? it->second
-                                                     : ExpressionCosts{};
+                                        std::size_t n) const noexcept {
+        const auto *row = lookup(shape_key, n);
+        return row && row->key.second == n ? row->costs : ExpressionCosts{};
+    }
+
+    // A probed interval authorizes its common winner only. Do not expose
+    // an anchor's timings as measured costs for an unmeasured length.
+    [[nodiscard]] ExpressionChoice select(const lazy::ExpressionIR &ir,
+                                          std::size_t n) const noexcept {
+        const auto *row = lookup(ir.key, n);
+        if (!row)
+            return {};
+        const auto &costs = row->costs;
+        if (row->key.second != n) {
+            const auto choice = row->best();
+            if (choice.route == ExpressionRoute::fused && !ir.fusable)
+                return {};
+            return choice;
+        }
+        return ir.prefer_fused(costs.materialized_ps, costs.fused_ps)
+                   ? costs.fused
+                   : costs.materialized;
     }
 };
 

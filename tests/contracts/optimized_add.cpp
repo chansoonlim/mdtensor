@@ -48,8 +48,11 @@ void checksum(Bytes &bytes) {
     put(bytes, ~crc);
 }
 
-Bytes pack(std::initializer_list<Row> rows, unsigned cap = 1) {
+Bytes pack(std::initializer_list<Row> rows, unsigned cap = 1,
+           bool ranges = false) {
     Bytes bytes{'M', 'D', 'T', 'E', 'X', 'P', '0', '1'};
+    if (ranges)
+        bytes[7] = '2';
     put(bytes, env.fingerprint, 8);
     put(bytes, cap);
     put(bytes, rows.size());
@@ -93,19 +96,50 @@ TEST(ExpressionModel, RejectsWrongMachineDamagedAndTruncatedTables) {
 TEST(ExpressionModel, RejectsMalformedKeysSchedulesAndCostsAtomically) {
     // Keys encode ordered binary trees. 44 starts with a leaf and 60
     // ends with an unfinished subtree. 12 is a single add.
-    for (auto bad : {Row{0}, Row{12}, Row{44}, Row{60}, Row{56, 0},
-                     Row{.route = 0}, Row{.route = 4}, Row{.backend = 0},
-                     Row{.backend = 4}, Row{.workers = 0}, Row{.workers = 2},
-                     Row{.backend = 3}, Row{.backend = 3, .workers = 2},
-                     Row{.reserved = 1}, Row{.score = 0}, Row{.score = 100},
-                     Row{.baseline = 89}})
+    for (auto bad :
+         {Row{0}, Row{12}, Row{44}, Row{60}, Row{56, 0}, Row{.route = 0},
+          Row{.route = 4}, Row{.backend = 0}, Row{.backend = 4},
+          Row{.workers = 0}, Row{.workers = 2}, Row{.backend = 3},
+          Row{.backend = 3, .workers = 2}, Row{.reserved = 1}, Row{.score = 0},
+          Row{.score = 100}, Row{.baseline = 89}})
         EXPECT_FALSE(Model::decode(pack({bad}), env).valid());
     const Row direct{.route = 1}, prepared{.route = 2}, fused{};
-    for (auto bad : {pack({direct, prepared}), pack({direct, direct}),
-                     pack({fused, direct}), pack({fused, fused}),
-                     pack({fused, {52}}), pack({fused, {56, 7}}),
-                     pack({fused, {228, 8, 9}})})
+    for (auto bad :
+         {pack({direct, prepared}), pack({direct, direct}),
+          pack({fused, direct}), pack({fused, fused}), pack({fused, {52}}),
+          pack({fused, {56, 7}}), pack({fused, {228, 8, 9}})})
         EXPECT_FALSE(Model::decode(bad, env).valid());
+}
+
+TEST(ExpressionModel, GapsRequireMatchingAdjacentAnchorsAndExplicitOptIn) {
+    const Row start{56, 1024, 3, 2, 1, 1031};
+    const Row end{56, 1032};
+    EXPECT_FALSE(Model::decode(pack({start, end}), env).valid());
+    auto ranges = [](std::initializer_list<Row> rows) {
+        return Model::decode(pack(rows, 1, true), env);
+    };
+    for (auto bad : {ranges({start}), ranges({start, {56, 1031}}),
+                     ranges({start, {56, 1033}}), ranges({start, {228, 1032}}),
+                     ranges({start, {56, 1032, 3, 1}}),
+                     ranges({start, {56, 1032, 1, 2}, end}),
+                     ranges({{56, 1024, 1, 2}, start, end}),
+                     ranges({{56, 8, 3, 2, 1, 9}, {56, 10}}),
+                     ranges({{56, 1024, 3, 2, 1, 2048}, {56, 2049}})})
+        EXPECT_FALSE(bad.valid());
+
+    const auto table = ranges({start, end});
+    ASSERT_TRUE(table.valid());
+    EXPECT_EQ(table.costs(56, 1025).fused_ps, 0u);
+    EXPECT_EQ(table.costs(56, 1024).fused_ps, 90u);
+    EXPECT_EQ(table.costs(56, 1032).fused_ps, 90u);
+#ifdef MDTENSOR_USE_OPENMP
+    const md::tuning::Environment parallel{env.fingerprint, 2};
+    EXPECT_FALSE(
+        Model::decode(
+            pack({{56, 131070, 3, 2, 1, 131071}, {56, 131072}}, 2, true),
+            parallel)
+            .valid());
+#endif
 }
 
 struct OptimizedAdd : testing::Test {
@@ -125,11 +159,32 @@ struct OptimizedAdd : testing::Test {
     View a{x, 8}, b{y, 8}, c{z, 8}, d{w, 8}, out{dst, 8};
 };
 
-TEST_F(OptimizedAdd, ExtractsLowestCostForExactLengthAndGrouping) {
+TEST_F(OptimizedAdd, ReusesOnlyAnAuditedDecisionInsideTheGap) {
     const auto model = Model::decode(
-        pack({{52, 8, 1, 1}, {52}, {56, 8, 2}, {.score = 80},
-              {228, 8, 2, 2, 1, 0, 70}, {228}}),
-        env);
+        pack({{76801, 1024, 3, 2, 1, 1031}, {76801, 1032}}, 1, true), env);
+    ASSERT_TRUE(model.valid());
+    std::vector<float> p(1033, 5), q(1033, 3), r(1033, 2), result(1033);
+    for (unsigned n : {1023, 1024, 1025, 1030, 1031, 1032, 1033}) {
+        View lhs{p.data(), n}, rhs{q.data(), n}, tail{r.data(), n};
+        View dest{result.data(), n};
+        auto expr = add(md::lazy::multiply(lhs, rhs), tail);
+        auto plan = optimize(model, expr, dest);
+        EXPECT_EQ(plan.execute(), n >= 1024 && n <= 1032 ? 1u : 0u);
+        EXPECT_EQ(result[n - 1], 17.f);
+        EXPECT_EQ(optimize(model, add(add(lhs, rhs), tail), dest).execute(),
+                  0u);
+        EXPECT_EQ(result[n - 1], 10.f);
+    }
+}
+
+TEST_F(OptimizedAdd, ExtractsLowestCostForExactLengthAndGrouping) {
+    const auto model = Model::decode(pack({{52, 8, 1, 1},
+                                           {52},
+                                           {56, 8, 2},
+                                           {.score = 80},
+                                           {228, 8, 2, 2, 1, 0, 70},
+                                           {228}}),
+                                     env);
     ASSERT_TRUE(model.valid());
     auto left = optimize(model, add(add(a, b), c), out);
     auto right = optimize(model, add(a, add(b, c)), out);
@@ -225,8 +280,8 @@ TEST_F(OptimizedAdd, RechecksOriginalLeavesAndOutputForEveryRoute) {
         EXPECT_EQ(dst[0], 6.f);
         c = View{z, 8};
     }
-    auto repeated = optimize(Model::decode(pack({{}}), env),
-                             add(add(a, b), a), out);
+    auto repeated =
+        optimize(Model::decode(pack({{}}), env), add(add(a, b), a), out);
     EXPECT_EQ(repeated.execute(), 0u);
     EXPECT_EQ(dst[0], 2.f);
 }
@@ -256,12 +311,15 @@ TEST_F(OptimizedAdd, ChecksFpModeAndPreservesSubnormalIntermediates) {
 
 #ifdef MDTENSOR_USE_OPENMP
 TEST_F(OptimizedAdd, NestedOrChangedTeamFallsBackWithoutChangingSettings) {
-    auto plan = optimize(Model::decode(pack({{}}), env), add(add(a, b), c), out);
+    auto plan =
+        optimize(Model::decode(pack({{}}), env), add(add(a, b), c), out);
     ASSERT_EQ(plan.execute(), 1u);
     unsigned observed = 99;
     dst[0] = -1.f;
 #pragma omp parallel num_threads(1)
-    { observed = plan.execute(); }
+    {
+        observed = plan.execute();
+    }
     EXPECT_EQ(observed, 0u);
     EXPECT_EQ(dst[0], 6.f);
     omp_set_num_threads(2);

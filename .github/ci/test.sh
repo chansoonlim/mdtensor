@@ -60,7 +60,7 @@ fi
 # Compare the same numerical cases with and without relaxed arithmetic.
 # The tests switch DAZ and FTZ independently where supported.
 numeric=(
-    //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add} //tests/stability:{main,policy}
+    //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add,mixed_expression} //tests/stability:{main,policy}
     //tests/core/shape_range:main //tests/core/base/submdspan:main
     //tests/creation/{arange,eye,linspace}:main //tests/random/{rand,uniform}:main
     //tests/linalg/{alias,cholesky,contracts,inv,solve,lu,norm}:main
@@ -94,10 +94,10 @@ test_fma() {
 # Run with and without contraction in both optimized toolchains. Include
 # the policy tests as well as the operation-level tests.
 test_numerical_fma() {
-    test_fma 'tests/((creation/(arange|linspace)|linalg/(cholesky|contracts|solve|lu|norm)|math/(denormal|sum))/main|(stability|linalg/contracts)/policy)[.]cpp$' \
+    test_fma 'tests/((creation/(arange|linspace)|linalg/(cholesky|contracts|solve|lu|norm)|math/(denormal|sum))/main|(stability|linalg/contracts)/policy|contracts/mixed_expression)[.]cpp$' \
         //tests/creation/{arange,linspace}:main //tests/math/{denormal,sum}:main \
         //tests/linalg/{cholesky,contracts,solve,lu,norm}:main \
-        //tests/stability:policy //tests/linalg/contracts:policy
+        //tests/stability:policy //tests/linalg/contracts:policy //tests/contracts:mixed_expression
 }
 
 # Keep clock readings diagnostic. The executables check numerical results,
@@ -133,7 +133,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     if [[ $CI_COMPILER == clang ]]; then
         # Keep GNU linker wrappers and the OpenMP runtime probes on GCC.
         check_tests "${args[@]}" -c opt \
-            //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add} //tests/core/shape_range:main \
+            //tests/contracts:{main,policy,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add,mixed_expression} //tests/core/shape_range:main \
             //tests/core/{elementwise,batch_while_alias}:main //tests/math/sum:main \
             //tests/creation/eye:main //tests/random/rand:main //tests/util/to_string:main \
             //tests/linalg/{norm,cholesky}:main //tests/linalg/contracts:policy \
@@ -154,7 +154,7 @@ if [[ ${CI_SUITE:-full} == stabilize ]]; then
     # Run the exception paths with ordinary FP semantics and an actual
     # OpenMP team too. Each test executable has its own Bazel process.
     check_tests "${args[@]}" -c opt \
-        "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add} //tests/creation/linspace:main \
+        "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add,mixed_expression} //tests/creation/linspace:main \
         //tests/math/{bool_count,denormal,reduction_contract}:main
     test_numerical_fma
     test_robotics
@@ -199,12 +199,12 @@ if [[ $CI_COMPILER == gcc && $CI_MODE == opt && $CI_HEADERS == modular ]]; then
         out=$(mktemp -d)
         trap 'rm -rf "$out"' EXIT
         python3 -B tools/tuning/tune_expression.py smoke --output "$out" \
-            --threads 1 2 --sizes 7 40960
+            --threads 1 2 --sizes 7 40960 57344 --probe-gaps
     )
 
     # Exercise explicit and AUTO dispatch separately from relaxed FP flags.
     check_tests "${args[@]}" \
-        -c opt "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add} \
+        -c opt "${parallel[@]}" //tests/contracts:{main,access,tuning,profile,static_tuning,add_schedule,lazy_add,expression_ir,expression_kernels,optimized_add,mixed_expression} \
         //tests/core/{alias,elementwise}:main \
         //tests/linalg/{alias,dot,matmul,norm}:main \
         //tests/logic/{all,any,boolean_reduction}:main \
